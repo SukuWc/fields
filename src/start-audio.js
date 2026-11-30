@@ -1,7 +1,9 @@
 // Race timer sound (issue #20): a mute / unmute toggle on the race timer
 // (#start_hud), muted by default. Unmuted, the page plays a short tick every
 // second before the start and a voice callout every 10 seconds ("1 minute",
-// "50 seconds", … "10 seconds"), and "Start" with a longer tone at the gun.
+// "50 seconds", … "20 seconds"); in the last 10 seconds the voice says just
+// the number each second ("10", "9", … "1", with the tick), and "Start" with
+// a longer tone at the gun.
 //
 // Page-only: Web Audio for the ticks, speechSynthesis for the voice. Nothing
 // here touches the sim; the clock comes from the frame (state.hud.st.clock,
@@ -19,8 +21,16 @@ export const START_AUDIO_PREF = 'start_audio';
 // is a jump: no cues for the seconds skipped.
 const MAX_STEP_S = 1.5;
 
-/** Spoken text for n whole seconds before the start (n a multiple of 10). */
+// The last seconds before the gun: the number alone, every second.
+export const COUNTDOWN_S = 10;
+
+/**
+ * Spoken text for n whole seconds before the start: the number alone in the
+ * last COUNTDOWN_S seconds ("10" … "1"), else (n a multiple of 10)
+ * "1 minute 30", "50 seconds", ….
+ */
 export function calloutText(n) {
+  if (n >= 1 && n <= COUNTDOWN_S) return String(n);
   if (n >= 60) {
     const m = Math.floor(n / 60), r = n % 60;
     const mins = m + (m === 1 ? ' minute' : ' minutes');
@@ -32,9 +42,10 @@ export function calloutText(n) {
 /**
  * Cues for the clock moving from prev to clock (seconds from the start,
  * negative before it). The shown second (start.js formatStartClock) changes
- * when the clock passes −n: n = 0 is the gun ({ kind: 'start' }), n a
- * multiple of 10 a callout ({ kind: 'voice', n, text }), any other n a tick
- * ({ kind: 'tick', n }). Backwards steps and jumps give none.
+ * when the clock passes −n: n = 0 is the gun ({ kind: 'start' }), n in the
+ * last COUNTDOWN_S seconds or a multiple of 10 a callout ({ kind: 'voice',
+ * n, text }: tick + voice), any other n a tick ({ kind: 'tick', n }).
+ * Backwards steps and jumps give none.
  */
 export function startAudioCues(prev, clock) {
   if (!Number.isFinite(prev) || !Number.isFinite(clock)) return [];
@@ -47,7 +58,7 @@ export function startAudioCues(prev, clock) {
   for (let n = hi; n >= lo; n--) {
     if (n < 0) break;
     if (n === 0) out.push({ kind: 'start', n: 0, text: 'Start' });
-    else if (n % 10 === 0) out.push({ kind: 'voice', n, text: calloutText(n) });
+    else if (n <= COUNTDOWN_S || n % 10 === 0) out.push({ kind: 'voice', n, text: calloutText(n) });
     else out.push({ kind: 'tick', n });
   }
   return out;
@@ -114,10 +125,13 @@ export function setupStartAudio({ doc = document, win = typeof window !== 'undef
   const say = (text) => {
     if (!speech || !Utterance) return;
     try {
-      // Never queue behind a stale callout.
-      if (speech.speaking || speech.pending) speech.cancel();
+      // Never queue behind a stale callout: flush whatever is still speaking
+      // or pending, so each number of the final countdown is on its second.
+      speech.cancel();
       const u = new Utterance(text);
-      u.rate = 1.1;
+      // The bare countdown numbers are short; a little faster keeps each
+      // one well inside its second.
+      u.rate = /^\d+$/.test(text) ? 1.25 : 1.1;
       speech.speak(u);
     } catch { /* no speech */ }
   };

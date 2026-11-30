@@ -1,7 +1,7 @@
 // Issue #20: race timer sounds. Muted by default, the choice saved in
 // localStorage (fields.playerPrefs start_audio) and never in the URL; unmuted,
-// a tick each second before the start, a voice callout every 10 s and
-// "Start" at the gun. Audio unlocks on the toggle tap (mobile).
+// a tick each second before the start, a voice callout every 10 s, the bare
+// number each second in the last 10 s ("10" … "1") and "Start" at the gun. Audio unlocks on the toggle tap (mobile).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -9,7 +9,10 @@ import { startAudioCues, calloutText, setupStartAudio, START_AUDIO_PREF } from '
 import { PREFS_KEY, EXTRA_PREF_KEYS } from '../src/player-prefs.js';
 
 test('calloutText', () => {
-  assert.equal(calloutText(10), '10 seconds');
+  assert.equal(calloutText(10), '10', 'last 10 s: the number alone');
+  assert.equal(calloutText(9), '9');
+  assert.equal(calloutText(1), '1');
+  assert.equal(calloutText(20), '20 seconds');
   assert.equal(calloutText(50), '50 seconds');
   assert.equal(calloutText(60), '1 minute');
   assert.equal(calloutText(90), '1 minute 30');
@@ -19,13 +22,16 @@ test('calloutText', () => {
 
 test('cues: tick each second, voice every 10 s, start at the gun', () => {
   assert.deepEqual(startAudioCues(-12.05, -11.95), [{ kind: 'tick', n: 12 }]);
-  assert.deepEqual(startAudioCues(-10.02, -9.98), [{ kind: 'voice', n: 10, text: '10 seconds' }]);
+  assert.deepEqual(startAudioCues(-20.02, -19.98), [{ kind: 'voice', n: 20, text: '20 seconds' }]);
+  assert.deepEqual(startAudioCues(-10.02, -9.98), [{ kind: 'voice', n: 10, text: '10' }]);
+  assert.deepEqual(startAudioCues(-3.02, -2.98), [{ kind: 'voice', n: 3, text: '3' }]);
   assert.deepEqual(startAudioCues(-60.01, -59.98), [{ kind: 'voice', n: 60, text: '1 minute' }]);
   assert.deepEqual(startAudioCues(-0.02, 0.01), [{ kind: 'start', n: 0, text: 'Start' }]);
   assert.deepEqual(startAudioCues(-11.5, -11.4), [], 'no second boundary');
   assert.deepEqual(startAudioCues(1, 2), [], 'after the start');
   // One frame across two boundaries (a slow frame) gives both, in order.
-  assert.deepEqual(startAudioCues(-2.1, -0.9).map((c) => c.n), [2, 1]);
+  assert.deepEqual(startAudioCues(-12.1, -10.9).map((c) => c.n), [12, 11]);
+  assert.deepEqual(startAudioCues(-2.1, -0.9).map((c) => c.text), ['2', '1']);
 });
 
 test('cues: none on a backwards step, a jump, or without a clock', () => {
@@ -39,10 +45,13 @@ test('a full countdown: 1 tick per second and callouts every 10 s', () => {
   const all = [];
   for (let c = -65; c < 1; c += 1 / 30) all.push(...startAudioCues(c - 1 / 30, c));
   const voice = all.filter((x) => x.kind === 'voice').map((x) => x.n);
-  assert.deepEqual(voice, [60, 50, 40, 30, 20, 10]);
+  assert.deepEqual(voice, [60, 50, 40, 30, 20, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+  assert.deepEqual(all.filter((x) => x.kind === 'voice').map((x) => x.text).slice(-11),
+    ['20 seconds', '10', '9', '8', '7', '6', '5', '4', '3', '2', '1']);
   assert.equal(all.filter((x) => x.kind === 'start').length, 1);
-  // n = 65 … 1 (the clock starts just before −65), minus the 6 callouts.
-  assert.equal(all.filter((x) => x.kind === 'tick').length, 65 - 6);
+  assert.equal(all.at(-1).kind, 'start');
+  // n = 65 … 1 (the clock starts just before −65): 15 spoken seconds, the rest ticks.
+  assert.equal(all.filter((x) => x.kind === 'tick').length, 65 - 15);
 });
 
 function memoryStorage(seed = {}) {
@@ -64,7 +73,7 @@ function fakeDoc() {
   };
 }
 function fakeWin() {
-  const log = { tones: [], spoken: [], resumed: 0, created: 0 };
+  const log = { tones: [], spoken: [], resumed: 0, created: 0, cancels: 0 };
   class Ctx {
     constructor() { log.created++; this.state = 'suspended'; this.currentTime = 0; this.destination = {}; }
     resume() { log.resumed++; this.state = 'running'; return Promise.resolve(); }
@@ -72,7 +81,7 @@ function fakeWin() {
     createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
   }
   class Utterance { constructor(text) { this.text = text; } }
-  const speechSynthesis = { speaking: false, pending: false, speak(u) { log.spoken.push(u.text); }, cancel() {} };
+  const speechSynthesis = { speaking: false, pending: false, speak(u) { log.spoken.push(u.text); }, cancel() { log.cancels++; } };
   return { win: { AudioContext: Ctx, SpeechSynthesisUtterance: Utterance, speechSynthesis }, log };
 }
 
@@ -102,14 +111,17 @@ test('unmute on tap: unlocks audio (gesture), saves the choice, plays cues', () 
   a.update(-10.02);
   a.update(-9.98);
   assert.deepEqual(log.tones, [1000]);
-  assert.deepEqual(log.spoken, ['', '10 seconds']);
+  assert.deepEqual(log.spoken, ['', '10']);
   a.update(-9.02); a.update(-8.98);
-  assert.deepEqual(log.tones, [1000, 1000]);
+  assert.deepEqual(log.tones, [1000, 1000], 'tick with each number');
+  assert.deepEqual(log.spoken, ['', '10', '9']);
+  assert.ok(log.cancels >= 2, 'each number flushes the speech queue first');
   // Mute again: the saved key goes, nothing more plays.
   a.button.click();
   assert.equal(JSON.parse(storage.getItem(PREFS_KEY) || '{}')[START_AUDIO_PREF], undefined);
   a.update(-8.02); a.update(-7.98);
   assert.deepEqual(log.tones, [1000, 1000]);
+  assert.deepEqual(log.spoken, ['', '10', '9']);
 });
 
 test('a saved unmute is restored and unlocks on the first gesture', () => {
