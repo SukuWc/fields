@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
     <link rel="icon" href="data:,">
-    <title>New webpage</title>
+    <title>SailZone · Tactical Sailboat Racing</title>
   
     <style>
       /* Design tokens (standardization PRs 1-4). Colours from brand-kit/colors.md:
@@ -69,7 +69,7 @@
          document (overflow: hidden still allows focus scrolling) and moved
          the HUD off screen at 1366x768. */
       body { position: fixed; inset: 0; overscroll-behavior: none; }
-      /* Debug-only UI (physics readout #info, fps counter, scenario prose):
+      /* Debug-only UI (physics readout #info, fps counter):
          hidden unless dev view is on (backtick key or ?dev=1, dev-view.js).
          The Dev settings tab is not gated by this. */
       body:not(.dev-view) .dev-only { display: none !important; }
@@ -86,57 +86,7 @@
         font-family: var(--sz-font-mono);
         pointer-events: none;
       }
-      /* Scenario name + description live in the minimap UI (Group 5 / top HUD).
-         Breakpoints restyle it as a header on the map (desktop / tablet) or a
-         chip under the round map (phones). */
-      #scenario_card {
-        position: relative;
-        top: auto; left: auto; right: auto;
-        width: auto; max-width: none;
-        max-height: none;
-        overflow: hidden;
-        z-index: auto;
-        box-sizing: border-box;
-        color: #f4f7fb;
-        font-family: var(--sz-font-ui);
-        font-size: var(--sz-fs-md);
-        line-height: 1.45;
-        background: var(--sz-navy-97);
-        border: 0;
-        border-bottom: 1px solid var(--sz-yellow-50);
-        border-radius: 0;
-        padding: 6px 8px;
-        pointer-events: auto;
-      }
       #top_hud { display: contents; }
-      #scenario_card_head {
-        display: flex;
-        align-items: baseline;
-        gap: 8px;
-      }
-      #scenario_card_num {
-        flex: none;
-        font-weight: 700;
-        color: #9ef;
-      }
-      #scenario_card_title {
-        flex: 1;
-        font-weight: 700;
-      }
-      #scenario_card_toggle {
-        flex: none;
-        font-family: inherit;
-        font-size: var(--sz-fs-xs);
-        color: #cde;
-        background: transparent;
-        border: 1px solid rgba(180, 200, 220, 0.5);
-        border-radius: var(--sz-r-xs);
-        padding: 1px 6px;
-        cursor: pointer;
-      }
-      #scenario_card_body {
-        margin: 8px 0 0;
-      }
       /* Settings drawer tabs: Preferences | Dev | Room, one pane at a time.
          Dev is always available; it does not require dev view. */
       #settings_tabs { position: sticky; top: 0; z-index: calc(var(--sz-z-base) + 1); margin-bottom: 8px; }
@@ -245,9 +195,6 @@
       /* Instrument panel, zone C (PR 5): bottom centre on desktop. Neutral and
          brand colours only (red / green are port / starboard). */
       #instrument_panel { display: none; }
-      #scenario_card.collapsed #scenario_card_body {
-        display: none;
-      }      
       #settings {
         position: absolute;
         top: 10px;
@@ -359,6 +306,19 @@
         transition: background 0.25s, border-color 0.25s;
       }
       #start_hud[hidden] { display: none; }
+      /* Start sounds toggle (start-audio.js, issue #20): top right of the
+         race timer, muted by default; the timer pads right to keep clear. */
+      #start_hud { padding-right: 40px; }
+      #start_hud .start-audio-btn {
+        position: absolute; top: 4px; right: 4px; width: 30px; height: 30px; padding: 4px; box-sizing: border-box;
+        pointer-events: auto; cursor: pointer; color: #c9d1da; background: rgba(150, 200, 220, 0.12);
+        border: 1px solid rgba(150, 200, 220, 0.45); border-radius: var(--sz-r-sm); line-height: 0;
+      }
+      #start_hud .start-audio-btn svg { width: 100%; height: 100%; }
+      #start_hud .start-audio-btn:hover { background: rgba(150, 200, 220, 0.3); }
+      #start_hud .start-audio-btn.on { color: #ffd27a; border-color: #ffd27a; }
+      .bp-touch #start_hud { padding-right: 46px; }
+      .bp-touch #start_hud .start-audio-btn { width: 38px; height: 38px; padding: 6px; }
       #finish_results {
         position: absolute;
         right: 12px;
@@ -744,14 +704,14 @@
       }
       .bp-wide #minimap .mm-follow[aria-pressed="true"] { background: var(--sz-yellow); color: var(--sz-navy); border-color: var(--sz-yellow); }
       /* Room wind indicator (minimap.js roomWindReadout): top right of the
-         map, north up like the map; arrow = where the wind blows to. */
+         map, north up like the map; arrow = where the wind blows to. Always
+         shown on every layout (issue #25): "—°" until the first frame. */
       #minimap .mm-wind {
         position: absolute; top: 6px; right: 6px; display: flex; align-items: center; gap: 4px;
         padding: 1px 6px 1px 3px; font: 600 11px var(--sz-font-ui); font-variant-numeric: tabular-nums; line-height: 16px;
         color: #fff; background: var(--sz-navy-85); border: 1px solid rgba(255,255,255,0.3); border-radius: var(--sz-r-sm);
         pointer-events: none; white-space: nowrap;
       }
-      #minimap .mm-wind[hidden] { display: none; }
       #minimap .mm-wind-arrow { width: 16px; height: 16px; flex: none; fill: #7fd3ff; transition: transform 0.2s linear; }
       #minimap .mm-wind-dir { opacity: 0.8; }
       /* chat sits above the minimap (plan zone G) */
@@ -805,24 +765,11 @@
       .bp-desktop-compact body { --col-l: 48px; }
       .bp-desktop-compact body.mm-expanded { --col-l: 160px; }
       /* Desktop top bar: one 44 px navy row with the rank chip and ☰.
-         Scenario name/description sit on the minimap (left column). The drawer
-         and the HUD columns start under the bar. */
+         The drawer and the HUD columns start under the bar. */
       .bp-desktop #mobile_bar {
         display: block; position: fixed; left: 0; right: 0; top: 0; height: var(--d-bar); z-index: calc(var(--sz-z-bar) + 4);
         background: var(--sz-navy); border-bottom: 1px solid var(--sz-yellow-50); pointer-events: none;
       }
-      .bp-desktop #hud_minimap #scenario_card {
-        position: relative; z-index: auto; width: 100%; box-sizing: border-box;
-        min-height: 0; max-height: 40vh; overflow: auto;
-        padding: 6px 8px; background: var(--sz-navy); border: 1px solid var(--sz-yellow-50); border-bottom: 0;
-        border-radius: var(--sz-r-md) var(--sz-r-md) 0 0; box-shadow: none;
-      }
-      .bp-desktop #hud_minimap #scenario_card_head { align-items: center; min-height: 28px; gap: 6px; }
-      .bp-desktop #hud_minimap #scenario_card_num { color: var(--sz-yellow); font-size: var(--sz-fs-sm); }
-      .bp-desktop #hud_minimap #scenario_card_title { min-width: 0; font-size: var(--sz-fs-sm); font-weight: 700; }
-      .bp-desktop #hud_minimap #scenario_card.collapsed #scenario_card_title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .bp-desktop #hud_minimap #scenario_card_toggle { border: 0; color: var(--sz-yellow); text-decoration: underline; font-size: var(--sz-fs-xs); padding: 0 4px; }
-      .bp-desktop #hud_minimap #scenario_card_body { margin: 6px 0 2px; font-size: var(--sz-fs-sm); line-height: 1.35; opacity: 0.9; }
       .bp-desktop #bar_rank {
         display: inline-flex; align-items: center; position: fixed; top: 8px; right: 56px; z-index: var(--sz-z-chrome); height: 28px; padding: 0 9px; box-sizing: border-box;
         font: 800 var(--sz-fs-lg)/1 var(--sz-font-ui); font-variant-numeric: tabular-nums; color: var(--sz-navy); background: var(--sz-yellow); border-radius: 14px;
@@ -849,11 +796,13 @@
         position: static; transform: none; top: auto; left: auto; right: auto; bottom: auto;
         max-width: 100%; box-sizing: border-box;
       }
+      /* The start sounds button is placed against the timer box. */
+      .bp-desktop #hud_top > #start_hud { position: relative; }
       .bp-desktop #hud_right > #finish_results { align-self: stretch; min-height: 0; }
       /* Zone E on desktop: rule toasts sit in the right column above the chat. */
       .bp-desktop .rule-toasts { position: static; top: auto; left: auto; transform: none; width: auto; flex-direction: column-reverse; }
       /* Zone D on desktop: the minimap fills the left column (5:4). */
-      .bp-desktop #hud_grid #minimap { position: relative; left: auto; bottom: auto; width: 100%; height: auto; box-sizing: border-box; border: 1px solid var(--sz-yellow-50); border-radius: 0 0 var(--sz-r-md) var(--sz-r-md); }
+      .bp-desktop #hud_grid #minimap { position: relative; left: auto; bottom: auto; width: 100%; height: auto; box-sizing: border-box; border: 1px solid var(--sz-yellow-50); border-radius: var(--sz-r-md); }
       .bp-desktop #hud_grid #minimap canvas { width: 100%; height: auto; aspect-ratio: 5 / 4; }
       #mm_toggle { display: none; }
       .bp-desktop-compact #hud_grid #mm_toggle {
@@ -861,8 +810,14 @@
         --sz-btn-bg: var(--sz-navy-90); --sz-btn-border: var(--sz-yellow-35);
       }
       .bp-desktop-compact body.mm-expanded #hud_grid #mm_toggle { width: auto; min-height: 28px; padding: 0 10px; }
-      .bp-desktop-compact body:not(.mm-expanded) #hud_grid #minimap,
-      .bp-desktop-compact body:not(.mm-expanded) #hud_grid #scenario_card { display: none; }
+      /* Collapsed: the map hides, the wind indicator stays (issue #25),
+         stacked to fit the 48 px column. */
+      .bp-desktop-compact body:not(.mm-expanded) #hud_grid #minimap { border: 0; background: none; overflow: visible; }
+      .bp-desktop-compact body:not(.mm-expanded) #hud_grid #minimap canvas,
+      .bp-desktop-compact body:not(.mm-expanded) #hud_grid #minimap .mm-follow { display: none; }
+      .bp-desktop-compact body:not(.mm-expanded) #hud_grid #minimap .mm-wind {
+        position: static; flex-direction: column; gap: 1px; padding: 3px 2px; margin-top: 4px; font-size: 10px; line-height: 12px; text-align: center;
+      }
       /* Zone C on desktop: the panel fills the middle column up to 660 px of content. */
       .bp-desktop #hud_grid #instrument_panel {
         position: relative; left: auto; bottom: auto; transform: none; z-index: auto;
@@ -1042,8 +997,7 @@
       .bp-touch body.settings-open #settings_backdrop {
         display: block;
       }
-      /* The desktop #info sits left of the settings drawer; the scenario card
-         now lives on the minimap. Off screen on a phone. */
+      /* The desktop #info sits left of the settings drawer. Off screen on a phone. */
       .bp-touch #info {
         top: auto;
         left: calc(10px + env(safe-area-inset-left));
@@ -1063,7 +1017,7 @@
         right: calc(180px + env(safe-area-inset-right));
       }
       /* Touch controls on: the readout moves into the canvas area, in two
-         short columns so it stays clear of the scenario card. */
+         short columns. */
       .bp-touch body.touch-on #info {
         bottom: calc(var(--touch-panel-h) + 34px);
         font-size: var(--sz-fs-2xs);
@@ -1281,7 +1235,7 @@
       .bp-touch #mobile_strip .ms-tack.port { background: var(--sz-port); color: #fff; }
       .bp-touch #mobile_strip .ms-tack.stbd { background: var(--sz-stbd); color: #fff; }
       /* Top HUD (Group 5): one 44 px navy row. Quick stats share it with the
-         🏁 / fullscreen / ☰ controls; scenario lives on the minimap. */
+         🏁 / fullscreen / ☰ controls. */
       #mobile_bar, #bar_rank { display: none; }
       /* bp-touch */
       .bp-touch body { --m-bar: calc(44px + env(safe-area-inset-top)); --m-top: var(--m-bar); --race-top: calc(var(--m-bar) + 1px); }
@@ -1303,7 +1257,7 @@
       .bp-touch .rule-toasts { top: calc(var(--m-top) + 8px); }
       .bp-touch #settings { padding-top: calc(var(--m-bar) + 12px); }
 
-      /* Landscape phone: stats sit between the left map/scenario chip and the right controls. */
+      /* Landscape phone: stats sit between the left map and the right controls. */
       /* bp-phone-landscape */
       .bp-phone-landscape #mobile_strip {
         padding: env(safe-area-inset-top) calc(96px + env(safe-area-inset-right)) 0 calc(env(safe-area-inset-left) + var(--mm-d, 76px) + 12px);
@@ -1324,10 +1278,9 @@
         width: auto; transform: none; z-index: var(--sz-z-bar);
       }
       /* Below the timer at its live height (start-hud-size.js: the lifecycle
-         line and restart vote row make it taller) and below the scenario card
-         under the minimap, whichever ends lower. 98px = the 3-line timer. */
+         line and restart vote row make it taller). 98px = the 3-line timer. */
       .bp-touch body:has(#start_hud:not([hidden])) .rule-toasts {
-        top: max(calc(var(--m-top) + 14px + var(--start-hud-h, 98px)), calc(var(--scenario-card-b, 0px) + 6px));
+        top: calc(var(--m-top) + 14px + var(--start-hud-h, 98px));
       }
       .bp-touch .rule-toast { font-size: var(--sz-fs-base); padding: 6px 10px; }
       .bp-touch .rule-toast .rt-boats { font-size: var(--sz-fs-sm); }
@@ -1343,7 +1296,6 @@
       /* Phones and touch-only devices: every tap target at least 44 x 44 px
          (Apple HIG / WCAG 2.5.5). Same query as the mobile menu above. */
       /* bp-touch */
-      .bp-touch #scenario_card_toggle { min-width: 44px; min-height: 28px; margin: 0; font-size: var(--sz-fs-sm); padding: 0 8px; }
       .bp-touch #chat_toggle { min-width: 64px; min-height: var(--sz-tap); font-size: var(--sz-fs-lg); }
       .bp-touch #settings .setting-row[hidden] { display: none; }
       /* Checkbox rows are already 48 px tall labels; the box itself grows a little. */
@@ -1369,14 +1321,18 @@
       }
       .bp-phone #minimap canvas { display: block; width: 100%; height: 100%; object-fit: cover; touch-action: none; }
       .bp-phone #minimap .mm-follow { display: none; }
-      /* Round map: the wind pill sits at the bottom centre, inside the circle
-         (the corners are cut off), speed only; the open map shows it bottom right. */
+      /* Round map: the wind pill (direction and speed) sits just under the
+         circle, centred on it, so the round map never covers it (issue #25).
+         position: fixed escapes the circle's overflow clip (the round map has
+         no transform). The open map shows it bottom right inside the panel. */
       .bp-phone #minimap:not(.mm-open) .mm-wind {
-        top: auto; right: auto; bottom: 5px; left: 50%; transform: translateX(-50%);
-        gap: 1px; padding: 0 4px 0 2px; font-size: 10px; line-height: 13px; border: none; background: rgba(11, 23, 71, 0.75);
+        position: fixed; z-index: calc(var(--sz-z-bar) + 2);
+        top: calc(var(--m-top) + 8px + var(--mm-d) + 4px); bottom: auto;
+        right: auto; left: calc(100vw - 8px - env(safe-area-inset-right) - var(--mm-d) / 2); transform: translateX(-50%);
+        gap: 3px; padding: 1px 6px 1px 3px; font-size: 12px; line-height: 16px;
+        background: var(--sz-navy-90); border: 1px solid rgba(255, 196, 0, 0.6); box-shadow: 0 2px 6px rgba(0,0,0,0.35);
       }
-      .bp-phone #minimap:not(.mm-open) .mm-wind-arrow { width: 13px; height: 13px; }
-      .bp-phone #minimap:not(.mm-open) .mm-wind-dir { display: none; }
+      .bp-phone #minimap:not(.mm-open) .mm-wind-arrow { width: 14px; height: 14px; }
       .bp-phone #minimap.mm-open .mm-wind { top: auto; bottom: 6px; right: 6px; font-size: 13px; line-height: 18px; padding: 2px 8px 2px 4px; }
       .bp-phone #minimap.mm-open .mm-wind-arrow { width: 18px; height: 18px; }
       .bp-phone #minimap.mm-open {
@@ -1392,39 +1348,7 @@
       .bp-phone #minimap.mm-open .mm-follow { left: 6px; }
       .bp-phone #minimap.mm-open .mm-follow[aria-pressed="true"] { background: var(--sz-yellow); color: var(--sz-navy); border-color: var(--sz-yellow); }
       .bp-phone #minimap.mm-open .mm-close { right: 6px; font-size: 22px; padding: 0; width: var(--sz-tap); }
-      /* Scenario chip rides with the minimap UI: under the round map when
-         closed; stacked above the open map panel as its header. */
-      .bp-phone #hud_minimap #scenario_card {
-        display: block; position: fixed; z-index: calc(var(--sz-z-bar) + 2);
-        top: calc(var(--m-top) + 8px + var(--mm-d) + 6px);
-        right: calc(8px + env(safe-area-inset-right));
-        left: auto; transform: none;
-        width: max-content; max-width: min(46vw, 180px);
-        padding: 4px 8px; background: var(--sz-navy-90); border: 1px solid var(--sz-yellow-50);
-        border-radius: var(--sz-r-md); box-shadow: 0 2px 8px rgba(0,0,0,0.35);
-      }
-      .bp-phone #hud_minimap #scenario_card_head { align-items: center; min-height: 0; gap: 4px; }
-      .bp-phone #hud_minimap #scenario_card_num { color: var(--sz-yellow); font-size: var(--sz-fs-xs); }
-      .bp-phone #hud_minimap #scenario_card_title { min-width: 0; font-size: var(--sz-fs-xs); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .bp-phone #hud_minimap #scenario_card_toggle { font-size: var(--sz-fs-2xs); color: var(--sz-yellow); border: 0; text-decoration: underline; padding: 0 2px; }
-      .bp-phone #hud_minimap #scenario_card:not(.collapsed) {
-        max-width: min(70vw, 280px); max-height: 28vh; overflow: auto;
-      }
-      .bp-phone #hud_minimap #scenario_card_body { margin: 4px 0 0; font-size: var(--sz-fs-xs); line-height: 1.3; }
-      /* Open map: scenario becomes the panel header above the circle-expanded map. */
-      .bp-phone body:has(#minimap.mm-open) #hud_minimap #scenario_card {
-        top: calc(var(--m-top) + 8px); left: 50%; right: auto; transform: translateX(-50%);
-        width: min(94vw, 440px); max-width: min(94vw, 440px); max-height: 30vh;
-        border: 1px solid var(--sz-yellow-50); border-bottom: 0;
-        border-radius: var(--sz-r-xl) var(--sz-r-xl) 0 0; background: var(--sz-navy);
-        padding: 8px 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.35); z-index: calc(var(--sz-z-chrome) + 21);
-      }
-      .bp-phone body:has(#minimap.mm-open) #hud_minimap #scenario_card_title { font-size: var(--sz-fs-md); white-space: normal; }
-      .bp-phone body:has(#minimap.mm-open) #hud_minimap #scenario_card_body { margin: 6px 0 0; font-size: var(--sz-fs-sm); }
-      .bp-phone body:has(#minimap.mm-open) #minimap.mm-open {
-        top: calc(var(--m-top) + 8px + 52px); /* room for scenario header; JS/CSS approx */
-        border-radius: 0 0 var(--sz-r-xl) var(--sz-r-xl);
-      }
+      .bp-phone body:has(#minimap.mm-open) #minimap.mm-open { top: calc(var(--m-top) + 8px); }
       /* The start timer moves left and toasts keep clear of the circle. */
       .bp-phone #start_hud { left: calc(8px + env(safe-area-inset-left)); transform: none; box-sizing: border-box; max-width: calc(100vw - var(--mm-d) - 32px); white-space: normal; }
       .bp-phone .rule-toasts { right: calc(var(--mm-d) + 16px + env(safe-area-inset-right)); }
@@ -1432,15 +1356,9 @@
       /* bp-phone-landscape */
       .bp-phone-landscape body { --mm-d: 76px; }
       .bp-phone-landscape #minimap { right: auto; left: calc(8px + env(safe-area-inset-left)); top: calc(var(--m-top) + 6px); }
-      .bp-phone-landscape #hud_minimap #scenario_card {
-        top: calc(var(--m-top) + 6px + var(--mm-d) + 6px);
-        right: auto; left: calc(8px + env(safe-area-inset-left));
-      }
       .bp-phone-landscape #minimap.mm-open { top: calc(var(--m-top) + 6px); width: auto; height: calc(100% - var(--m-top) - var(--touch-panel-h) - 12px); }
-      .bp-phone-landscape body:has(#minimap.mm-open) #hud_minimap #scenario_card {
-        left: calc(8px + env(safe-area-inset-left)); right: auto; transform: none; width: min(52vw, 400px);
-      }
-      .bp-phone-landscape body:has(#minimap.mm-open) #minimap.mm-open { top: calc(var(--m-top) + 6px + 52px); }
+      .bp-phone-landscape body:has(#minimap.mm-open) #minimap.mm-open { top: calc(var(--m-top) + 6px); }
+      .bp-phone-landscape #minimap:not(.mm-open) .mm-wind { top: calc(var(--m-top) + 6px + var(--mm-d) + 4px); left: calc(8px + env(safe-area-inset-left) + var(--mm-d) / 2); }
       .bp-phone-landscape #start_hud { left: 50%; transform: translateX(-50%); max-width: none; }
 
 
@@ -1677,17 +1595,7 @@
       }
       .bp-tablet #minimap canvas { width: 300px; height: 240px; }
       .bp-tablet #minimap .mm-follow { min-height: var(--sz-tap); min-width: 64px; font-size: var(--sz-fs-base); }
-      .bp-tablet #hud_minimap #scenario_card {
-        position: relative; width: 100%; padding: 6px 8px; background: var(--sz-navy);
-        border: 1px solid var(--sz-yellow-50); border-bottom: 0;
-        border-radius: var(--sz-r-md) var(--sz-r-md) 0 0; max-height: 30vh; overflow: auto;
-      }
-      .bp-tablet #hud_minimap #scenario_card_head { align-items: center; min-height: 28px; gap: 6px; }
-      .bp-tablet #hud_minimap #scenario_card_num { color: var(--sz-yellow); }
-      .bp-tablet #hud_minimap #scenario_card_title { min-width: 0; font-size: var(--sz-fs-sm); font-weight: 700; }
-      .bp-tablet #hud_minimap #scenario_card.collapsed #scenario_card_title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .bp-tablet #hud_minimap #scenario_card_toggle { border: 0; color: var(--sz-yellow); text-decoration: underline; font-size: var(--sz-fs-xs); }
-      .bp-tablet #minimap { border-radius: 0 0 var(--sz-r-md) var(--sz-r-md); }
+      .bp-tablet #minimap { border-radius: var(--sz-r-md); }
       .bp-tablet #instrument_panel, .bp-tablet body:not(.settings-open) #instrument_panel {
         bottom: calc(14px + env(safe-area-inset-bottom)); z-index: calc(var(--sz-z-controls) + 5); box-sizing: border-box;
         width: min(660px, calc(100vw - 2 * (min(14vw, 120px) + 24px)));
@@ -1730,7 +1638,7 @@
 
     </style>
   
-    <script type="module" crossorigin src="/fields/assets/index-Ck0JoYHf.js"></script>
+    <script type="module" crossorigin src="/fields/assets/index-DIdYfxox.js"></script>
   </head>
   <body>
 
@@ -1819,18 +1727,10 @@
       </section>
     </div>
     <div id="hud_minimap" class="hud-zone" data-zone="D">
-      <div id="scenario_card">
-        <div id="scenario_card_head">
-          <span id="scenario_card_num"></span>
-          <span id="scenario_card_title"></span>
-          <button id="scenario_card_toggle" type="button" aria-expanded="true" title="Hide or show the scenario description">Hide</button>
-        </div>
-        <p id="scenario_card_body" class="dev-only"></p>
-      </div>
       <section id="minimap" aria-label="Minimap">
         <canvas width="320" height="256" aria-label="Map overview: click to move the camera"></canvas>
         <button type="button" class="mm-follow" aria-pressed="false" title="Camera follows your boat">Follow</button>
-        <div class="mm-wind" role="img" aria-label="Room wind" hidden><svg class="mm-wind-arrow" viewBox="-8 -8 16 16" aria-hidden="true"><path d="M0 -7 L5 1 L1.6 0 L1.6 7 L-1.6 7 L-1.6 0 L-5 1 Z"/></svg><span class="mm-wind-dir"></span><span class="mm-wind-spd"></span></div>
+        <div class="mm-wind" role="img" aria-label="Room wind"><svg class="mm-wind-arrow" viewBox="-8 -8 16 16" aria-hidden="true"><path d="M0 -7 L5 1 L1.6 0 L1.6 7 L-1.6 7 L-1.6 0 L-5 1 Z"/></svg><span class="mm-wind-dir">—°</span><span class="mm-wind-spd">—</span></div>
         <button type="button" class="mm-close" aria-label="Close map" title="Close map">×</button>
       </section>
       <button type="button" id="mm_toggle" class="sz-btn" aria-controls="minimap" aria-expanded="false" title="Show the minimap">Map</button>
@@ -1839,7 +1739,7 @@
     <!-- Top HUD: one component for the navy top chrome. On phones the
          quick-stats strip (BSP / VMG / TWA / TWS) shares the same row as the
          🏁 / fullscreen / ☰ controls; on desktop the bar holds the rank chip
-         and ☰. Scenario name/description live in the minimap (#scenario_card). -->
+         and ☰. Scenario name/description are chat system lines (issue #23). -->
     <div id="top_hud">
       <div id="mobile_bar" aria-hidden="true"></div>
       <div id="mobile_strip" aria-label="Instruments"></div>
