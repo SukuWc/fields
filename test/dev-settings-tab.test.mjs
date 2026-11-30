@@ -1,6 +1,6 @@
 // Dev settings tab: the field and debug preferences that used to sit behind
 // dev view are a normal third tab. ?dev and backtick still only reveal the
-// physics readout, fps counter and scenario prose.
+// physics readout and fps counter.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -36,7 +36,6 @@ test('?dev still means dev view, and only the overlays use it', () => {
   assert.match(html, /body:not\(\.dev-view\) \.dev-only \{ display: none !important; \}/);
   assert.match(html, /id="info" class="dev-only"/);
   assert.match(html, /id="fps" class="dev-only"/);
-  assert.match(html, /id="scenario_card_body" class="dev-only"/);
 });
 
 test('backtick still toggles dev view and ignores typing in a field', () => {

@@ -18,8 +18,9 @@ export const PREFS_KEY = 'fields.playerPrefs';
 
 const PREF_PANELS = new Set(['player']);
 // Saved player prefs that are not single registry controls (kept by save()):
-// input_map = the Input mapping radios (src/input-map.js).
-export const EXTRA_PREF_KEYS = ['input_map'];
+// input_map = the Input mapping radios (src/input-map.js);
+// start_audio = race timer sound on (src/start-audio.js; unset = muted).
+export const EXTRA_PREF_KEYS = ['input_map', 'start_audio'];
 
 export function playerPrefIds() {
   return SETTINGS.filter((s) => s.scope === 'player' && PREF_PANELS.has(s.panel) && s.control !== false).map((s) => s.id);
