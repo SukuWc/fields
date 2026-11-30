@@ -1,5 +1,7 @@
 // Finish ghosts: a boat that has finished (finish.js RaceResults) keeps
 // sailing, but as a ghost it can no longer interfere with boats still racing.
+// Penalty ghosts (penalty-ghost.js) are the same ghost for a boat with two or
+// more unserved penalties, until she is back down to one. isGhost() is either.
 // No DOM, no three.js.
 //
 // Sim side (setFinishGhost, called by Sim.step when a boat finishes):
@@ -12,11 +14,15 @@
 // - Sim.step leaves her out of the rules (pair evaluation, contacts, mark
 //   touches), so a racer is never charged for her;
 // - the AMR refinement windows no longer follow her (trackBoats gets only
-//   racingBoats), so her finer grid goes when she finishes.
+//   refinedBoats), so her finer grid goes when she finishes (a penalty
+//   ghost keeps hers);
+// - her sail forces are GHOST_SAIL_EFFECTIVENESS (75 %) of a racer's
+//   (boat.js), since she never sails in her own disturbed air.
 // Boats never have a lattice barrier, so there is nothing to remove there.
 // A new race builds new Boat objects, so ghosts clear on every restart.
 //
-// Client side: state.boats[i].gh = 1 (scene-state.js). scene-build.js draws
+// Client side: state.boats[i].gh = 1 on a finish ghost, 2 on a penalty
+// ghost (scene-state.js). scene-build.js draws
 // her guides (sails, rudder, forces) with ghostGuide, and marks her hull
 // outline (statics.bodies[].b = boat id) with gh; renderer.js draws a ghost
 // hull fill and outline at FINISH_GHOST_OPACITY and drops no trail dots
@@ -29,6 +35,12 @@ export const FINISH_GHOST_CATEGORY = 0x0004;
 export const DEFAULT_CATEGORY = 0x0001;
 export const DEFAULT_MASK = 0xFFFF;
 
+// Sail effectiveness of any ghost (finish or penalty): her sail forces (body,
+// heel, telemetry) are multiplied by this (boat.js). A ghost puts no sail
+// momentum into the lattice, so she never sails in her own disturbed air and
+// would otherwise be faster than the racers.
+export const GHOST_SAIL_EFFECTIVENESS = 0.75;
+
 // Drawn opacity of a ghost (hull fill, outline, sails and guides).
 export const FINISH_GHOST_OPACITY = 0.35;
 // Desaturation toward grey (0 = boat colour, 1 = grey).
@@ -38,11 +50,24 @@ export function isFinishGhost(boat) {
   return !!(boat && boat.finishGhost);
 }
 
-// Turn a boat into a finish ghost (on) or back (off): the flag and her hull
-// fixtures' collision filter.
-export function setFinishGhost(boat, on = true) {
-  if (!boat) return;
-  boat.finishGhost = !!on;
+export function isPenaltyGhost(boat) {
+  return !!(boat && boat.penaltyGhost);
+}
+
+// Finish or penalty ghost.
+export function isGhost(boat) {
+  return !!(boat && (boat.finishGhost || boat.penaltyGhost));
+}
+
+// Sail force multiple for this boat (GHOST_SAIL_EFFECTIVENESS on a ghost).
+export function ghostSailFactor(boat) {
+  return isGhost(boat) ? GHOST_SAIL_EFFECTIVENESS : 1;
+}
+
+// Hull fixtures' collision filter from the ghost flags: walls only for a
+// ghost, planck's default otherwise.
+function applyGhostFilter(boat) {
+  const on = isGhost(boat);
   const body = boat.physics_model;
   if (!body || !body.getFixtureList) return;
   for (let f = body.getFixtureList(); f; f = f.getNext()) {
@@ -52,9 +77,35 @@ export function setFinishGhost(boat, on = true) {
   }
 }
 
-// Boats still racing (not ghosts): the rules, race bots and the AMR
-// refinement windows (domainTrack.js trackBoats) only see these.
+// Turn a boat into a finish ghost (on) or back (off): the flag and her hull
+// fixtures' collision filter. A finish ghost is never also a penalty ghost.
+export function setFinishGhost(boat, on = true) {
+  if (!boat) return;
+  boat.finishGhost = !!on;
+  if (on && boat.penaltyGhost) boat.penaltyGhost = false;
+  applyGhostFilter(boat);
+}
+
+// Penalty ghost on / off (penalty-ghost.js decides when). A finish ghost
+// stays a finish ghost: on is ignored for her.
+export function setPenaltyGhost(boat, on = true) {
+  if (!boat) return;
+  if (on && boat.finishGhost) return;
+  boat.penaltyGhost = !!on;
+  applyGhostFilter(boat);
+}
+
+// Boats still racing (not ghosts of either kind): the rules and race bots
+// only see these.
 export function racingBoats(boats) {
+  return (boats || []).some(isGhost) ? boats.filter((b) => !isGhost(b)) : boats;
+}
+
+// Boats that keep an AMR refinement window (domainTrack.js trackBoats):
+// every boat but finish ghosts. A penalty ghost is still racing and gets
+// her window back the moment she returns, so she keeps it (no rebuild churn
+// for a ghost spell of a few seconds).
+export function refinedBoats(boats) {
   return (boats || []).some(isFinishGhost) ? boats.filter((b) => !isFinishGhost(b)) : boats;
 }
 

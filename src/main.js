@@ -80,7 +80,7 @@ import { setupInputMap } from './input-map.js';
 import { setupPinchZoom } from './pinch-zoom.js';
 import { setupWheelZoom } from './wheel-zoom.js';
 import { setupChat } from './chat-panel.js';
-import { RuleChatFeed } from './chat-log.js';
+import { RuleChatFeed, boatStatusChatMessage } from './chat-log.js';
 import { setupMobileSheet } from './mobile-sheet.js';
 import { setupFullscreenToggle } from './fullscreen-toggle.js';
 import { setupDevView } from './dev-view.js';
@@ -473,6 +473,12 @@ function startClient() {
     instruments.setSpectating(ids.length === 0);
   }, { savePrefs: playerPrefs && playerPrefs.save });
   host.on((ev) => { if (ev.type === 'cleared') followTarget = undefined; });
+  // Finishes and ghost spells (Sim boatStatus events) as chat system lines.
+  host.on((ev) => {
+    if (ev.type !== 'boatStatus' || !chat) return;
+    const m = boatStatusChatMessage(ev, lastFrame && lastFrame.state, lastFrame && (lastFrame.statics || host.statics));
+    if (m) chat.addRule(m);
+  });
   host.onFrame((frame) => {
     lastFrame = frame;
     devMode = frame.devMode;

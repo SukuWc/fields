@@ -251,9 +251,9 @@ export function finishGuidesFromState(line, s, nowMs = 0) {
   return g;
 }
 
-// Finish position overlay: every finished boat carries her place on the
-// hull, at the stern where the penalty count badge sits (rules.js
-// penaltyGuidesFromState), for as long as she is on the water. Places are
+// Finish position overlay: every finished boat carries her place in her
+// name badge (scene-build.js, #22; it used to be a separate badge at the
+// stern where the penalty count sits), for as long as she is on the water. Places are
 // RaceResults positions: ranked by corrected time (finish time + the time
 // penalty for unserved penalties), so they change live when a later finisher
 // beats a penalised boat. 1–3 draw as gold / silver / bronze medals.
@@ -275,6 +275,15 @@ export function finishPlaceState(results, boats) {
 // paintLabelTexture draws both).
 export function finishPlaceRole(place) {
   return place >= 1 && place <= 3 ? 'medal' + place : 'place';
+}
+
+// state.fp as a Map boat id → place (0 = DSQ). scene-build.js puts the place
+// in the boat's name badge (#22); the separate stern badge below is no longer
+// drawn by the scene but kept for scripts.
+export function finishPlaceMap(fp) {
+  const m = new Map();
+  for (const [id, place] of fp || []) m.set(id, place);
+  return m;
 }
 
 // Badges from state.fp; boats: state.boats ({ id, x, y, ha }). Same anchor as

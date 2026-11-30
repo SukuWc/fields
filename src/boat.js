@@ -11,6 +11,7 @@ import { DINGHY_DEFAULTS, createHeelState, heelForceFactor, hullDragOffsetX, sai
 import { apparentWindAngleDeg, apparentWindMs, clewOffset, dinghyTotalMass, hullResistanceNewtons, internalForcePerNewton, jibBackwindStep, jibBoomForceLocal, LEGACY_DENSITY_MASS_KG, legacyInternalPerNewton, mainBoomForceLocal, sailAreas, sailDynamicNewtons, sailLiftDrag, yawInertia } from './dinghy-forces.js';
 import { DAGGERBOARD, foilForceNewtons, RUDDER_BLADE } from './foil.js';
 import { limitRudderAngle } from './rudder-limit.js';
+import { ghostSailFactor } from './finish-ghost.js';
 
 const wrap360 = (d) => ((d % 360) + 360) % 360;
 
@@ -797,12 +798,15 @@ export class Boat{
     // of attack on different sides of this lift table's 10–15° rise; the
     // couple then rounds her up and a tack dies in irons (scenario 4).
     // The foils still include yaw-rate inflow.
+    // Ghosts (finish-ghost.js: finished, or two or more unserved penalties)
+    // sail at GHOST_SAIL_EFFECTIVENESS: they never meet their own wake.
+    const ghostK = ghostSailFactor(this);
     const oneSail = (boomDeg, area, boom) => {
       const local = { x: boom.x + leewardX, y: boom.y };
       const point = this.physics_model.getWorldPoint(Vec2(local.x, local.y));
       const aoa = Math.abs(boomDeg - awa);
       const aero = aeroCoefficients(aoa, this.aero_lift_lookup, this.aero_drag_lookup, this.aero_lookup_resolution);
-      const sailK = sailDynamicNewtons(awsMs, heelK, area) * perN;
+      const sailK = sailDynamicNewtons(awsMs, heelK, area) * perN * ghostK;
       const parts = sailLiftDrag(angle, awa, sailK, aero.lift, aero.drag);
       const total = { x: parts.lift.x + parts.drag.x, y: parts.lift.y + parts.drag.y };
       applyFinite(parts.lift, point);

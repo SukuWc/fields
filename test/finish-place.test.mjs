@@ -1,6 +1,6 @@
 // Finish position overlay (finish.js finishPlaceState / finishPlaceGuidesFromState):
-// each finished boat shows her place at the stern (where the penalty count
-// badge sits), ranked by corrected time (finish + 20 s per unserved penalty),
+// each finished boat shows her place (in her name badge since #22; the stern
+// badge guides are still checked for scripts), ranked by corrected time (finish + 20 s per unserved penalty),
 // updated live as others finish; 1–3 are medals.
 import './dom-stub.mjs';
 import { RaceResults, finishPlaceState, finishPlaceGuidesFromState, finishPlaceRole, FINISH_UNSERVED_PENALTY_S } from '../src/finish.js';
@@ -58,8 +58,11 @@ const mute = (f) => { const l = console.log; console.log = () => {}; try { retur
   fr = tick();
   check('state.fp after a finish', JSON.stringify(fr.state.fp) === JSON.stringify([[sim.players[1].boatId, 1]]), JSON.stringify(fr.state.fp));
   const scene = buildScene(fr.state, core.statics, null);
-  const lab = scene.guides.filter((x) => x.type === 'label' && x.lines[0].id === 'place');
-  check('scene: one medal label at the finisher', lab.length === 1 && lab[0].lines[0].role === 'medal1');
+  // #22: the place rides in the boat's name badge ('Boat 1' for a scenario
+  // boat), not in a separate label.
+  const lab = scene.guides.filter((x) => x.type === 'label' && x.lines[0].id === 'name' && x.lines[0].place !== undefined);
+  check('scene: the place (1) in the finisher\'s name badge', lab.length === 1 && lab[0].lines[0].place === 1 && lab[0].lines[0].text === 'Boat 1', JSON.stringify(lab.map((x) => x.lines[0])));
+  check('scene: no separate place badge', !scene.guides.some((x) => x.type === 'label' && x.lines[0].id === 'place'));
   check('no old "Finished P1" label over the boat', !scene.guides.some((x) => x.type === 'label' && (x.lines[0].id === 'fin' || /^Finished/.test(x.lines[0].text))) && JSON.stringify(Object.keys(fr.state.finish)) === '["next"]');
   mute(() => core.command({ type: 'restart', scenario: 16 }));
   fr = tick();

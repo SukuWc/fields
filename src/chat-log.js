@@ -95,3 +95,43 @@ export class RuleChatFeed {
     return out;
   }
 }
+
+// Finish and ghost lines (#30). The Sim emits { type: 'boatStatus', kind,
+// boat, ... } events (sim.js _boatStatus) when a boat finishes, becomes a
+// ghost (finish or penalty) or returns from a penalty ghost spell; every
+// host forwards Sim events (local listeners, worker / replay worker
+// messages, the server room's broadcast), so each client makes the same line
+// here and adds it with the rule lines (chat-panel.js addRule). rc is the
+// event's race clock, so every client shows the same stamp.
+const ordinal = (n) => {
+  const s = ['th', 'st', 'nd', 'rd'], v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+};
+
+export function boatStatusChatText(ev, state, statics) {
+  const who = chatBoatName(ev.boat, state, statics);
+  if (ev.kind === 'finish') {
+    let t = '🏁 ' + who + ' finished · ' + (ev.place > 0 ? ordinal(ev.place) : 'DSQ');
+    if (ev.penaltyS > 0) t += ' (+' + ev.penaltyS + ' s penalty time)';
+    return t;
+  }
+  if (ev.kind === 'ghost') {
+    if (ev.reason === 'finish') return '👻 ' + who + ' is now a ghost (finished): no collisions, no rules';
+    return '👻 ' + who + ' is now a ghost: ' + (ev.pending || 2) + ' penalties to take · back at 1';
+  }
+  if (ev.kind === 'unghost') {
+    return '⛵ ' + who + ' is back to normal' + (ev.pending > 0 ? ' · ' + ev.pending + ' penalty still to take' : ' · penalties served');
+  }
+  return null;
+}
+
+// Chat message for a boatStatus event, or null. state / statics: the latest
+// frame's (for the boat's name).
+export function boatStatusChatMessage(ev, state, statics, nowMs = Date.now()) {
+  if (!ev || ev.type !== 'boatStatus') return null;
+  const text = boatStatusChatText(ev, state, statics);
+  if (!text) return null;
+  const msg = { sys: true, local: true, rule: ev.kind, key: ['status', ev.kind, ev.boat, ev.tick].join('|'), text, at: nowMs };
+  if (Number.isFinite(ev.rc)) msg.rc = ev.rc;
+  return msg;
+}

@@ -19,7 +19,7 @@ import {
 import {
   beginRule15Step, createRulesState, evaluateAllPairs, penaltyAutopilotRemainingDeg,
   penaltyJustCleared, penaltyManeuverText, penaltyManeuverView, pendingPenaltyCount,
-  pendingPenaltyReason, pendingPenaltyCode, recordContacts, resetContacts, trueWindAngleDeg, useRulesState,
+  pendingPenaltyReason, pendingPenaltyCode, recordContacts, resetContacts, stateId, trueWindAngleDeg, useRulesState,
 } from './rules.js';
 import { markRoomTarget } from './course.js';
 import { buildScenarios } from './scenarios.js';
@@ -31,7 +31,8 @@ import {
 } from './wind-schedule.js';
 import { Boat } from './boat.js';
 import { RaceLifecycle, SIM_RACE_LIFECYCLE, validateRaceLifecycle } from './race-lifecycle.js';
-import { setFinishGhost, racingBoats } from './finish-ghost.js';
+import { setFinishGhost, racingBoats, refinedBoats, isGhost } from './finish-ghost.js';
+import { updatePenaltyGhosts } from './penalty-ghost.js';
 import { settingDefault } from './settings-registry.js';
 import { validateAutopilotGains } from './dev-config.js';
 
@@ -228,6 +229,19 @@ export class Sim {
     for (const fn of this._listeners) fn(ev);
   }
   drainEvents() { const e = this.events; this.events = []; return e; }
+
+  // Chat-log events for a boat (chat-log.js boatStatusChatMessage turns them
+  // into system lines on every client, in every host mode):
+  // { type: 'boatStatus', kind: 'finish', boat, place (0 = DSQ), penaltyS, tick, rc? }
+  // { type: 'boatStatus', kind: 'ghost', reason: 'finish' | 'penalty', boat, pending?, tick, rc? }
+  // { type: 'boatStatus', kind: 'unghost', boat, pending, tick, rc? }
+  // boat: the boat id (state.boats[].id); rc: the race clock (s from the
+  // starting signal) when there is a start sequence, as chat lines carry it.
+  _boatStatus(startSeq, ev) {
+    const out = { type: 'boatStatus', ...ev, tick: this.ticks };
+    if (startSeq && Number.isFinite(startSeq.clock)) out.rc = startSeq.clock;
+    this.emit(out);
+  }
 
   // Make this Sim's rules state the one rules.js / mark-touch.js read.
   activate() { useRulesState(this.rules); return this; }
@@ -566,8 +580,8 @@ export class Sim {
       Object.defineProperty(player, '_penaltyNowMs', { value: this.rulesTime * 1000, writable: true, configurable: true, enumerable: false });
       player.physics_model_step();
       if (player.telemetry) rec.telemetryIndex = index;
-      // Finish ghosts (finish-ghost.js) put no momentum into the lattice.
-      if (!map.devMode && this.options.boatEnergy && !player.finishGhost) {
+      // Ghosts (finish-ghost.js: finish or penalty) put no momentum into the lattice.
+      if (!map.devMode && this.options.boatEnergy && !isGhost(player)) {
         const eff = this.sailEfficiency();
         for (const seg of player.getSailSegments()) {
           bm.apply_energy_segment(seg.x0, seg.y0, seg.x1, seg.y1, seg.fx * eff, seg.fy * eff);
@@ -606,8 +620,13 @@ export class Sim {
     const raceClock = startSeq ? startSeq.clock : (results ? results.relClock(rulesTime) : rulesTime);
     rec.raceClock = raceClock;
     if (course && course.finish && results && stepped) {
-      // A boat that finishes becomes a finish ghost (finish-ghost.js).
-      for (const e of results.update(players, raceClock)) setFinishGhost(e.boat, true);
+      // A boat that finishes becomes a finish ghost (finish-ghost.js); the
+      // chat log gets both (boatStatus events).
+      for (const e of results.update(players, raceClock)) {
+        setFinishGhost(e.boat, true);
+        this._boatStatus(startSeq, { kind: 'finish', boat: stateId(e.boat), place: e.dsq ? 0 : e.position, penaltyS: e.penaltyS || 0 });
+        this._boatStatus(startSeq, { kind: 'ghost', reason: 'finish', boat: stateId(e.boat) });
+      }
     }
     // Race time limit / finish countdown: the host restarts on 'restart'.
     if (stepped) {
@@ -673,13 +692,24 @@ export class Sim {
     // Only the boat's own next mark / gate ends / line ends count.
     const activeMarks = course ? (boat) => activeTouchMarks(course, startSeq, boat) : null;
     recordMarkTouches(ruled, this.marks, { simTime: rulesTime, racing: !startSeq || startSeq.racing, activeMarks });
+    // Penalty ghosts (penalty-ghost.js): two or more unserved penalties make
+    // a boat a ghost; back down to one, she returns once clear of every boat
+    // and mark. After this step's charges, so the new state applies from the
+    // next tick's physics and rules.
+    if (stepped) {
+      for (const t of updatePenaltyGhosts(players, this.marks)) {
+        this._boatStatus(startSeq, t.kind === 'ghost'
+          ? { kind: 'ghost', reason: 'penalty', boat: stateId(t.boat), pending: t.pending }
+          : { kind: 'unghost', boat: stateId(t.boat), pending: t.pending });
+      }
+    }
 
     // Refinement windows follow the boats (and curl islands). Tracking reads
     // curl, which only changes on a lattice step, so it runs on stepping
     // frames. Dev mode leaves the lattice frozen.
     const trackT0 = perfNow();
     // Finish ghosts (finish-ghost.js) get no refinement window of their own.
-    if (!map.devMode && this.options.amr && bm.stepsDueThisFrame() > 0) trackBoats(bm, racingBoats(players));
+    if (!map.devMode && this.options.amr && bm.stepsDueThisFrame() > 0) trackBoats(bm, refinedBoats(players));
     const trackMs = perfNow() - trackT0;
     // AMR off: a restart that removed a boat would keep drawing a ring.
     if (!map.devMode && !this.options.amr && bm.domains.length > players.length) {

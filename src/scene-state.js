@@ -13,7 +13,8 @@
 //   boats  per racing boat: Boat.renderState (boat-draw.js); id (boat id),
 //          vx, vy, w (ghost prediction, 1e-3)
 //          gh: 1 on a finish ghost (finish-ghost.js: finished, no wake,
-//          no collisions, no rules), absent otherwise
+//          no collisions, no rules), 2 on a penalty ghost (penalty-ghost.js:
+//          two or more unserved penalties, same ghost), absent otherwise
 //   ts, ep sim time (Sim.rulesTime) and scenario epoch, for boat trails
 //   bc     own boat colours (spawnBoat color) or null per boat, when any
 //   aw     per boat: whole seconds until an absent owner's boat is removed
@@ -189,7 +190,7 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
   const map = sim.map, bm = sim.bm;
   const racing = sim.players;
   const s = { t: nowMs, boats: racing.map((b) => b.renderState(view)) };
-  racing.forEach((b, i) => { if (b.finishGhost) s.boats[i].gh = 1; });
+  racing.forEach((b, i) => { if (b.finishGhost) s.boats[i].gh = 1; else if (b.penaltyGhost) s.boats[i].gh = 2; });
   // Course distance (leaderboard.js legState, the same numbers the ranking
   // uses): next_mark_dist_m = legM (to the next rounding target / start line
   // mid / finish mid, upwind legs as beat distance), to_finish_m = toFinishM
