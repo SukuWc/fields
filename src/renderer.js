@@ -709,17 +709,39 @@ export function reseedFlowTracers() {
   _tracerT = null;
   if (tracers && tracers.grid) tracers.reseed();
 }
+
+// Replay pause / end: freeze advection (still draw the current positions).
+// A seek while frozen reseeds for the new tick, then stays still.
+let _tracersFrozen = false;
+export function setFlowTracersFrozen(on) {
+  _tracersFrozen = !!on;
+  if (on) _tracerT = null;
+}
+export function flowTracersFrozen() { return _tracersFrozen; }
+
 // Headless browser checks read the live pool (count, lifetime, tail, quality).
-if (typeof window !== 'undefined') window.__tracers = () => tracers && { count: tracers.count, lifetime: tracers.lifetime, tail: tracers.tail, quality: tracers.quality, segments: tracers.segments, visible: !!(tracerLines && tracerLines.visible) };
+if (typeof window !== 'undefined') {
+  window.__tracers = () => tracers && { count: tracers.count, lifetime: tracers.lifetime, tail: tracers.tail, quality: tracers.quality, segments: tracers.segments, visible: !!(tracerLines && tracerLines.visible), frozen: _tracersFrozen };
+  window.__tracerSnapshot = () => {
+    if (!tracers) return null;
+    const n = tracers.count;
+    const out = new Array(n * 3);
+    for (let i = 0; i < n; i++) { out[i * 3] = tracers.x[i]; out[i * 3 + 1] = tracers.y[i]; out[i * 3 + 2] = tracers.age[i]; }
+    return out;
+  };
+}
 
 function renderTracers() {
   const now = performance.now();
-  const dt = _tracerT === null ? 0 : (now - _tracerT) / 1000;
-  _tracerT = now;
   const on = !!(_view && _view.show_fields && tracers && tracers.grid);
   if (tracerLines) tracerLines.visible = on;
   if (!on) { _tracerT = null; return; }
-  tracers.step(dt);
+  if (_tracersFrozen) _tracerT = null;
+  else {
+    const dt = _tracerT === null ? 0 : (now - _tracerT) / 1000;
+    _tracerT = now;
+    tracers.step(dt);
+  }
   const g = tracerLines.geometry;
   const onField = !!(fluidPlane && fluidPlane.visible);
   const segs = tracers.write(g.attributes.position.array, g.attributes.color.array, 0.005,
