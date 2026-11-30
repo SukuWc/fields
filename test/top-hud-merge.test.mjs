@@ -1,4 +1,4 @@
-// Top HUD merge (Group 5): scenario name/description live in the minimap UI;
+// Top HUD merge (Group 5). The scenario card is gone (issue #23);
 // phones merge the navy top bar with the BSP/VMG quick-stats strip into one row.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,14 +6,10 @@ import { readFileSync } from 'node:fs';
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 
-test('scenario card sits in the minimap zone, not the top bar', () => {
+test('scenario card is gone (issue #23): name and description are chat lines', () => {
+  assert.doesNotMatch(html, /scenario_card|scenario-card/);
   const zone = html.slice(html.indexOf('<div id="hud_minimap"'), html.indexOf('id="mm_toggle"'));
-  assert.match(zone, /id="scenario_card"/);
   assert.match(zone, /id="minimap"/);
-  assert.ok(zone.indexOf('id="scenario_card"') < zone.indexOf('id="minimap"'));
-  // No longer pinned into the desktop top bar.
-  assert.doesNotMatch(html, /\.bp-desktop #scenario_card \{\n\s+top: 0; left: 0;/);
-  assert.match(html, /\.bp-desktop #hud_minimap #scenario_card \{/);
 });
 
 test('top HUD wraps the bar and the quick-stats strip as one component', () => {
@@ -34,24 +30,22 @@ test('fullscreen control stays reachable on the merged top row', () => {
 });
 
 // Race timer rows (#236 lifecycle line, #238 restart vote) make #start_hud
-// taller: phone toasts follow its live height and the scenario card under the
-// minimap instead of a fixed 112px offset that covered the vote button.
-test('phone toasts stack below the live timer height and the scenario card', async () => {
+// taller: phone toasts follow its live height instead of a fixed 112px offset
+// that covered the vote button.
+test('phone toasts stack below the live timer height', async () => {
   assert.doesNotMatch(html, /\.bp-touch body:has\(#start_hud:not\(\[hidden\]\)\) \.rule-toasts \{ top: calc\(var\(--m-top\) \+ 112px\); \}/);
-  assert.match(html, /\.bp-touch body:has\(#start_hud:not\(\[hidden\]\)\) \.rule-toasts \{\n\s+top: max\(calc\(var\(--m-top\) \+ 14px \+ var\(--start-hud-h, 98px\)\), calc\(var\(--scenario-card-b, 0px\) \+ 6px\)\);/);
+  assert.match(html, /\.bp-touch body:has\(#start_hud:not\(\[hidden\]\)\) \.rule-toasts \{\n\s+top: calc\(var\(--m-top\) \+ 14px \+ var\(--start-hud-h, 98px\)\);/);
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   assert.match(main, /setupStartHudSize\(\);/);
 
   const { setupStartHudSize, startHudVars } = await import('../src/start-hud-size.js');
   const el = (h, b, hidden = false) => ({ hidden, getClientRects: () => (hidden ? [] : [1]), getBoundingClientRect: () => ({ height: h, bottom: b }) });
-  const els = { start_hud: el(129.4, 181), scenario_card: el(38, 184.2) };
+  const els = { start_hud: el(129.4, 181) };
   const props = {};
   const doc = { getElementById: (id) => els[id] || null, body: { style: { setProperty: (k, v) => { props[k] = v; } } } };
-  assert.deepEqual(startHudVars(doc), { h: 129, cardB: 184 });
+  assert.deepEqual(startHudVars(doc), { h: 129 });
   setupStartHudSize(doc, null);
   assert.equal(props['--start-hud-h'], '129px');
-  assert.equal(props['--scenario-card-b'], '184px');
   els.start_hud = el(0, 0, true);
-  els.scenario_card = el(0, 0, true);
-  assert.deepEqual(startHudVars(doc), { h: 0, cardB: 0 });
+  assert.deepEqual(startHudVars(doc), { h: 0 });
 });

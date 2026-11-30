@@ -1,0 +1,169 @@
+// Race timer sound (issue #20): a mute / unmute toggle on the race timer
+// (#start_hud), muted by default. Unmuted, the page plays a short tick every
+// second before the start and a voice callout every 10 seconds ("1 minute",
+// "50 seconds", … "10 seconds"), and "Start" with a longer tone at the gun.
+//
+// Page-only: Web Audio for the ticks, speechSynthesis for the voice. Nothing
+// here touches the sim; the clock comes from the frame (state.hud.st.clock,
+// seconds from the starting signal, negative before it).
+//
+// The choice is saved in this browser only (fields.playerPrefs, key
+// start_audio: true when unmuted), never in the URL. Mobile browsers start
+// audio only from a user gesture: unmuting is one (the AudioContext is
+// created / resumed and an empty utterance unlocks speech on iOS), and a
+// saved "unmuted" waits for the first tap or key press on the page.
+import { readPlayerPref, writePlayerPref } from './player-prefs.js';
+
+export const START_AUDIO_PREF = 'start_audio';
+// A clock step longer than this (a restart, a replay seek, a stalled tab)
+// is a jump: no cues for the seconds skipped.
+const MAX_STEP_S = 1.5;
+
+/** Spoken text for n whole seconds before the start (n a multiple of 10). */
+export function calloutText(n) {
+  if (n >= 60) {
+    const m = Math.floor(n / 60), r = n % 60;
+    const mins = m + (m === 1 ? ' minute' : ' minutes');
+    return r ? mins + ' ' + r : mins;
+  }
+  return n + ' seconds';
+}
+
+/**
+ * Cues for the clock moving from prev to clock (seconds from the start,
+ * negative before it). The shown second (start.js formatStartClock) changes
+ * when the clock passes −n: n = 0 is the gun ({ kind: 'start' }), n a
+ * multiple of 10 a callout ({ kind: 'voice', n, text }), any other n a tick
+ * ({ kind: 'tick', n }). Backwards steps and jumps give none.
+ */
+export function startAudioCues(prev, clock) {
+  if (!Number.isFinite(prev) || !Number.isFinite(clock)) return [];
+  const dt = clock - prev;
+  if (!(dt > 0) || dt > MAX_STEP_S) return [];
+  const out = [];
+  // Whole n with prev < −n ≤ clock, n ≥ 0, largest first (time order).
+  const hi = Math.floor(-prev - 1e-9);
+  const lo = Math.max(0, Math.ceil(-clock - 1e-9));
+  for (let n = hi; n >= lo; n--) {
+    if (n < 0) break;
+    if (n === 0) out.push({ kind: 'start', n: 0, text: 'Start' });
+    else if (n % 10 === 0) out.push({ kind: 'voice', n, text: calloutText(n) });
+    else out.push({ kind: 'tick', n });
+  }
+  return out;
+}
+
+const ICON_MUTED = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>';
+const ICON_ON = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>';
+
+/**
+ * The toggle button and the player. doc / win / storage are injectable for
+ * tests. Returns { button, update(clock), isMuted(), setMuted(on) }.
+ */
+export function setupStartAudio({ doc = document, win = typeof window !== 'undefined' ? window : null, storage } = {}) {
+  const store = storage !== undefined ? storage : (win && win.localStorage) || undefined;
+  let muted = readPlayerPref(START_AUDIO_PREF, store) !== true;
+  let ctx = null;
+  let prev = null;
+
+  const button = doc.createElement('button');
+  button.type = 'button';
+  button.id = 'start_audio';
+  button.className = 'start-audio-btn';
+
+  const render = () => {
+    button.innerHTML = muted ? ICON_MUTED : ICON_ON;
+    button.setAttribute('aria-pressed', muted ? 'false' : 'true');
+    const label = muted ? 'Start sounds off: tap to hear the countdown' : 'Start sounds on: tap to mute';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.classList.toggle('on', !muted);
+  };
+
+  const AudioCtx = win && (win.AudioContext || win.webkitAudioContext);
+  const speech = win && win.speechSynthesis;
+  const Utterance = win && win.SpeechSynthesisUtterance;
+
+  // Create / resume inside a user gesture (mobile autoplay rules).
+  const unlock = () => {
+    try {
+      if (!ctx && AudioCtx) ctx = new AudioCtx();
+      if (ctx && ctx.state === 'suspended' && ctx.resume) ctx.resume();
+    } catch { ctx = null; }
+    try {
+      if (speech && Utterance) { const u = new Utterance(''); u.volume = 0; speech.speak(u); }
+    } catch { /* no speech */ }
+  };
+
+  const tone = (freq, dur, gain = 0.25) => {
+    if (!ctx || ctx.state !== 'running') return;
+    try {
+      const t = ctx.currentTime;
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(gain, t + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(t); o.stop(t + dur + 0.02);
+    } catch { /* audio off */ }
+  };
+
+  const say = (text) => {
+    if (!speech || !Utterance) return;
+    try {
+      // Never queue behind a stale callout.
+      if (speech.speaking || speech.pending) speech.cancel();
+      const u = new Utterance(text);
+      u.rate = 1.1;
+      speech.speak(u);
+    } catch { /* no speech */ }
+  };
+
+  const play = (cue) => {
+    if (cue.kind === 'tick') tone(1000, 0.05, 0.2);
+    else if (cue.kind === 'voice') { tone(1000, 0.05, 0.2); say(cue.text); }
+    else if (cue.kind === 'start') { tone(660, 0.6, 0.35); say(cue.text); }
+  };
+
+  const setMuted = (on) => {
+    muted = !!on;
+    writePlayerPref(START_AUDIO_PREF, muted ? undefined : true, store);
+    if (!muted) unlock();
+    else if (speech) { try { speech.cancel(); } catch { /* no speech */ } }
+    render();
+  };
+
+  button.addEventListener('click', (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    if (e && e.stopPropagation) e.stopPropagation();
+    setMuted(!muted);
+    if (button.blur) button.blur();
+  });
+
+  // A saved "unmuted": unlock on the first gesture anywhere on the page.
+  if (!muted && doc.addEventListener) {
+    const first = () => {
+      if (!muted) unlock();
+      for (const t of ['pointerdown', 'keydown', 'touchend']) doc.removeEventListener(t, first, true);
+    };
+    for (const t of ['pointerdown', 'keydown', 'touchend']) doc.addEventListener(t, first, true);
+  }
+
+  render();
+  return {
+    button,
+    isMuted: () => muted,
+    setMuted,
+    // Each frame: the start clock (null without a start sequence).
+    update(clock) {
+      const c = Number.isFinite(clock) ? clock : null;
+      const cues = muted ? [] : startAudioCues(prev, c);
+      prev = c;
+      for (const cue of cues) play(cue);
+      return cues;
+    },
+  };
+}

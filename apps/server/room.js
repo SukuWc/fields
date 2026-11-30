@@ -29,6 +29,7 @@
 // (roundJson), which is well under a pixel at any zoom; values that end up
 // as text (state.hud, penalty badges, finish labels) stay exact.
 import { SimCore } from '../../src/host.js';
+import { scenarioChatLines, scenarioOfSim } from '../../src/scenario-chat.js';
 import {
   answer,
   eventForClient,
@@ -746,6 +747,13 @@ export class Room {
     if (!w) return;
     // Player-facing: just the seed; the full [mean, sd] spec is in the server log (onWindSeed).
     this._chatSystem(`Room seed ${w.seed}`);
+    this._chatScenario();
+  }
+
+  // The scenario name and description, right after "Room seed N" (issue #23;
+  // the minimap scenario card is gone). src/scenario-chat.js.
+  _chatScenario() {
+    for (const text of scenarioChatLines(scenarioOfSim(this.core && this.core.sim))) this._chatSystem(text);
   }
 
   // After a config apply (every one draws a seed; room-config.js): log + chat.
