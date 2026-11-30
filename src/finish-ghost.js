@@ -14,8 +14,9 @@
 // - Sim.step leaves her out of the rules (pair evaluation, contacts, mark
 //   touches), so a racer is never charged for her;
 // - the AMR refinement windows no longer follow her (trackBoats gets only
-//   refinedBoats), so her finer grid goes when she finishes (a penalty
-//   ghost keeps hers);
+//   racingBoats), so her finer grid goes when she finishes or turns penalty
+//   ghost (penalty-ghost.js drops her old window, so a returning penalty
+//   ghost gets a fresh one);
 // - her sail forces are GHOST_SAIL_EFFECTIVENESS (75 %) of a racer's
 //   (boat.js), since she never sails in her own disturbed air.
 // Boats never have a lattice barrier, so there is nothing to remove there.
@@ -95,18 +96,10 @@ export function setPenaltyGhost(boat, on = true) {
   applyGhostFilter(boat);
 }
 
-// Boats still racing (not ghosts of either kind): the rules and race bots
-// only see these.
+// Boats still racing (not ghosts of either kind): the rules, race bots and
+// the AMR refinement windows (domainTrack.js trackBoats) only see these.
 export function racingBoats(boats) {
   return (boats || []).some(isGhost) ? boats.filter((b) => !isGhost(b)) : boats;
-}
-
-// Boats that keep an AMR refinement window (domainTrack.js trackBoats):
-// every boat but finish ghosts. A penalty ghost is still racing and gets
-// her window back the moment she returns, so she keeps it (no rebuild churn
-// for a ghost spell of a few seconds).
-export function refinedBoats(boats) {
-  return (boats || []).some(isFinishGhost) ? boats.filter((b) => !isFinishGhost(b)) : boats;
 }
 
 // 0xRRGGBB moved toward its grey by FINISH_GHOST_DESAT.

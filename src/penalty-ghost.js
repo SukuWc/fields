@@ -26,11 +26,18 @@
 // While she waits, boat.penaltyGhostWaiting is true (state only; nothing
 // draws it).
 //
+// AMR: like a finish ghost she has no refinement window (Sim.step tracks
+// racingBoats only). Her old window is forgotten when she turns ghost and
+// again when she returns (domainTrack.js forgetBoatWindow), so the first
+// tracking pass after her return builds a fresh window around her, the way
+// a new boat gets one, never the stale pre-ghost one.
+//
 // A finish ghost stays a finish ghost (finishing hands her penalties to the
 // results, so she would leave here anyway; setFinishGhost clears the flag).
 import { pendingPenaltyCount, boatClearance } from './rules.js';
 import { hullMarkClearance } from './mark-touch.js';
 import { isGhost, setPenaltyGhost } from './finish-ghost.js';
+import { forgetBoatWindow } from './domainTrack.js';
 
 // This many unserved penalties (or more) make a boat a penalty ghost.
 export const PENALTY_GHOST_MIN_PENDING = 2;
@@ -67,6 +74,7 @@ export function updatePenaltyGhosts(boats, marks) {
     if (!b.penaltyGhost) {
       if (pending >= PENALTY_GHOST_MIN_PENDING) {
         setPenaltyGhost(b, true);
+        forgetBoatWindow(b);
         out.push({ boat: b, kind: 'ghost', pending });
       }
       continue;
@@ -77,6 +85,7 @@ export function updatePenaltyGhosts(boats, marks) {
     }
     if (clearToReturn(b, boats, marks)) {
       setPenaltyGhost(b, false);
+      forgetBoatWindow(b);
       b.penaltyGhostWaiting = false;
       out.push({ boat: b, kind: 'unghost', pending });
     } else {

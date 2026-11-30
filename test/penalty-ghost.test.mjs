@@ -56,6 +56,10 @@ const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pend
   const { core, sim, events } = fresh(16);
   tick(core);
   const [b0, b1] = sim.players;
+  const disks = () => sim.bm.domains.filter((d) => d.disk).length;
+  for (let i = 0; i < 5; i++) tick(core);
+  const disksBefore = disks();
+  const oldWindow = b0._amrDomain;
   sim.activate();
   charge(b0);
   tick(core);
@@ -68,6 +72,8 @@ const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pend
   check('penalty ghost left out of the rules', racingBoats(sim.players).length === 1 && racingBoats(sim.players)[0] === b1);
   const ev = events.find((e) => e.kind === 'ghost');
   check('boatStatus ghost event (penalty, pending 2, boat id)', ev && ev.reason === 'penalty' && ev.pending === 2 && ev.boat === b0.boatId && Number.isInteger(ev.tick), JSON.stringify(ev));
+  for (let i = 0; i < 10; i++) tick(core);
+  check('AMR: a penalty ghost has no refinement window (racer keeps hers)', disksBefore === 2 && disks() === 1 && !sim.bm.domains.includes(oldWindow) && !b0._amrDomain, `${disksBefore} → ${disks()}`);
   const fr = tick(core, [], true);
   check('state.boats[i].gh = 2 on a penalty ghost', fr.state.boats[0].gh === 2 && fr.state.boats[1].gh === undefined);
   // Serve one with the Q/E circle (tack + gybe) while a ghost.
@@ -80,6 +86,16 @@ const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pend
   const back = events.find((e) => e.kind === 'unghost');
   check('boatStatus unghost event (pending 1)', back && back.boat === b0.boatId && back.pending === 1, JSON.stringify(back));
   check('back in the rules', racingBoats(sim.players).length === 2);
+  // Her refinement window comes back fresh around her, not the pre-ghost one.
+  for (let i = 0; i < 5; i++) tick(core);
+  const w = b0._amrDomain;
+  const cx = sim.bm.width / 2 + b0.x * sim.bm.resolution, cy = sim.bm.height / 2 + b0.y * sim.bm.resolution;
+  check('AMR: back to normal → a fresh refinement window around her', disks() === 2 && w && w !== oldWindow && sim.bm.domains.includes(w)
+    && cx > w.cx0 && cx < w.cx1 && cy > w.cy0 && cy < w.cy1, `${disks()} windows`);
+  let finite = true;
+  for (let i = 0; i < 30; i++) tick(core);
+  for (const b of sim.players) { const v = sim.bm.get_field_velocity(b.x, b.y); if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) finite = false; }
+  check('AMR: the field stays finite after the window is rebuilt', finite && disks() === 2);
 }
 
 // #29: deferred exit. Down to one while overlapping a racer (or a mark): she

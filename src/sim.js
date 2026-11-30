@@ -31,7 +31,7 @@ import {
 } from './wind-schedule.js';
 import { Boat } from './boat.js';
 import { RaceLifecycle, SIM_RACE_LIFECYCLE, validateRaceLifecycle } from './race-lifecycle.js';
-import { setFinishGhost, racingBoats, refinedBoats, isGhost } from './finish-ghost.js';
+import { setFinishGhost, racingBoats, isGhost } from './finish-ghost.js';
 import { updatePenaltyGhosts } from './penalty-ghost.js';
 import { settingDefault } from './settings-registry.js';
 import { validateAutopilotGains } from './dev-config.js';
@@ -708,8 +708,8 @@ export class Sim {
     // curl, which only changes on a lattice step, so it runs on stepping
     // frames. Dev mode leaves the lattice frozen.
     const trackT0 = perfNow();
-    // Finish ghosts (finish-ghost.js) get no refinement window of their own.
-    if (!map.devMode && this.options.amr && bm.stepsDueThisFrame() > 0) trackBoats(bm, refinedBoats(players));
+    // Ghosts (finish-ghost.js: finish or penalty) get no refinement window of their own.
+    if (!map.devMode && this.options.amr && bm.stepsDueThisFrame() > 0) trackBoats(bm, racingBoats(players));
     const trackMs = perfNow() - trackT0;
     // AMR off: a restart that removed a boat would keep drawing a ring.
     if (!map.devMode && !this.options.amr && bm.domains.length > players.length) {

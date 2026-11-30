@@ -1114,6 +1114,15 @@ export function trackBoats(bm, players) {
 	} else { bm.curlScale = 1; bm.cellLoadRatio = 0; }
 }
 
+// Drop one boat's window (penalty-ghost.js, when she turns ghost and when she
+// returns). Tracking already leaves a ghost's window out of bm.domains; this
+// also forgets the stale object on the boat, so on her return trackOne
+// builds a fresh window around her (as for a new boat) instead of shifting
+// the old one back in with fine-grid populations from before her ghost spell.
+export function forgetBoatWindow(player) {
+	if (player && player._amrDomain) setDomainOf(player, null);
+}
+
 // Forget every window and field-island hold for this lattice. A resolution
 // change rebuilds the root grid; old windows point at freed cells. Boats keep
 // their window (_amrDomain), so pass the live players to drop theirs too.
