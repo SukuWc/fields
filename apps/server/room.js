@@ -776,8 +776,9 @@ export class Room {
   // Replay recorder (apps/server/replays.js): end the race on the current
   // core and keep it in the in-memory ring (races no player joined are
   // dropped). Reasons: 'timeLimit' | 'finished' (race lifecycle), 'vote',
-  // 'join' (first boat into an idle room), 'resize', 'idle' (no player boat
-  // for REPLAY_IDLE_TICKS), 'truncated', 'closed' (room dropped).
+  // 'join' (first boat into an idle room), 'resize', 'config' (TOML
+  // commit/reset that restarts the room), 'idle' (no player boat for
+  // REPLAY_IDLE_TICKS), 'truncated', 'closed' (room dropped).
   _endRace(reason) {
     const rec = this._recorder;
     this._recorder = null;
@@ -885,9 +886,20 @@ export class Room {
     if (c.type === 'restart') return this._restart(c.scenario);
     if (c.type === 'config') {
       // Expand and apply here so a lattice rebuild uses _restart (keeps boats).
-      const resized = c.config.map_width_m !== this.core.map.width || c.config.map_height_m !== this.core.map.height;
-      if (resized) this._resize(c.config.map_width_m, c.config.map_height_m);
+      const mapW = c.config.map_width_m;
+      const mapH = c.config.map_height_m;
+      const resized = mapW !== this.core.map.width || mapH !== this.core.map.height;
       const cmds = commandsFromConfig(c.config);
+      // A TOML commit/reset that restarts the room closes the current replay
+      // (kept in the last-3 list if a player boat had joined) and starts a
+      // new record on a fresh core: new replay id, new seed and config.
+      // A brand-new or just-cleared recorder (no ticks, no players) stays.
+      const wantsRestart = resized || cmds.some((cmd) => cmd.type === 'restart' || cmd.type === 'simRes' || cmd.type === 'amrMode' || cmd.type === 'refine');
+      const rec = this._recorder;
+      const needsClose = rec && (rec.players.length > 0 || rec.t > 0);
+      if (resized || (wantsRestart && needsClose)) {
+        this._freshCore(mapW, mapH, resized ? 'resize' : 'config');
+      }
       let last;
       let rebuilt = false;
       let restartScenario = null;

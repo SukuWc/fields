@@ -194,3 +194,49 @@ test('GET /api/replays lists them, /api/replays/:id returns one', async (t) => {
   assert.equal((await get('/api/replays/r1')).status, 404);
   clearReplays();
 });
+
+test('a TOML commit that restarts the room closes the old replay and starts a new one', (t) => {
+  clearReplays();
+  const { room, a } = mkRoom('cfg');
+  t.after(() => closeRoom(room));
+  cmd(room, a, { type: 'spawnBoat', name: 'Ann' });
+  tick(room, 40);
+  const recBefore = room._recorder;
+  const ticksBefore = recBefore.t;
+  assert.ok(ticksBefore >= 40);
+  assert.equal(listReplays().length, 0, 'unfinished race is not listed yet');
+  const seedBefore = room.windSeed();
+  mute(() => room.applyTomlConfig(`scenario = 0\ngusts = false\nwind_schedule_seed = [11, 0]\nrace_time_limit_s = 30\n`));
+  const list = listReplays();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].endReason, 'config');
+  assert.deepEqual(list[0].players, ['Ann']);
+  assert.notEqual(list[0].id, undefined);
+  const old = getReplay(list[0].id);
+  assert.ok(old);
+  assert.equal(old.ticks, ticksBefore);
+  assert.equal(old.seed.seed, seedBefore.seed);
+  assert.match(old.config, /race_time_limit_s = 4/);
+  assert.ok(!old.config.includes('race_time_limit_s = 30'));
+  const next = room._recorder;
+  assert.ok(next);
+  assert.notEqual(next, recBefore);
+  assert.equal(next.t, 0);
+  // Kept boat comes back on the new race's third tick.
+  tick(room, 5);
+  assert.ok(next.players.some((p) => p.name === 'Ann'));
+  assert.match(room.tomlConfig(), /race_time_limit_s = 30/);
+  assert.equal(room.windSeed().seed, 11);
+  mute(() => room.newRace('vote'));
+  const newest = listReplays()[0];
+  assert.notEqual(newest.id, old.id);
+  assert.equal(newest.endReason, 'vote');
+  const again = resimulate(JSON.parse(JSON.stringify(old)));
+  assert.equal(again.firstMismatch, null, JSON.stringify(again.firstMismatch));
+  assert.equal(again.finalHash.all, old.finalHash.all);
+  // A settings apply with nobody on the water is not kept.
+  const n = listReplays().length;
+  mute(() => room.applyTomlConfig(`scenario = 0\ngusts = false\nwind_schedule_seed = [13, 0]\n`));
+  assert.equal(listReplays().length, n);
+  room.leave(a);
+});

@@ -11,6 +11,7 @@ import { startServer } from '../apps/server/index.js';
 import { RemoteHost } from '../src/remote-host.js';
 import { ACK_MIN_WINDOW } from '../apps/server/transport.js';
 import { FlowTracers } from '../src/flow-tracers.js';
+import { mulberry32 } from '../src/flow-tracers.js';
 import { FIELD_TO_MPS } from '../src/wind.js';
 import {
   ladderOriginForSim,
@@ -318,4 +319,21 @@ test('WIRE_VERSION mismatch is a protocol error, not a silent paint', async () =
   assert.ok(h.protocolError && /wire version|builds differ|reload/i.test(h.protocolError), h.protocolError);
   assert.equal(h.lastField, null);
   h.terminate();
+});
+
+test('FlowTracers.step(0) and a skipped step leave positions unchanged (replay pause)', () => {
+  const v = new Array(21 * 21 * 2);
+  for (let i = 0; i < v.length; i += 2) { v[i] = 2; v[i + 1] = 0; }
+  const tracers = new FlowTracers({ count: 16, rng: mulberry32(1) });
+  tracers.setGrid({ x0: -10, y0: -10, cell: 1, nx: 21, ny: 21, v });
+  const snap = () => Array.from(tracers.x, (x, i) => [x, tracers.y[i], tracers.age[i]]);
+  const before = snap();
+  assert.ok(before.every((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])));
+  tracers.step(0);
+  assert.deepEqual(snap(), before);
+  tracers.step(0.05);
+  const moved = snap();
+  assert.notDeepEqual(moved, before, 'a positive dt advects');
+  tracers.step(0);
+  assert.deepEqual(snap(), moved);
 });

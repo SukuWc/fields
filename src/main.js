@@ -12,6 +12,7 @@ import {
   setBoatTrailsOn,
   setFieldVisible,
   reseedFlowTracers,
+  setFlowTracersFrozen,
   setFlowGrid,
   setFluidPlaneSize,
   setGhostParams,
@@ -42,6 +43,7 @@ import { View, cameraTarget } from './view.js';
 import { installPlayerPrefs, stripPrefsFromUrl } from './player-prefs.js';
 import { applyDevEffects, installDevPrefs } from './dev-prefs.js';
 import { setupSettingsTabs } from './settings-tabs.js';
+import { applyReplaySettingsView } from './replay-settings.js';
 import { setupInstrumentPanel } from './instrument-panel.js';
 import { setupRuleToasts } from './rule-toasts.js';
 import { createHaptics } from './haptics.js';
@@ -368,11 +370,16 @@ function startClient() {
   };
   installDevPrefs(document, {
     host,
+    replay: host.kind === 'replay',
     applyLocal: (effects) => applyDevEffects(effects, {
       view, host, setTracerParams, setBoatTrailsOn, setTrailParams, setGhostParams, setPerfOverlayOn, setPanelLayout,
     }),
   });
   setupSettingsTabs();
+  if (host.kind === 'replay') {
+    applyReplaySettingsView();
+    host.onStatus((st) => setFlowTracersFrozen(!!(st.paused || st.done)));
+  }
   setWindCeiling(windCeilingMps(_simResKey));
   if (mapSizeClamped) console.info(`map_size ${_askedMapSize} is too small for scenario ${_scenarioParam}; using ${mapSizeKey}`);
   setupMobileMenu();

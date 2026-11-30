@@ -169,7 +169,7 @@ const err = (text, checks = {}) => parseAndValidateRoomConfig(text, checks).erro
   if (typeof room.applyTomlConfig === 'function') {
     const r = room.applyTomlConfig(EXAMPLE_CUSTOM_TOML.replace('laps = 2', 'laps = 3'));
     step(room, 3);
-    check('applyTomlConfig loads a changed layout', !(r && r.error) && sim.course && sim.course.laps === 3, JSON.stringify(r));
+    check('applyTomlConfig loads a changed layout', !(r && r.error) && room.core.sim.course && room.core.sim.course.laps === 3, JSON.stringify(r));
     const bad = room.applyTomlConfig(EXAMPLE_CUSTOM_TOML.replace('w1 = [8, 60]', 'w1 = [8, 600]'));
     check('applyTomlConfig refuses a bad layout', bad && bad.error && bad.error.includes('mark w1'), JSON.stringify(bad));
   }
