@@ -1,5 +1,6 @@
 import './layout.js';
 import { setupDragLook } from './drag-look.js';
+import { setupGameFocus } from './game-focus.js';
 import { setupAutopilotHandle } from './autopilot-handle.js';
 import * as THREE from 'three';
 import { FixedStepLoop } from './loop.js';
@@ -26,6 +27,7 @@ import {
   heldCommands,
   onHeldChange,
   onRoomLattice,
+  releaseAllKeys,
   setupControls,
   setWindCeiling,
 } from './controls.js';
@@ -344,6 +346,9 @@ function startClient() {
   setupWheelZoom(view);
   // One-finger drag on the race view looks around, then eases back (plan M11).
   setupDragLook(view);
+  // Only text fields keep keyboard focus; desktop dims the race view while
+  // the boat does not have the keys (idea #27).
+  setupGameFocus({ releaseKeys: releaseAllKeys });
   // Round HTML button over the canvas (index.html #autopilot_handle),
   // placed after each drawn frame (startAnimation afterRender below).
   let handleBoat = null; // render-state for the autopilot drag handle

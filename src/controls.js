@@ -19,6 +19,7 @@ import {
 } from './room-config.js';
 import { windCeilingMps } from './sim-modes.js';
 import { installTomlHighlight } from './toml-highlight.js';
+import { isTextEntry, blursOnChange } from './game-focus.js';
 import {
   DEFAULT_MAP_SIZE,
   MAP_SIZES,
@@ -58,11 +59,34 @@ export function flushFrameUi() {
 }
 let key_state = [];
 
-function typingInControl(e) {
-  const target = e && e.target;
+// Keys typed into a text field (chat, player name, TOML textareas) or used
+// by a focused dropdown / slider never reach the boat (game-focus.js).
+export function keysStayInField(target) {
   if (!target || !target.tagName) return false;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  return isTextEntry(target) || blursOnChange(target);
+}
+function typingInControl(e) { return keysStayInField(e && e.target); }
+
+// A focused button or toggle (game-focus.js gives focus back, but a stray
+// one may still hold it): Enter / Space must steer the boat only, not press
+// the control as well. Blurring on keydown also cancels Space's keyup click.
+function releaseControlFocus(e) {
+  const target = e && e.target;
+  if (!target || !target.tagName || target === document.body || target === document.documentElement) return;
+  if (typeof target.blur === "function") target.blur();
+  // Only the keys that would also activate the control or drive the boat;
+  // browser keys (F5, Tab, shortcuts) keep their default.
+  const k = e.keyCode;
+  const bound = k === 13 || k === 32 || key_bind_list.some((b) => b.activation_key === k);
+  if (bound && !e.ctrlKey && !e.metaKey && !e.altKey && typeof e.preventDefault === "function") e.preventDefault();
+}
+
+// Release every held key (typing started, the window lost focus): a key
+// held across the blur would otherwise stay down with no keyup.
+export function releaseAllKeys() {
+  if (!key_state.some((v) => v === true)) return;
+  key_state = [];
+  heldChanged();
 }
 
 function fireKeydown(match) {
@@ -95,6 +119,7 @@ function checkKeyPress(e) {
   // Letter keys (Q, E) also sit on the settings panel. Ignore them, and the
   // helm keys, while a control has focus so typing does not steer the boat.
   if (typingInControl(e)) return;
+  releaseControlFocus(e);
   // W / S zoom unless the split layout gives them to player 2.
   const zoom = e.ctrlKey || e.metaKey || e.altKey ? 0 : zoomKeyStep(e.keyCode, splitKeyboard() ? 2 : 1);
   if (zoom && _view) { _view.input_camera_zoom_relative(zoom); return; }
@@ -321,6 +346,8 @@ function autokeybind(boats) {
   heldChanged();
   for (const fn of _onBinding) fn(_boundBoats);
 }
+// The live binding list (touch-controls.js key tooltips).
+export function currentKeyBindings() { return key_bind_list.slice(); }
 // Bind keys as a bindControls event would (tests).
 export function bindKeys(boats) { autokeybind(boats); }
 

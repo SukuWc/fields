@@ -230,3 +230,85 @@ test('a grab on the autopilot button between taps is not a double-tap', async ()
   assert.equal(view.camera_follow, true);
   ctl.dispose();
 });
+
+// Idea #24: desktop mouse drag pans like the one-finger drag, double-click
+// toggles Camera Follow like the double-tap.
+function fakeMouseCanvas() {
+  const h = {};
+  const classes = new Set();
+  return {
+    clientHeight: 700, classes,
+    classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
+    setPointerCapture() {}, releasePointerCapture() {},
+    addEventListener: (t, f) => { (h[t] ||= []).push(f); },
+    fire: (t, e = {}) => { let prevented = false; for (const f of h[t] || []) f({ pointerId: 1, pointerType: 'mouse', button: 0, cancelable: true, preventDefault() { prevented = true; }, ...e }); return prevented; },
+  };
+}
+
+test('desktop: mouse drag pans, release eases back and resumes follow', () => {
+  const view = { camera_follow: true, camera_follow_target: { x: 0, y: 0 }, camera_zoom: 30, camera_position_x: 0, camera_position_y: 0 };
+  const c = fakeMouseCanvas();
+  let t = 0; const q = [];
+  const dl = setupDragLook(view, { canvas: c, now: () => t, raf: (f) => q.push(f), doubleTapEnabled: () => false });
+  assert.ok(c.fire('pointerdown', { clientX: 100, clientY: 100 }), 'mousedown is claimed (no text selection)');
+  c.fire('pointermove', { clientX: 104, clientY: 102 });
+  assert.equal(view.camera_follow, true, 'under the tap threshold nothing pans');
+  c.fire('pointermove', { clientX: 200, clientY: 150 });
+  assert.equal(view.camera_follow, false);
+  assert.ok(dl.mouseDragging);
+  assert.ok(c.classes.has('panning'));
+  assert.ok(view.camera_position_x < 0 && view.camera_position_y > 0, 'the view moves with the mouse like the finger');
+  c.fire('pointerup', { clientX: 200, clientY: 150 });
+  assert.ok(!c.classes.has('panning'));
+  assert.ok(dl.easing);
+  for (t = 0; t <= SNAP_MS + 20; t += 20) { const f = q.shift(); if (f) f(); }
+  assert.equal(view.camera_follow, true);
+  assert.equal(view.camera_position_x, 0);
+});
+
+test('desktop: spectators keep the mouse pan; right button and touch pointers do not pan', () => {
+  const view = { camera_follow: false, camera_follow_target: undefined, camera_zoom: 30, camera_position_x: 5, camera_position_y: 5 };
+  const c = fakeMouseCanvas();
+  const q = [];
+  setupDragLook(view, { canvas: c, now: () => 0, raf: (f) => q.push(f), doubleTapEnabled: () => false });
+  c.fire('pointerdown', { clientX: 100, clientY: 100, button: 2 });
+  c.fire('pointermove', { clientX: 200, clientY: 100 });
+  assert.equal(view.camera_position_x, 5);
+  c.fire('pointerup', {});
+  c.fire('pointerdown', { clientX: 100, clientY: 100, pointerType: 'touch' });
+  c.fire('pointermove', { clientX: 200, clientY: 100, pointerType: 'touch' });
+  assert.equal(view.camera_position_x, 5, 'touch pointers stay on the touch path');
+  c.fire('pointerup', { pointerType: 'touch' });
+  c.fire('pointerdown', { clientX: 100, clientY: 100 });
+  c.fire('pointermove', { clientX: 160, clientY: 100 });
+  c.fire('pointerup', {});
+  assert.ok(view.camera_position_x < 5);
+  assert.equal(q.length, 0);
+  assert.equal(view.camera_follow, false);
+});
+
+test('desktop: double-click toggles Camera Follow; not after a drag or a double-tap', () => {
+  const view = {
+    camera_follow: true, camera_follow_target: { x: 0, y: 0 }, camera_zoom: 30,
+    camera_position_x: 0, camera_position_y: 0,
+    input_camera_follow(v) { this.camera_follow = v; },
+  };
+  const c = fakeMouseCanvas();
+  setupDragLook(view, { canvas: c, now: () => 0, raf: () => {}, doubleTapEnabled: () => false, doc: null });
+  const click = () => { c.fire('pointerdown', { clientX: 100, clientY: 100 }); c.fire('pointerup', {}); };
+  click(); click(); c.fire('dblclick');
+  assert.equal(view.camera_follow, false);
+  click(); click(); c.fire('dblclick');
+  assert.equal(view.camera_follow, true);
+  // A drag then the browser's dblclick: no toggle.
+  c.fire('pointerdown', { clientX: 100, clientY: 100 });
+  c.fire('pointermove', { clientX: 180, clientY: 100 });
+  c.fire('pointerup', {});
+  c.fire('dblclick');
+  assert.equal(view.camera_follow, false, 'the drag paused follow, the dblclick did not flip it back');
+  // A double-tap's compatibility dblclick is ignored (the touch path owns it).
+  view.camera_follow = true;
+  c.fire('pointerdown', { pointerType: 'touch' }); c.fire('pointerup', { pointerType: 'touch' });
+  c.fire('dblclick');
+  assert.equal(view.camera_follow, true);
+});

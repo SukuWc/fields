@@ -4,7 +4,8 @@
 // stay a pinch zoom (pinch-zoom.js): a second finger ends the look without
 // a snap. Drags that start on the steer zones or buttons never reach the
 // canvas, so they never pan. Spectators (follow off) keep a plain pan with
-// no snap-back. Touch only: desktop mouse is unchanged. Client-only.
+// no snap-back. Client-only. On desktop a left-button mouse drag pans the
+// same way and a double-click toggles Camera Follow (idea #24).
 //
 // On phones and tablets (bp-touch / TOUCH_UI_QUERY), a double-tap on the
 // race canvas toggles Camera Follow through the same #camera_follow control
@@ -143,7 +144,59 @@ export function setupDragLook(view, {
   };
   canvas.addEventListener('touchend', end, { passive: true });
   canvas.addEventListener('touchcancel', end, { passive: true });
+
+  // Desktop (idea #24): a left-button mouse drag on the race view pans like
+  // the one-finger drag above (same threshold, follow pause and snap-back),
+  // and a double-click toggles Camera Follow like the double-tap. Mouse
+  // pointers only: touch and pen keep the touch path, and the browser's
+  // dblclick after a double-tap is ignored. The autopilot handle and every
+  // HUD control sit over the canvas, so their presses never land here.
+  let mdrag = null; // { id, sx, sy, cx, cy, follow, moved }
+  let lastPointer = null; // pointerType of the last press on the canvas
+  let lastMouseMoved = false; // the last mouse press was a drag, not a click
+  canvas.addEventListener('pointerdown', (e) => {
+    lastPointer = e.pointerType || 'mouse';
+    if (lastPointer !== 'mouse' || (e.button !== undefined && e.button !== 0)) return;
+    if (isAutopilotHandleDragging()) return;
+    if (anim) stopAnim();
+    mdrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, cx: view.camera_position_x, cy: view.camera_position_y, follow: !!view.camera_follow || !!anim, moved: false };
+    lastMouseMoved = false;
+    try { if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+    // No text selection or image drag while panning.
+    if (e.cancelable) e.preventDefault();
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!mdrag || e.pointerId !== mdrag.id) return;
+    if (isAutopilotHandleDragging()) return;
+    const dx = e.clientX - mdrag.sx, dy = e.clientY - mdrag.sy;
+    if (!mdrag.moved && Math.hypot(dx, dy) < TAP_PX) return;
+    if (!mdrag.moved) {
+      mdrag.moved = true; lastMouseMoved = true; view.camera_follow = false;
+      if (canvas.classList) canvas.classList.add('panning');
+    }
+    const k = worldPerPixel(view.camera_zoom, canvas.clientHeight || window.innerHeight);
+    view.camera_position_x = mdrag.cx - dx * k;
+    view.camera_position_y = mdrag.cy + dy * k;
+    if (view._clamp) view._clamp();
+  });
+  const mouseEnd = (e) => {
+    if (!mdrag || (e && e.pointerId !== undefined && e.pointerId !== mdrag.id)) return;
+    const d = mdrag; mdrag = null;
+    if (canvas.classList) canvas.classList.remove('panning');
+    try { if (canvas.releasePointerCapture && e && e.pointerId !== undefined) canvas.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
+    if (d.moved && d.follow && target()) snapBack({ x: view.camera_position_x, y: view.camera_position_y });
+  };
+  canvas.addEventListener('pointerup', mouseEnd);
+  canvas.addEventListener('pointercancel', mouseEnd);
+  canvas.addEventListener('lostpointercapture', mouseEnd);
+  canvas.addEventListener('dblclick', (e) => {
+    if (lastPointer !== 'mouse' || lastMouseMoved) return;
+    if (isAutopilotHandleDragging()) return;
+    if (e && e.cancelable) e.preventDefault();
+    setCameraFollow(view, !view.camera_follow, doc);
+  });
   return {
+    get mouseDragging() { return !!(mdrag && mdrag.moved); },
     get dragging() { return !!(drag && drag.moved); },
     get easing() { return !!anim; },
     get lastTap() { return lastTap; },
