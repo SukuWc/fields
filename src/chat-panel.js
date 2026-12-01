@@ -6,7 +6,8 @@ import { chatTimeOf } from './chat-log.js';
 // as plain text (textContent only, never HTML). The sender shows as their
 // name, boat number and boat colour. Typing here never steers: the helm
 // keys ignore focused inputs (controls.js typingInControl), and pointer /
-// touch / wheel events stay inside the panel. On desktop the chat opens by
+// touch / wheel events stay inside the panel. Sending a typed line keeps
+// the focus in the box. On desktop the chat opens by
 // default (it has its own column); elsewhere it starts closed.
 //
 // Every line starts with its time (chat-log.js chatTimeOf): race time from
@@ -159,12 +160,19 @@ export function setupChat(host, doc = document, { desktop = isDesktop() } = {}) 
   if (remote) {
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      // Typed messages (Enter in the box or the Send button) keep the focus
+      // in the box for the next line (idea #27: Send gives focus back,
+      // game-focus.js); a quick message does not pull focus into it.
+      const keep = doc.activeElement === input || (send && e.submitter === send);
+      const refocus = () => { if (keep && doc.activeElement !== input && typeof input.focus === 'function') input.focus(); };
+      refocus();
       const text = input.value;
       if (!text.trim()) return;
       status.textContent = '';
       const r = await host.sendChat(text);
       if (r && r.ok) input.value = '';
       else status.textContent = (r && r.error) || 'not sent';
+      refocus();
     });
   } else {
     form.addEventListener('submit', (e) => e.preventDefault());

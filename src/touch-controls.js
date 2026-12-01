@@ -16,7 +16,7 @@
 // replaced when the window is resized or the pointer type changes. A page
 // with no explicit choice follows the media query, including across resize.
 
-import { setVirtualKey } from './controls.js';
+import { setVirtualKey, keyBindings, currentKeyBindings, onBindingChange } from './controls.js';
 import { PREFS_KEY } from './player-prefs.js';
 
 import { TOUCH_DEVICE_QUERY, TABLET_QUERY, PHONE_QUERY } from './layout.js';
@@ -40,6 +40,74 @@ export function touchChoiceIsExplicit(win = window) {
     if (o && Object.prototype.hasOwnProperty.call(o, 'touch')) return true;
   } catch { /* no storage or bad JSON */ }
   return false;
+}
+
+// Desktop key tooltips (idea #26): hovering a touch control with a mouse
+// names the keyboard key(s) that do the same thing. Each button presses its
+// data-key through setVirtualKey, so the keys come from the live binding
+// list (controls.js keyBindings): the button's own key plus any other key
+// bound to the same command.
+const KEY_NAMES = { 13: 'Enter', 32: 'Space', 37: '←', 38: '↑', 39: '→', 40: '↓', 188: ',', 190: '.', 191: '/' };
+export function keyName(code) {
+  if (KEY_NAMES[code]) return KEY_NAMES[code];
+  if ((code >= 65 && code <= 90) || (code >= 48 && code <= 57)) return String.fromCharCode(code);
+  return 'key ' + code;
+}
+const sameCommand = (a, b) => !!a && !!b && a.type === b.type && a.boat === b.boat && a.dir === b.dir;
+// Key codes that do what pressing `code` does under `bindings`; [] when the
+// key is not bound (no boat to drive).
+export function keysForTouchKey(code, bindings) {
+  const own = bindings.find((b) => b.activation_key === code);
+  if (!own) return [];
+  const keys = [code];
+  for (const b of bindings) {
+    if (b.type === own.type && sameCommand(b.command, own.command) && !keys.includes(b.activation_key)) keys.push(b.activation_key);
+  }
+  return keys;
+}
+// Tooltip text for a touch button: "Tack — keyboard: Enter". With no boat
+// bound yet it uses the one-boat layout the buttons will drive.
+export function touchKeyTooltip(button, bindings) {
+  const code = Number(button.dataset.key);
+  let keys = keysForTouchKey(code, bindings);
+  if (!keys.length) keys = keysForTouchKey(code, keyBindings(1, 'boat1'));
+  if (!keys.length) return '';
+  const label = String(button.getAttribute('aria-label') || '').replace(/\s*\(hold\)\s*$/, '');
+  const hold = bindings.concat(keyBindings(1, 'boat1')).find((b) => b.activation_key === code);
+  const tail = hold && hold.type === 'PRESSED' ? ' (hold)' : '';
+  return (label ? label + ' — ' : '') + 'keyboard: ' + keys.map(keyName).join(' / ') + tail;
+}
+
+function setupKeyTooltips(doc, panel, buttons) {
+  if (!doc.createElement) return null;
+  const tip = doc.createElement('div');
+  tip.id = 'tc_key_tip';
+  tip.className = 'tc-key-tip';
+  tip.setAttribute('role', 'tooltip');
+  tip.hidden = true;
+  (doc.body || panel).appendChild(tip);
+  let over = null;
+  const place = (button) => {
+    tip.textContent = touchKeyTooltip(button, currentKeyBindings());
+    if (!tip.textContent) { tip.hidden = true; return; }
+    tip.hidden = false;
+    const r = button.getBoundingClientRect();
+    const w = tip.offsetWidth || 0, h = tip.offsetHeight || 0;
+    const vw = (doc.documentElement && doc.documentElement.clientWidth) || 0;
+    let x = r.left + r.width / 2 - w / 2;
+    if (vw) x = Math.max(4, Math.min(vw - w - 4, x));
+    tip.style.left = Math.round(x) + 'px';
+    tip.style.top = Math.round(Math.max(4, r.top - h - 6)) + 'px';
+  };
+  for (const button of buttons) {
+    button.addEventListener('pointerenter', (e) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      over = button; place(button);
+    });
+    button.addEventListener('pointerleave', () => { if (over === button) { over = null; tip.hidden = true; } });
+  }
+  onBindingChange(() => { if (over) place(over); });
+  return tip;
 }
 
 export function setupTouchControls(doc = document, win = window) {
@@ -99,10 +167,13 @@ export function setupTouchControls(doc = document, win = window) {
     }, { passive: false });
   }
 
+  const tip = setupKeyTooltips(doc, panel, buttons);
+
   function apply(on) {
     doc.body.classList.toggle('touch-on', !!on);
     panel.hidden = !on;
     if (!on) buttons.forEach(release);
+    if (!on && tip) tip.hidden = true;
     // The canvas box changes; renderer.js resizes from it (ResizeObserver),
     // and a resize event covers browsers without one.
     win.dispatchEvent(new Event('resize'));
