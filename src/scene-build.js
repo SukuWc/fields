@@ -10,11 +10,11 @@
 import { unionMaskBorderLines, RefinementDomain } from './boltzmann.js';
 import { windArrowSegments } from './wind.js';
 import { boatGuides } from './boat-draw.js';
-import { ghostGuide } from './finish-ghost.js';
+import { ghostGuide, ghostDrawn } from './finish-ghost.js';
 import { markGuides } from './mark.js';
 import { startGuidesFromState } from './start.js';
 import { courseGuidesFromState } from './course.js';
-import { finishGuidesFromState, finishPlaceGuidesFromState } from './finish.js';
+import { finishGuidesFromState, finishPlaceMap } from './finish.js';
 import { boundaryGuides } from './boundary.js';
 import { rowCircles, rowOutlineColors, rowPovId } from './row-outline.js';
 import {
@@ -140,12 +140,13 @@ export function buildBodies(list, bt) {
   return out;
 }
 
-// Mark the hull outlines of finish ghosts (state.boats[].gh) with gh: 1.
+// Mark the hull outlines of ghosts (state.boats[].gh, and a penalty-ghost
+// wind-up's flash frames, gw: finish-ghost.js ghostDrawn) with gh: 1.
 // bodies: buildBodies(list, …) output, in list order; list[k].b is the boat
 // id of a boat hull (scene-state.js bodyScene).
 export function markGhostBodies(bodies, list, boats) {
   const ghosts = new Set();
-  for (const b of boats || []) if (b && b.gh && b.id != null) ghosts.add(b.id);
+  for (const b of boats || []) if (b && ghostDrawn(b) && b.id != null) ghosts.add(b.id);
   if (!ghosts.size || !list) return bodies;
   for (let k = 0; k < bodies.length && k < list.length; k++) if (list[k].b != null && ghosts.has(list[k].b)) bodies[k].gh = 1;
   return bodies;
@@ -160,8 +161,9 @@ export function buildGuides(state, statics, view) {
   const boats = state.boats || [];
   for (let i = 0; i < boats.length; i++) {
     const g = boatGuides(boats[i], defs[i] || {});
-    // Finish ghost (finish-ghost.js): the whole boat faded and greyed.
-    guides.push(...(boats[i].gh ? g.map(ghostGuide) : g));
+    // Ghost (finish-ghost.js): the whole boat faded and greyed; a penalty
+    // ghost wind-up flashes between that and her own colours (ghostDrawn).
+    guides.push(...(ghostDrawn(boats[i]) ? g.map(ghostGuide) : g));
   }
   const anchors = statics.marks || [];
   const mk = state.mk || [];
@@ -169,10 +171,18 @@ export function buildGuides(state, statics, view) {
     const a = anchors[i];
     if (a) guides.push(...markGuides(a[0], a[1], mk[i][0], mk[i][1]));
   }
-  // Spawned (player) boats carry a name badge.
+  // Spawned (player) boats carry a name badge. A finished boat's place
+  // (state.fp, finish.js finishPlaceState) rides in the same badge: a medal
+  // disc for 1–3, a navy number from 4, DSQ (renderer.js paints line.place);
+  // a finished boat without a name gets the badge with 'Boat N'.
+  const places = finishPlaceMap(state.fp);
   for (let i = 0; i < boats.length; i++) {
-    const name = defs[i] && defs[i].name;
-    if (name) guides.push({ type: 'label', badge: true, x: boats[i].x, y: boats[i].y + 4, lines: [{ text: name, role: 'markno', id: 'name' }] });
+    const place = boats[i].id != null ? places.get(boats[i].id) : undefined;
+    const name = (defs[i] && defs[i].name) || (place !== undefined ? 'Boat ' + i : null);
+    if (!name) continue;
+    const line = { text: name, role: 'markno', id: 'name' };
+    if (place !== undefined) line.place = place;
+    guides.push({ type: 'label', badge: true, x: boats[i].x, y: boats[i].y + 4, lines: [line] });
   }
   // Owner disconnected (server grace period, state.aw): whole seconds until
   // the boat is removed, in red above the name badge.
@@ -204,7 +214,6 @@ export function buildGuides(state, statics, view) {
   if (state.mt) guides.push(...markTouchGuidesFromState(state.mt));
   if (state.cf) guides.push(...contactGuidesFromState(state.cf));
   if (state.pen) guides.push(...penaltyGuidesFromState(state.pen, boats));
-  if (state.fp) guides.push(...finishPlaceGuidesFromState(state.fp, boats));
   if (state.amr && statics.lat) {
     const bm = { width: statics.lat.w, height: statics.lat.h, resolution: statics.lat.res, amrMode: state.amr.mode };
     pushRefinementGuides(guides, state.amr.d.map((d) => new DomainOutline(d)), bm);

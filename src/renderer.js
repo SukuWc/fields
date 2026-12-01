@@ -9,7 +9,7 @@ import {
   ghostOutlines,
 } from './ghost-boat.js';
 import { boatColor } from './boat-colors.js';
-import { FINISH_GHOST_OPACITY, desaturate } from './finish-ghost.js';
+import { FINISH_GHOST_OPACITY, desaturate, ghostDrawn } from './finish-ghost.js';
 import {
   ORDER_FIELD, ORDER_TRACERS, ORDER_TRAILS, ORDER_HULL, ORDER_HULL_FILL, ORDER_ROW_CIRCLE,
   ORDER_GUIDE, ORDER_RIBBON, ORDER_ABEAM, ORDER_CONTACT, ORDER_LABEL, ORDER_LABEL_FILL, guideOrder,
@@ -250,6 +250,7 @@ function labelSignature(lines) {
     const line = lines[i];
     if (i) sig += '|';
     sig += (line.role || '') + ':' + (line.id || '') + ':' + line.text;
+    if (line.place !== undefined) sig += ':p' + line.place;
   }
   return sig;
 }
@@ -299,6 +300,39 @@ function paintMedalTexture(line) {
   return { texture, width, height };
 }
 
+// Finish place inside a name badge (scene-build.js line.place): a medal disc
+// for 1–3, a navy disc with the number from 4, a red DSQ pill for 0. Returns
+// the width it takes; draw: paint it with its left edge at x, centred on y.
+function placeChipText(place) { return place > 0 ? String(place) : 'DSQ'; }
+function placeChipWidth(ctx, place) {
+  ctx.font = '800 11px "Albert Sans", system-ui, sans-serif';
+  return Math.max(14, Math.ceil(ctx.measureText(placeChipText(place)).width + 7));
+}
+function paintPlaceChip(ctx, place, x, y) {
+  const w = placeChipWidth(ctx, place), h = 14, r = 7;
+  const medal = MEDAL_COLORS['medal' + place];
+  roundedRect(ctx, x, y - h / 2, w, h, r);
+  if (medal) {
+    const grad = ctx.createRadialGradient(x + w / 2 - 2, y - 2, 1, x + w / 2, y, r);
+    grad.addColorStop(0, medal.light);
+    grad.addColorStop(1, medal.fill);
+    ctx.fillStyle = grad;
+  } else {
+    ctx.fillStyle = place > 0 ? 'rgba(14, 34, 72, 0.98)' : 'rgba(160, 22, 22, 0.98)';
+  }
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = medal ? medal.rim : place > 0 ? '#9ec9ff' : '#ff8a80';
+  ctx.stroke();
+  ctx.font = '800 11px "Albert Sans", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = medal ? medal.text : '#ffffff';
+  ctx.fillText(placeChipText(place), x + w / 2, y + 0.5);
+  ctx.textAlign = 'left';
+  return w;
+}
+
 function paintLabelTexture(lines) {
   const role0 = lines.length === 1 ? lines[0].role : '';
   if (MEDAL_COLORS[role0]) return paintMedalTexture(lines[0]);
@@ -322,9 +356,14 @@ function paintLabelTexture(lines) {
 
   const measure = document.createElement('canvas').getContext('2d');
   measure.font = font;
+  // A finish place (name badge, line.place) sits before the text.
+  const PLACE_GAP = 4;
+  const chipW = (line) => (line.place !== undefined ? placeChipWidth(measure, line.place) + PLACE_GAP : 0);
   let maxW = 0;
   for (let i = 0; i < lines.length; i++) {
-    const w = measure.measureText(lines[i].text).width;
+    const cw = chipW(lines[i]);
+    measure.font = font;
+    const w = measure.measureText(lines[i].text).width + cw;
     if (w > maxW) maxW = w;
   }
   const width = Math.max(8, Math.ceil(maxW + padX * 2));
@@ -395,7 +434,14 @@ function paintLabelTexture(lines) {
     else if (line.role === 'final') ctx.fillStyle = '#e9ffe8';
     else ctx.fillStyle = '#ffffff';
     const y = padY + lineH * i + lineH / 2;
-    ctx.fillText(line.text, padX, y);
+    let tx = padX;
+    if (line.place !== undefined) {
+      const style = ctx.fillStyle;
+      tx += paintPlaceChip(ctx, line.place, padX, y) + PLACE_GAP;
+      ctx.font = inhibited ? dimFont : font;
+      ctx.fillStyle = style;
+    }
+    ctx.fillText(line.text, tx, y);
     if (inhibited) {
       const textW = ctx.measureText(line.text).width;
       ctx.strokeStyle = '#f2f4f8';
@@ -831,7 +877,7 @@ function renderHullFills() {
     mesh.geometry.attributes.position.needsUpdate = true;
     // Palette colour either way. Right-of-way circles do not recolor hulls.
     // A finish ghost (finish-ghost.js) is greyed and faded.
-    const gh = !!(_ghostBoats[g.i] && _ghostBoats[g.i].gh);
+    const gh = ghostDrawn(_ghostBoats[g.i]);
     const rgb = gh ? colorRgb(desaturate(boatColor(g.i))) : trailColorOf(g.i);
     mesh.material.color.setRGB(rgb[0], rgb[1], rgb[2]);
     mesh.material.opacity = gh ? HULL_FILL_OPACITY * FINISH_GHOST_OPACITY : HULL_FILL_OPACITY;

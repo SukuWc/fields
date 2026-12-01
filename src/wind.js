@@ -18,6 +18,7 @@
 // m/s: Default lattice U × 1 m × 30 steps/s / 100 = 0.3 m/s. Every external
 // wind (UI, Boltzmann, Map, ConstantWind, sample.speed) is in m/s.
 import { DMath } from './det-math.js';
+import { isGhost } from './finish-ghost.js';
 
 const FIELD_TO_WIND_SPEED = 100 * 4;
 export const WIND_UNIT_MPS = 0.3;
@@ -276,8 +277,9 @@ export function boatTrueWind(boat, k = _trueWindOwnForceK) {
   const m = boat.map;
   const raw = m.get_wind(boat.x, boat.y);
   if (!raw) return null;
-  // A finish ghost (finish-ghost.js) puts no wake into the field: nothing to undo.
-  if (boat.finishGhost) return raw;
+  // A ghost (finish-ghost.js: finish or penalty) puts no wake into the field:
+  // nothing to undo.
+  if (isGhost(boat)) return raw;
   if (!trueWindForceCorrectActive(m)) return raw;
   const gain = Number.isFinite(m.sailWakeGain) ? m.sailWakeGain : TRUE_WIND_OWN_FORCE_GAIN_REF;
   let acc = boatSpeedAcc(boat);
