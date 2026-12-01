@@ -12,6 +12,7 @@ import {
   setBoatTrailsOn,
   setFieldVisible,
   reseedFlowTracers,
+  setFlowTracersFrozen,
   setFlowGrid,
   setFluidPlaneSize,
   setGhostParams,
@@ -28,6 +29,7 @@ import {
   onRoomLattice,
   setupControls,
   setWindCeiling,
+  onScenarioAnnounce,
 } from './controls.js';
 import { LocalHost } from './host.js';
 import { buildScene } from './scene-build.js';
@@ -42,6 +44,7 @@ import { View, cameraTarget } from './view.js';
 import { installPlayerPrefs, stripPrefsFromUrl } from './player-prefs.js';
 import { applyDevEffects, installDevPrefs } from './dev-prefs.js';
 import { setupSettingsTabs } from './settings-tabs.js';
+import { applyReplaySettingsView } from './replay-settings.js';
 import { setupInstrumentPanel } from './instrument-panel.js';
 import { setupRuleToasts } from './rule-toasts.js';
 import { createHaptics } from './haptics.js';
@@ -75,6 +78,8 @@ import { setupDesktopHud } from './desktop-hud.js';
 import { setupStartHudSize } from './start-hud-size.js';
 import { restartVoteHtmlOf } from './hud.js';
 import { setupTouchControls } from './touch-controls.js';
+import { scenarioChatLines } from './scenario-chat.js';
+import { setupStartAudio } from './start-audio.js';
 import { setupGamepad } from './gamepad.js';
 import { setupInputMap } from './input-map.js';
 import { setupPinchZoom } from './pinch-zoom.js';
@@ -317,8 +322,22 @@ function startClient() {
       if (l.w !== lattice.w || l.h !== lattice.h) { lattice = l; setFluidPlaneSize(l.w, l.h); dataTextureMaterial.needsUpdate = true; }
     });
   }
+  // Single player (issue #23): the scenario name and description go to the
+  // chat as system lines after each local config apply (server rooms post
+  // them from the server). The first apply runs inside setupControls, before
+  // the chat exists, so those lines wait for it.
+  let scenarioChat = null;
+  const scenarioPending = [];
+  if (host.kind !== 'replay') onScenarioAnnounce((sc) => {
+    for (const text of scenarioChatLines(sc)) {
+      const msg = { sys: true, local: true, text, at: Date.now() };
+      if (scenarioChat) scenarioChat.addRule(msg); else scenarioPending.push(msg);
+    }
+  });
   setupControls(host, view, getCamera);
   const chat = setupChat(host);
+  scenarioChat = chat;
+  if (chat) for (const msg of scenarioPending.splice(0)) chat.addRule(msg);
   // Penalties and cleared penalties also go into the chat stream (every mode).
   const ruleChat = new RuleChatFeed();
   setupMobileSheet();
@@ -368,11 +387,16 @@ function startClient() {
   };
   installDevPrefs(document, {
     host,
+    replay: host.kind === 'replay',
     applyLocal: (effects) => applyDevEffects(effects, {
       view, host, setTracerParams, setBoatTrailsOn, setTrailParams, setGhostParams, setPerfOverlayOn, setPanelLayout,
     }),
   });
   setupSettingsTabs();
+  if (host.kind === 'replay') {
+    applyReplaySettingsView();
+    host.onStatus((st) => setFlowTracersFrozen(!!(st.paused || st.done)));
+  }
   setWindCeiling(windCeilingMps(_simResKey));
   if (mapSizeClamped) console.info(`map_size ${_askedMapSize} is too small for scenario ${_scenarioParam}; using ${mapSizeKey}`);
   setupMobileMenu();
@@ -406,8 +430,10 @@ function startClient() {
   // its HTML changes, so the vote button stays put between press and click.
   const startHudMain = document.createElement('div');
   const startHudVote = document.createElement('div');
+  // Mute / unmute for the start countdown sounds (start-audio.js, issue #20).
+  const startAudio = setupStartAudio();
   if (startHud) {
-    startHud.replaceChildren(startHudMain, startHudVote);
+    startHud.replaceChildren(startAudio.button, startHudMain, startHudVote);
     startHudVote.addEventListener('click', (e) => {
       const b = e.target.closest && e.target.closest('button[data-vote]');
       if (!b || !host || !host.sendVote) return;
@@ -520,6 +546,8 @@ function startClient() {
       // handleBoat feeds the HTML autopilot button: own boat in a room,
       // boat 0 locally; spectators get none.
       if (scene.hud) applyHud(scene.hud);
+      // Start countdown sounds (muted by default): the scenario start clock.
+      startAudio.update(frame.state.hud && frame.state.hud.st ? frame.state.hud.st.clock : null);
       currentGuides = scene.guides;
       frameBodies = scene.bodies;
       frameRowCircles = scene.rowCircles || null;

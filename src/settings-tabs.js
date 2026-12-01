@@ -14,8 +14,10 @@ export function setupSettingsTabs(doc = document) {
   const bar = doc.getElementById('settings_tabs');
   if (!root || !bar) return null;
   const buttons = Array.from(bar.querySelectorAll('[data-tab]'));
+  const visibleTabs = () => buttons.filter((b) => !b.hidden).map((b) => b.dataset.tab).filter((t) => TABS.includes(t));
   const select = (tab, remember) => {
-    if (!TABS.includes(tab)) tab = 'player';
+    const shown = visibleTabs();
+    if (!shown.includes(tab)) tab = shown[0] || 'player';
     root.dataset.tab = tab;
     for (const b of buttons) {
       const on = b.dataset.tab === tab;
@@ -28,8 +30,10 @@ export function setupSettingsTabs(doc = document) {
   bar.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault(); e.stopPropagation();
-    const i = TABS.indexOf(root.dataset.tab);
-    const next = TABS[(i + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];
+    const shown = visibleTabs();
+    if (!shown.length) return;
+    const i = Math.max(0, shown.indexOf(root.dataset.tab));
+    const next = shown[(i + (e.key === 'ArrowRight' ? 1 : shown.length - 1)) % shown.length];
     select(next, true);
     const btn = buttons.find((b) => b.dataset.tab === next);
     if (btn) btn.focus();

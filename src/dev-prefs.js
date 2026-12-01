@@ -27,6 +27,7 @@ import {
   sameDevValue,
   stringifyDevConfig,
 } from './dev-config.js';
+import { DEV_DISPLAY_KEYS } from './dev-config.js';
 import { installTomlHighlight } from './toml-highlight.js';
 
 function readJson(storage, key) {
@@ -70,11 +71,12 @@ function isDefaultConfig(cfg) {
  * perf, plot). It must not touch another client's boat.
  * Returns { ready } — the startup apply (the saved document).
  */
-export function installDevPrefs(doc, { host, applyLocal, storage } = {}) {
+export function installDevPrefs(doc, { host, applyLocal, storage, replay = false } = {}) {
   const root = doc || document;
   const store = storage !== undefined ? storage : (typeof localStorage !== 'undefined' ? localStorage : null);
   const ta = root.getElementById('dev_config');
   if (!ta || !host) return { ready: Promise.resolve(null) };
+  const keys = replay ? DEV_DISPLAY_KEYS : undefined;
 
   const tomlHighlight = installTomlHighlight(ta, {
     getDefaults: () => DEV_CONFIG_DEFAULTS,
@@ -101,7 +103,7 @@ export function installDevPrefs(doc, { host, applyLocal, storage } = {}) {
   const statusEl = () => root.getElementById('dev_config_status');
   const modeEl = () => root.getElementById('dev_config_mode');
 
-  function appliedText() { return stringifyDevConfig(applied); }
+  function appliedText() { return stringifyDevConfig(applied, keys ? { keys } : undefined); }
 
   function showStatus(msg) {
     const el = statusEl();
@@ -136,7 +138,7 @@ export function installDevPrefs(doc, { host, applyLocal, storage } = {}) {
   }
 
   function fill(cfg) {
-    ta.value = stringifyDevConfig(cfg);
+    ta.value = stringifyDevConfig(cfg, keys ? { keys } : undefined);
     dirty = false;
     refresh();
   }
@@ -145,26 +147,33 @@ export function installDevPrefs(doc, { host, applyLocal, storage } = {}) {
     const my = ++gen;
     const parsed = parseAndValidateDevConfig(text);
     if (parsed.error) { refresh(); return parsed; }
-    const gains = devBoatCommand(parsed.config);
+    let next = parsed.config;
+    if (replay) {
+      next = { ...applied };
+      for (const k of DEV_DISPLAY_KEYS) next[k] = parsed.config[k];
+    }
     let r;
-    try {
-      // LocalHost applies inside commandSync, before the first frame.
-      // Worker and remote resolve when the host accepts the gains.
-      if (host.commandSync && host.kind !== 'remote') r = host.commandSync(gains);
-      else r = await host.command(gains);
-    } catch (e) {
+    if (!replay) {
+      const gains = devBoatCommand(next);
+      try {
+        // LocalHost applies inside commandSync, before the first frame.
+        // Worker and remote resolve when the host accepts the gains.
+        if (host.commandSync && host.kind !== 'remote') r = host.commandSync(gains);
+        else r = await host.command(gains);
+      } catch (e) {
+        if (my !== gen) return { stale: true };
+        showStatus('Rejected: ' + (e && e.message ? e.message : String(e)));
+        refresh();
+        return { error: e && e.message ? e.message : String(e) };
+      }
       if (my !== gen) return { stale: true };
-      showStatus('Rejected: ' + (e && e.message ? e.message : String(e)));
-      refresh();
-      return { error: e && e.message ? e.message : String(e) };
+      if (r && r.error) {
+        showStatus('Rejected: ' + r.error);
+        refresh();
+        return r;
+      }
     }
-    if (my !== gen) return { stale: true };
-    if (r && r.error) {
-      showStatus('Rejected: ' + r.error);
-      refresh();
-      return r;
-    }
-    applied = parsed.config;
+    applied = next;
     pidPending = !!(r && r.pending);
     if (applyLocal) applyLocal(devClientEffects(applied));
     if (fromUser) writeJson(store, DEV_CONFIG_KEY, isDefaultConfig(applied) ? null : applied);
@@ -190,7 +199,7 @@ export function installDevPrefs(doc, { host, applyLocal, storage } = {}) {
   if (revertBtn) revertBtn.addEventListener('click', () => { fill(applied); showStatus(null); });
   const resetBtn = root.getElementById('dev_config_reset');
   if (resetBtn) resetBtn.addEventListener('click', () => {
-    ta.value = stringifyDevConfig(DEV_CONFIG_DEFAULTS);
+    ta.value = stringifyDevConfig(DEV_CONFIG_DEFAULTS, keys ? { keys } : undefined);
     dirty = true;
     showStatus(null);
     refresh();
@@ -204,7 +213,7 @@ export function installDevPrefs(doc, { host, applyLocal, storage } = {}) {
     commit(text, { fromUser: true }).then(() => refresh());
   });
 
-  if (host.on) host.on((ev) => {
+  if (host.on && !replay) host.on((ev) => {
     if (!ev || ev.type !== 'ownBoats') return;
     const boats = ev.boats || [];
     if (!boats.length) { pidPending = true; refresh(); return; }

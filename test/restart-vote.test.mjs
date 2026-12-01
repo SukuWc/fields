@@ -58,8 +58,10 @@ const mkRoom = (name, opts = {}) => {
   const r3 = vote(room, b, true);
   check('Bo votes too: vote passes, new race', races() === 1 && r3.ok, JSON.stringify(r3));
   const t = chats(a);
-  check('chat: "Restart vote passed (2/2) · new race" then "Room seed N"', t.includes('Restart vote passed (2/2) · new race')
-    && /^Room seed \d+$/.test(t.at(-1)), JSON.stringify(t.slice(-3)));
+  // "Room seed N" is followed by the scenario name and description (issue #23).
+  const seedAt = t.findLastIndex((x) => /^Room seed \d+$/.test(x));
+  check('chat: "Restart vote passed (2/2) · new race" then "Room seed N", then the scenario', t.includes('Restart vote passed (2/2) · new race')
+    && seedAt > t.indexOf('Restart vote passed (2/2) · new race') && /^Scenario 0 · /.test(t[seedAt + 1] || ''), JSON.stringify(t.slice(-3)));
   check('votes clear after the restart: 0/2', r3.cast === 0 && r3.total === 2 && lastVote(a).cast === 0 && !lastVote(a).you, JSON.stringify(lastVote(a)) + ' seed ' + seed0 + '→' + room.windSeed().seed);
   tick(room, 3);
   check('racers kept their boats', room.core.sim.players.filter((x) => x.spawnId).length === 2 && lastVote(b).total === 2);
@@ -97,7 +99,9 @@ const mkRoom = (name, opts = {}) => {
   a.got.length = 0;
   const r = vote(room, a, true);
   check('alone: one vote starts a new race at once', races() === 1 && r.cast === 0 && r.total === 1, JSON.stringify(r));
-  check('alone: "Restart vote · new race", "Room seed 42" (sd 0 keeps it)', JSON.stringify(chats(a)) === '["Restart vote · new race","Room seed 42"]', JSON.stringify(chats(a)));
+  const alone = chats(a);
+  check('alone: "Restart vote · new race", "Room seed 42" (sd 0 keeps it), then the scenario', JSON.stringify(alone.slice(0, 2)) === '["Restart vote · new race","Room seed 42"]'
+    && /^Scenario 0 · /.test(alone[2] || ''), JSON.stringify(alone));
   room.leave(a);
 }
 

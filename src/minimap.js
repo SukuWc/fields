@@ -7,7 +7,8 @@
 //     boat's twd_deg (laylines when Ladder lines is off), the main view's
 //     laylines (state.layline, when Ladder lines is on; minimapLaylines),
 //     the room wind (state.rw: the boundary / forcing wind, which follows
-//     the wind schedule) for the wind indicator (.mm-wind: arrow + speed)
+//     the wind schedule) for the wind indicator (.mm-wind: arrow, direction
+//     and speed; always shown)
 //   view (this client): the camera rectangle.
 // Click (or drag) pans the camera there and turns Camera Follow off; the
 // "Follow" button turns it back on. Redrawn at 5 Hz. No sim state is read.
@@ -113,8 +114,14 @@ export function setupMinimap({ view, getMapSize, remote = false, lockstep = () =
     const key = w ? w.towardDeg.toFixed(1) + '|' + w.label : '';
     if (key === windShown) return;
     windShown = key;
-    windEl.hidden = !w;
-    if (!w) return;
+    // Never hidden (issue #25): placeholders until the first frame's wind.
+    if (!w) {
+      if (windDir) windDir.textContent = '—°';
+      if (windSpd) windSpd.textContent = '—';
+      windEl.setAttribute('aria-label', 'Room wind: waiting');
+      windEl.title = 'Room wind: waiting';
+      return;
+    }
     if (windArrow) windArrow.style.transform = 'rotate(' + w.towardDeg.toFixed(1) + 'deg)';
     if (windDir) windDir.textContent = w.bearing;
     if (windSpd) windSpd.textContent = w.speed + '\u00a0' + w.unit;

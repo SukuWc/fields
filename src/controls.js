@@ -400,9 +400,6 @@ export function setWindCeiling(mps) {
 }
 let _windCeiling = windCeilingMps('2f');
 
-// Every size: the card starts collapsed on the minimap (Group 5 top HUD);
-// Show expands the scenario description.
-let scenarioCardCollapsed = true;
 let _appliedConfig = null;
 let _roomTomlHighlight = null;
 let _dirty = false;
@@ -415,38 +412,24 @@ let _infoScenarios = [];
 // sessionStorage key: room TOML committed just before a local map-size reload.
 const PENDING_TOML_KEY = "sailzone_pending_room_toml";
 
-// Title / description for the card: numbered from info, custom from the TOML.
-function scenarioCardFor(idx) {
+// Title / description of a scenario: numbered from info, custom from the TOML.
+function scenarioFor(idx) {
   if (idx === "custom") {
     const c = (_appliedConfig && _appliedConfig.custom) || (_host && _host.room && _host.room.settings && _host.room.settings.custom);
-    return c ? { title: c.title || "Custom course", description: c.description || "" } : null;
+    return c ? { index: idx, title: c.title || "Custom course", description: c.description || "" } : null;
   }
-  return _infoScenarios[idx];
+  const sc = _infoScenarios[idx];
+  return sc ? { index: idx, title: sc.title, description: sc.description || "" } : null;
 }
+
+// Single player (issue #23): the scenario card is gone; after each local
+// room config apply / restart the page posts the scenario name and
+// description as chat system lines (main.js → chat-panel). Server rooms post
+// them from the server (room.js _chatScenario), so this is local only.
+let _onScenario = null;
+export function onScenarioAnnounce(fn) { _onScenario = fn; }
 
 export function onRoomLattice(fn) { _onLattice = fn; }
-
-function renderScenarioCard(scenario, index) {
-  const card = document.getElementById("scenario_card");
-  if (!card) return;
-  const titleEl = document.getElementById("scenario_card_title");
-  const bodyEl = document.getElementById("scenario_card_body");
-  const numEl = document.getElementById("scenario_card_num");
-  const toggle = document.getElementById("scenario_card_toggle");
-  if (numEl) numEl.textContent = index == null ? "" : String(index);
-  if (scenario && scenario.title) {
-    titleEl.textContent = scenario.title;
-    bodyEl.textContent = scenario.description || "";
-  } else {
-    titleEl.textContent = "No scenario";
-    bodyEl.textContent = "Nothing is defined for this number. Scenarios 0 through 22 each have a description.";
-  }
-  card.classList.toggle("collapsed", scenarioCardCollapsed);
-  if (toggle) {
-    toggle.textContent = scenarioCardCollapsed ? "Show" : "Hide";
-    toggle.setAttribute("aria-expanded", scenarioCardCollapsed ? "false" : "true");
-  }
-}
 
 export function showRoomError(msg) {
   const el = document.getElementById("admin_status");
@@ -579,8 +562,7 @@ function commitRoomConfig(cfg) {
     setWindCeiling(windCeilingMps(cfg._simRes));
     syncDevModeUi();
     const idx = cfg.scenario;
-    const sc = scenarioCardFor(idx) || (r && r.title ? r : null);
-    renderScenarioCard(sc || (_host.room && _host.room.scenario), idx);
+    if (!_remote && _onScenario) _onScenario(scenarioFor(idx) || (r && r.title ? { index: idx, title: r.title, description: r.description || "" } : null));
     if (!_remote && r && r.lattice && _onLattice) _onLattice(r.lattice, r);
     fillRoomConfigTextarea(_appliedConfig);
     showRoomError(null);
@@ -598,8 +580,6 @@ export function applyRoomState(room) {
   }
   _devMode = !!st.devMode;
   syncDevModeUi();
-  renderScenarioCard(room.scenario && room.scenario.index !== null ? room.scenario : null,
-    room.scenario && room.scenario.index !== null ? room.scenario.index : null);
   _appliedConfig = cfg;
   // Refresh the textarea unless the user has unsaved edits (typing or Reset).
   if (!_dirty) fillRoomConfigTextarea(cfg);
@@ -645,12 +625,6 @@ export function setupControls(host, view, getCamera) {
   });
   document.getElementById("show_rule_labels").addEventListener("change", () => {
     view.input_show_rule_labels(document.getElementById("show_rule_labels").checked);
-  });
-
-  document.getElementById("scenario_card_toggle").addEventListener("click", () => {
-    scenarioCardCollapsed = !scenarioCardCollapsed;
-    const idx = _appliedConfig ? _appliedConfig.scenario : 0;
-    renderScenarioCard(scenarioCardFor(idx), idx);
   });
 
   document.getElementById("camera_follow").addEventListener("change", () => {

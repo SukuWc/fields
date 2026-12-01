@@ -82,6 +82,7 @@ import {
   AUTOPILOT_HOLDOFF_MS_DEFAULT,
   setting,
 } from './settings-registry.js';
+import { isReplayDisplaySetting } from './settings-registry.js';
 import { READOUT_TILES } from './instrument-readout.js';
 import { CHART_STRIPS } from './instrument-chart.js';
 
@@ -126,6 +127,7 @@ export const PANEL_LAYOUT_FIELDS = [
 ];
 
 export const DEV_CONFIG_KEYS = DEV_TOML_FIELDS.map((f) => f.key).concat(PANEL_LAYOUT_FIELDS.map((f) => f.key));
+export const DEV_DISPLAY_KEYS = DEV_TOML_FIELDS.filter((f) => isReplayDisplaySetting(f.id)).map((f) => f.key).concat(PANEL_LAYOUT_FIELDS.map((f) => f.key));
 const KNOWN_KEYS = new Set(DEV_CONFIG_KEYS);
 const FIELD_BY_ID = new Map(DEV_TOML_FIELDS.map((f) => [f.id, f]));
 
@@ -243,10 +245,21 @@ export function coerceLegacy(id, raw) {
   return undefined;
 }
 
-export function stringifyDevConfig(cfg) {
+const DISPLAY_HEADER = [
+  '# This page only. Display settings for a replay: field, tracers, contrast, trails, ghost, ladder lines, instruments.',
+  '# A tracer count of 0 is automatic.',
+  '# readout_tiles / chart_strips: the Readout tiles and Chart strips in order; leave an id out to hide it. Unknown ids are ignored.',
+  '#   tiles: ' + READOUT_TILE_IDS.join(', '),
+  '#   strips: ' + CHART_STRIP_IDS.join(', '),
+  '# readout_columns / chart_columns: 0 = automatic (default), N = N columns on desktop and tablet; phones keep two rows.',
+  '',
+].join('\n');
+
+export function stringifyDevConfig(cfg, { keys = DEV_CONFIG_KEYS, header } = {}) {
   const ordered = {};
-  for (const key of DEV_CONFIG_KEYS) ordered[key] = cfg[key];
-  return HEADER + stringifyToml(ordered).trim() + '\n';
+  for (const key of keys) if (key in cfg || DEV_CONFIG_DEFAULTS[key] !== undefined) ordered[key] = key in cfg ? cfg[key] : DEV_CONFIG_DEFAULTS[key];
+  const head = header !== undefined ? header : (keys === DEV_DISPLAY_KEYS ? DISPLAY_HEADER : HEADER);
+  return head + stringifyToml(ordered).trim() + '\n';
 }
 
 export function parseDevConfigToml(text) {

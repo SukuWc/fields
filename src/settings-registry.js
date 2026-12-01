@@ -287,3 +287,37 @@ export function prefUrlKeys() {
 export const SUBSCRIPTION_IDS = Object.fromEntries(SETTINGS.filter((s) => s.subscription).map((s) => [s.subscription, s.id]));
 
 export const DEV_MODE_DISABLED = SETTINGS.filter((s) => s.devModeDisabled).map((s) => s.id);
+
+// Display / visual settings kept in the Preferences drawer during a replay
+// (/play/?replay=). Decided from what the setting does (view, camera, field,
+// tracers, trails, overlays, instrument layout), not only from which tab it
+// lives on. Controls, room settings, autopilot and other sim inputs are hidden.
+export const REPLAY_DISPLAY_SETTING_IDS = new Set([
+  'show_row_outline',
+  'show_row_lines',
+  'show_rule_labels',
+  'camera_follow',
+  'field_plane',
+  'show_field',
+  'ladder',
+  'laylineUpwindCorr',
+  'laylineDownwindCorr',
+  'tracers',
+  'tracerLife',
+  'tracerTail',
+  'show_forces',
+  'show_refinement',
+  'plotSelect',
+  'contrastSlider',
+  'boat_trails',
+  'trailInterval',
+  'trailDuration',
+  'trailSize',
+  'ghost',
+  'ghostAhead',
+]);
+
+export function isReplayDisplaySetting(s) {
+  const id = typeof s === 'string' ? s : s && s.id;
+  return REPLAY_DISPLAY_SETTING_IDS.has(id);
+}
