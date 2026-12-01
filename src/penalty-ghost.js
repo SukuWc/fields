@@ -7,9 +7,20 @@
 // tracked in her own physics step (boat.js → rules.js updatePenaltyManeuvers),
 // which does not depend on the rules pairs she is left out of.
 //
-// Entering: at once (Sim.step, after this step's contacts, mark touches and
-// boundary crossings have been charged). Overlap does not matter: as a ghost
-// she passes through boats and marks.
+// Entering: after a PENALTY_GHOST_WINDUP_S (2 s) wind-up on sim time. The
+// step she reaches two pending (Sim.step, after this step's contacts, mark
+// touches and boundary crossings have been charged) starts it:
+// boat.penaltyGhostWindupS counts the seconds since (stepped ticks only, so
+// it is deterministic and the same in local, worker, remote and replays).
+// During the wind-up she is NOT a ghost: normal collisions, rules,
+// refinement window and full sail. She turns ghost once the wind-up has run
+// its 2 s and she still has two or more pending; dropping back to one (a
+// served turn) cancels it. The client draws the wind-up from
+// state.boats[i].gw (scene-state.js): the hull flashes between the ghost
+// look and her own colour (finish-ghost.js ghostDrawn). Finish ghosts have
+// no wind-up. Overlap does not matter on entry: as a ghost she passes
+// through boats and marks. The boatStatus 'ghost' event fires at the actual
+// entry, not at the start of the wind-up.
 //
 // Leaving (back to at most PENALTY_GHOST_MAX_PENDING_TO_RETURN pending):
 // deferred until she is clear. Her hull must be more than
@@ -39,6 +50,8 @@ import { hullMarkClearance } from './mark-touch.js';
 import { isGhost, setPenaltyGhost } from './finish-ghost.js';
 import { forgetBoatWindow } from './domainTrack.js';
 
+// Seconds (sim time) between reaching PENALTY_GHOST_MIN_PENDING and the ghost.
+export const PENALTY_GHOST_WINDUP_S = 2;
 // This many unserved penalties (or more) make a boat a penalty ghost.
 export const PENALTY_GHOST_MIN_PENDING = 2;
 // She returns at this many (or fewer).
@@ -60,19 +73,29 @@ export function clearToReturn(boat, boats, marks, clearM = PENALTY_GHOST_EXIT_CL
   return true;
 }
 
-// One sim step (stepped ticks only). Returns the transitions, in boat order:
+// One sim step (stepped ticks only; dt: the step's sim seconds, default
+// 1/30). Returns the transitions, in boat order:
 // [{ boat, kind: 'ghost' | 'unghost', pending }].
-export function updatePenaltyGhosts(boats, marks) {
+export function updatePenaltyGhosts(boats, marks, dt = 1 / 30) {
   const out = [];
   for (const b of boats || []) {
     if (b.finishGhost) {
       if (b.penaltyGhost) setPenaltyGhost(b, false);
       if (b.penaltyGhostWaiting) b.penaltyGhostWaiting = false;
+      if (b.penaltyGhostWindupS != null) b.penaltyGhostWindupS = null;
       continue;
     }
     const pending = pendingPenaltyCount(b);
     if (!b.penaltyGhost) {
-      if (pending >= PENALTY_GHOST_MIN_PENDING) {
+      if (pending < PENALTY_GHOST_MIN_PENDING) {
+        // Served back to one during the wind-up: cancelled.
+        if (b.penaltyGhostWindupS != null) b.penaltyGhostWindupS = null;
+        continue;
+      }
+      if (b.penaltyGhostWindupS == null) { b.penaltyGhostWindupS = 0; continue; }
+      b.penaltyGhostWindupS += dt;
+      if (b.penaltyGhostWindupS >= PENALTY_GHOST_WINDUP_S - 1e-9) {
+        b.penaltyGhostWindupS = null;
         setPenaltyGhost(b, true);
         forgetBoatWindow(b);
         out.push({ boat: b, kind: 'ghost', pending });

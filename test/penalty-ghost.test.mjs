@@ -7,8 +7,9 @@ import { Room } from '../apps/server/room.js';
 import { parseServerMessage } from '../src/wire-codec.js';
 import {
   FINISH_GHOST_CATEGORY, WALL_CATEGORY, GHOST_SAIL_EFFECTIVENESS, setFinishGhost, setPenaltyGhost, racingBoats, isGhost,
+  ghostDrawn, ghostSailFactor, GHOST_WINDUP_FLASH_HZ,
 } from '../src/finish-ghost.js';
-import { PENALTY_GHOST_EXIT_CLEAR_M, updatePenaltyGhosts } from '../src/penalty-ghost.js';
+import { PENALTY_GHOST_EXIT_CLEAR_M, PENALTY_GHOST_WINDUP_S, updatePenaltyGhosts } from '../src/penalty-ghost.js';
 import { chargePendingPenalty, pendingPenaltyCount, activeRulesState, boatClearance } from '../src/rules.js';
 import { hullMarkClearance } from '../src/mark-touch.js';
 import { boatStatusChatMessage, boatStatusChatText } from '../src/chat-log.js';
@@ -30,6 +31,10 @@ const fresh = (scenario = 16, dev = false) => {
   return { core, sim: core.sim, events };
 };
 const charge = (b, t = 0) => chargePendingPenalty(b, { time: t, rule: '31', kind: 'mark', reason: 'Rule 31: touched gate 2', label: 'Rule 31 · touched gate 2' });
+// Ticks from the step she reaches two pending to the ghost: the start tick,
+// then PENALTY_GHOST_WINDUP_S of stepped ticks.
+const WINDUP_TICKS = 1 + Math.round(PENALTY_GHOST_WINDUP_S * 30);
+const windup = (core) => { for (let i = 0; i < WINDUP_TICKS; i++) tick(core); };
 // Drop the oldest pending penalty, as a served turn would (test shortcut).
 const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pendingPenalties.get(b); if (q) q.shift(); };
 
@@ -65,8 +70,31 @@ const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pend
   tick(core);
   check('one pending penalty: not a ghost', !b0.penaltyGhost && !isGhost(b0));
   charge(b0, 1);
+  // 2 s wind-up: not a ghost yet, the hull flashes (state gw).
+  let fr0 = tick(core, [], true);
+  check('wind-up starts at two pending: not a ghost yet', !b0.penaltyGhost && !isGhost(b0) && b0.penaltyGhostWindupS === 0 && !events.some((e) => e.kind === 'ghost'));
+  check('state.boats[i].gw = 0 at the wind-up start (no gh)', fr0.state.boats[0].gw === 0 && fr0.state.boats[0].gh === undefined && fr0.state.boats[1].gw === undefined, JSON.stringify(fr0.state.boats[0].gw));
+  const fw0 = b0.physics_model.getFixtureList();
+  check('during the wind-up: normal collisions, rules, refinement, full sail', fw0.getFilterCategoryBits() === 1 && fw0.shouldCollide(b1.physics_model.getFixtureList())
+    && racingBoats(sim.players).length === 2 && ghostSailFactor(b0) === 1 && disks() === 2);
+  const drawn = new Set(), gws = [];
+  for (let i = 1; i < WINDUP_TICKS - 1; i++) {
+    const f = tick(core, [], true);
+    gws.push(f.state.boats[0].gw);
+    drawn.add(ghostDrawn(f.state.boats[0]));
+    if (i === 20) {
+      // A flash frame draws the ghost look (guides and hull outline), the other her own.
+      const sc = buildScene(f.state, core.statics, null);
+      const k = core.statics.bodies.findIndex((e) => e.b === b0.boatId);
+      check('scene: hull outline follows the flash (ghostDrawn)', !!sc.bodies[k].gh === ghostDrawn(f.state.boats[0]));
+    }
+  }
+  check('wind-up state rises to just under 2 s', gws.every(Number.isFinite) && gws[gws.length - 1] > 1.9 && gws[gws.length - 1] < PENALTY_GHOST_WINDUP_S, String(gws[gws.length - 1]));
+  check('wind-up flashes: both looks drawn', drawn.has(true) && drawn.has(false));
+  check(`flash at ${GHOST_WINDUP_FLASH_HZ} Hz: own colour first, ghost look half a cycle later`, !ghostDrawn({ gw: 0 }) && ghostDrawn({ gw: 0.125 }) && !ghostDrawn({ gw: 0.25 }) && ghostDrawn({ gh: 2 }) && !ghostDrawn({}));
+  check('one tick before the 2 s: still not a ghost', !b0.penaltyGhost && !events.some((e) => e.kind === 'ghost'));
   tick(core);
-  check('two pending penalties: penalty ghost', b0.penaltyGhost === true && !b0.finishGhost && isGhost(b0));
+  check('two pending penalties for 2 s: penalty ghost', b0.penaltyGhost === true && !b0.finishGhost && isGhost(b0) && b0.penaltyGhostWindupS === null);
   const f0 = b0.physics_model.getFixtureList(), f1 = b1.physics_model.getFixtureList();
   check('penalty ghost: walls-only collision filter', f0.getFilterCategoryBits() === FINISH_GHOST_CATEGORY && f0.getFilterMaskBits() === WALL_CATEGORY && !f0.shouldCollide(f1));
   check('penalty ghost left out of the rules', racingBoats(sim.players).length === 1 && racingBoats(sim.players)[0] === b1);
@@ -77,7 +105,9 @@ const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pend
   const fr = tick(core, [], true);
   check('state.boats[i].gh = 2 on a penalty ghost', fr.state.boats[0].gh === 2 && fr.state.boats[1].gh === undefined);
   // Serve one with the Q/E circle (tack + gybe) while a ghost.
-  mute(() => sim.command({ type: 'penaltyTurn', boat: 0, dir: 'ccw' }));
+  // (cw: after the 2 s wind-up she sits near dead downwind, where a ccw
+  // circle's gybe does not settle inside the hysteresis band.)
+  mute(() => sim.command({ type: 'penaltyTurn', boat: 0, dir: 'cw' }));
   let n = 0;
   while (pendingPenaltyCount(b0) > 1 && n < 30 * 40) { tick(core); n++; }
   check('a penalty ghost can serve a penalty turn', pendingPenaltyCount(b0) === 1, `${(n / 30).toFixed(1)} s`);
@@ -106,7 +136,7 @@ const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pend
   const [b0, b1] = sim.players;
   sim.activate();
   charge(b0); charge(b0, 1);
-  tick(core);
+  windup(core);
   check('setup: penalty ghost', b0.penaltyGhost === true);
   const sit = (dx) => {
     const p = b1.physics_model.getPosition();
@@ -129,7 +159,7 @@ const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pend
 
   // A mark: ghost again (two pending), sat on a mark, served back to one.
   charge(b0, 5);
-  tick(core);
+  windup(core);
   check('second spell: ghost again', b0.penaltyGhost === true);
   const m = sim.marks[0];
   const onMark = () => { b0.physics_model.setPosition({ x: m.x, y: m.y }); b0.physics_model.setLinearVelocity({ x: 0, y: 0 }); };
@@ -139,6 +169,28 @@ const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pend
   check('on a mark: still a ghost', b0.penaltyGhost === true && b0.penaltyGhostWaiting === true, `mark clearance ${hullMarkClearance(b0, m).toFixed(2)}`);
   const u = updatePenaltyGhosts([b0], [m]);
   check('updatePenaltyGhosts: no return while on the mark', u.length === 0 && b0.penaltyGhost);
+}
+
+// Wind-up cancelled: served back to one before the 2 s are up.
+{
+  const { core, sim, events } = fresh(16);
+  tick(core);
+  const b0 = sim.players[0];
+  sim.activate();
+  charge(b0); charge(b0, 1);
+  for (let i = 0; i < 30; i++) tick(core);
+  check('1 s into the wind-up', b0.penaltyGhostWindupS > 0.9 && !b0.penaltyGhost);
+  serveOne(sim, b0);
+  const fr = tick(core, [], true);
+  check('served back to one: wind-up cancelled, no gw', b0.penaltyGhostWindupS === null && fr.state.boats[0].gw === undefined && !b0.penaltyGhost);
+  for (let i = 0; i < WINDUP_TICKS + 10; i++) tick(core);
+  check('cancelled: never a ghost, no ghost event', !b0.penaltyGhost && !isGhost(b0) && !events.some((e) => e.kind === 'ghost'));
+  // Two pending again: a new, full 2 s wind-up.
+  charge(b0, 9);
+  for (let i = 0; i < WINDUP_TICKS - 1; i++) tick(core);
+  check('a new wind-up runs its full 2 s again', !b0.penaltyGhost);
+  tick(core);
+  check('…then she is a ghost', b0.penaltyGhost === true && events.filter((e) => e.kind === 'ghost').length === 1);
 }
 
 // A finish ghost stays a finish ghost.
@@ -163,6 +215,7 @@ const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pend
   const b1 = sim.players[1];
   while (!sim.raceResults.isFinished(b1) && n < 30 * 40) { tick(core); n++; }
   const fin = events.filter((e) => e.boat === b1.boatId);
+  check('finish ghost: immediate, no wind-up', b1.finishGhost === true && b1.penaltyGhostWindupS == null);
   check('finish then ghost (finish) events for the finisher', fin.length === 2 && fin[0].kind === 'finish' && fin[0].place === 1 && fin[1].kind === 'ghost' && fin[1].reason === 'finish' && fin[0].tick === fin[1].tick, JSON.stringify(fin));
   const fr = tick(core, [], true);
   const msg = boatStatusChatMessage(fin[0], fr.state, core.statics, 1000);
@@ -210,7 +263,16 @@ const serveOne = (sim, b) => { sim.activate(); const q = activeRulesState().pend
   const b = sim.players[0];
   charge(b); charge(b, 1);
   got.length = 0;
-  mute(() => room.step({ dt: 1 / 30, held: [], present: true, view: {} }));
+  let gw = null;
+  for (let i = 0; i < WINDUP_TICKS; i++) {
+    mute(() => room.step({ dt: 1 / 30, held: [], present: true, view: {} }));
+    if (i === 10) {
+      const fr = got.filter((m) => m && m.type === 'frame' && m.frame && m.frame.state).pop();
+      const me = fr && fr.frame.state.boats.find((x) => x.id === b.boatId);
+      gw = me ? me.gw : undefined;
+    }
+  }
+  check('remote: the wind-up (gw) reaches the client in frames', Number.isFinite(gw) && gw > 0 && gw < PENALTY_GHOST_WINDUP_S, String(gw));
   const ev = got.filter((m) => m && m.type === 'event' && m.ev && m.ev.type === 'boatStatus').map((m) => m.ev);
   check('remote: boatStatus ghost event reaches the client', ev.length === 1 && ev[0].kind === 'ghost' && ev[0].boat === b.boatId, JSON.stringify(ev));
   room.leave(client);

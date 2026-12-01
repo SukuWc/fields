@@ -102,6 +102,22 @@ export function racingBoats(boats) {
   return (boats || []).some(isGhost) ? boats.filter((b) => !isGhost(b)) : boats;
 }
 
+// Penalty-ghost wind-up (penalty-ghost.js, state.boats[i].gw): the hull
+// flashes between the ghost look and her own colour at this rate (full
+// cycles per second), phased by her wind-up seconds so every client draws
+// the same frame.
+export const GHOST_WINDUP_FLASH_HZ = 4;
+
+// Draw this frame's boat (state.boats[i]) as a ghost? A ghost always; a
+// boat in her wind-up on the second half of each flash cycle (so the
+// wind-up starts in her own colour).
+export function ghostDrawn(b) {
+  if (!b) return false;
+  if (b.gh) return true;
+  if (!Number.isFinite(b.gw)) return false;
+  return Math.floor(b.gw * GHOST_WINDUP_FLASH_HZ * 2 + 1e-6) % 2 === 1;
+}
+
 // 0xRRGGBB moved toward its grey by FINISH_GHOST_DESAT.
 export function desaturate(hex, k = FINISH_GHOST_DESAT) {
   const r = (hex >> 16) & 255, g = (hex >> 8) & 255, b = hex & 255;

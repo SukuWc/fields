@@ -693,11 +693,11 @@ export class Sim {
     const activeMarks = course ? (boat) => activeTouchMarks(course, startSeq, boat) : null;
     recordMarkTouches(ruled, this.marks, { simTime: rulesTime, racing: !startSeq || startSeq.racing, activeMarks });
     // Penalty ghosts (penalty-ghost.js): two or more unserved penalties make
-    // a boat a ghost; back down to one, she returns once clear of every boat
-    // and mark. After this step's charges, so the new state applies from the
+    // a boat a ghost after a 2 s wind-up; back down to one, she returns once
+    // clear of every boat and mark. After this step's charges, so the new state applies from the
     // next tick's physics and rules.
     if (stepped) {
-      for (const t of updatePenaltyGhosts(players, this.marks)) {
+      for (const t of updatePenaltyGhosts(players, this.marks, simDt)) {
         this._boatStatus(startSeq, t.kind === 'ghost'
           ? { kind: 'ghost', reason: 'penalty', boat: stateId(t.boat), pending: t.pending }
           : { kind: 'unghost', boat: stateId(t.boat), pending: t.pending });

@@ -10,7 +10,7 @@
 import { unionMaskBorderLines, RefinementDomain } from './boltzmann.js';
 import { windArrowSegments } from './wind.js';
 import { boatGuides } from './boat-draw.js';
-import { ghostGuide } from './finish-ghost.js';
+import { ghostGuide, ghostDrawn } from './finish-ghost.js';
 import { markGuides } from './mark.js';
 import { startGuidesFromState } from './start.js';
 import { courseGuidesFromState } from './course.js';
@@ -140,12 +140,13 @@ export function buildBodies(list, bt) {
   return out;
 }
 
-// Mark the hull outlines of finish ghosts (state.boats[].gh) with gh: 1.
+// Mark the hull outlines of ghosts (state.boats[].gh, and a penalty-ghost
+// wind-up's flash frames, gw: finish-ghost.js ghostDrawn) with gh: 1.
 // bodies: buildBodies(list, …) output, in list order; list[k].b is the boat
 // id of a boat hull (scene-state.js bodyScene).
 export function markGhostBodies(bodies, list, boats) {
   const ghosts = new Set();
-  for (const b of boats || []) if (b && b.gh && b.id != null) ghosts.add(b.id);
+  for (const b of boats || []) if (b && ghostDrawn(b) && b.id != null) ghosts.add(b.id);
   if (!ghosts.size || !list) return bodies;
   for (let k = 0; k < bodies.length && k < list.length; k++) if (list[k].b != null && ghosts.has(list[k].b)) bodies[k].gh = 1;
   return bodies;
@@ -160,8 +161,9 @@ export function buildGuides(state, statics, view) {
   const boats = state.boats || [];
   for (let i = 0; i < boats.length; i++) {
     const g = boatGuides(boats[i], defs[i] || {});
-    // Finish ghost (finish-ghost.js): the whole boat faded and greyed.
-    guides.push(...(boats[i].gh ? g.map(ghostGuide) : g));
+    // Ghost (finish-ghost.js): the whole boat faded and greyed; a penalty
+    // ghost wind-up flashes between that and her own colours (ghostDrawn).
+    guides.push(...(ghostDrawn(boats[i]) ? g.map(ghostGuide) : g));
   }
   const anchors = statics.marks || [];
   const mk = state.mk || [];

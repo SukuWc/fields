@@ -9,7 +9,7 @@ import {
   ghostOutlines,
 } from './ghost-boat.js';
 import { boatColor } from './boat-colors.js';
-import { FINISH_GHOST_OPACITY, desaturate } from './finish-ghost.js';
+import { FINISH_GHOST_OPACITY, desaturate, ghostDrawn } from './finish-ghost.js';
 import {
   ORDER_FIELD, ORDER_TRACERS, ORDER_TRAILS, ORDER_HULL, ORDER_HULL_FILL, ORDER_ROW_CIRCLE,
   ORDER_GUIDE, ORDER_RIBBON, ORDER_ABEAM, ORDER_CONTACT, ORDER_LABEL, ORDER_LABEL_FILL, guideOrder,
@@ -877,7 +877,7 @@ function renderHullFills() {
     mesh.geometry.attributes.position.needsUpdate = true;
     // Palette colour either way. Right-of-way circles do not recolor hulls.
     // A finish ghost (finish-ghost.js) is greyed and faded.
-    const gh = !!(_ghostBoats[g.i] && _ghostBoats[g.i].gh);
+    const gh = ghostDrawn(_ghostBoats[g.i]);
     const rgb = gh ? colorRgb(desaturate(boatColor(g.i))) : trailColorOf(g.i);
     mesh.material.color.setRGB(rgb[0], rgb[1], rgb[2]);
     mesh.material.opacity = gh ? HULL_FILL_OPACITY * FINISH_GHOST_OPACITY : HULL_FILL_OPACITY;
