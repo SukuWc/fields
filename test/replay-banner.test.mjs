@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { setupReplayBanner } from '../src/replay-banner.js';
 import { fmtTicks } from '../src/replay-banner.js';
 import { seekText } from '../src/replay-banner.js';
+import { REPLAY_HIDDEN_IDS } from '../src/replay-banner.js';
+import fs from 'node:fs';
 
 class El {
   constructor(tag) {
@@ -113,4 +115,38 @@ test('seek progress row with Cancel; speeds; Play at the end starts over', () =>
   assert.equal(play.textContent, 'Replay');
   play.fire('click');
   assert.deepEqual(calls.slice(-2), [['seek', 0], ['pause', false]]);
+});
+
+test('layout: the bar gets its own slot on touch layouts and sits inside the top bar on desktop', () => {
+  const d = doc();
+  const classes = new Set();
+  const props = {};
+  d.body.classList = { add: (c) => classes.add(c), contains: (c) => classes.has(c) };
+  d.body.style = { setProperty: (k, v) => { props[k] = v; } };
+  const { host } = fakeHost();
+  const bar = setupReplayBanner(host, d);
+  bar.getBoundingClientRect = () => ({ height: 58 });
+  assert.ok(classes.has('replay-on'), 'body.replay-on marks a replay page');
+  const css = d.head.children[0].textContent;
+  // Touch: --m-top (the offset the timer card, toasts and minimap start from) grows by the bar.
+  assert.match(css, /\.bp-touch body\.replay-on\{--m-top:calc\(var\(--m-bar\) \+ var\(--replay-bar-h,0px\)\)\}/);
+  assert.match(css, /\.bp-touch #replay_banner\{top:var\(--m-bar,44px\)/, 'under the top bar, not over it');
+  assert.match(css, /\.bp-desktop #replay_banner\{top:0;/, 'desktop: inside the 44 px bar');
+  assert.doesNotMatch(css, /#replay_banner\{[^}]*z-index:1000/, 'below the drawer and menu button');
+  assert.equal(bar.style.cssText, undefined, 'positioning lives in the stylesheet, not inline');
+});
+
+test('replay hides the on-screen boat controls and the autopilot circle', () => {
+  const d = doc();
+  d.body.classList = { add() {}, contains() { return false; } };
+  const { host } = fakeHost();
+  setupReplayBanner(host, d);
+  const css = d.head.children[0].textContent;
+  assert.deepEqual(REPLAY_HIDDEN_IDS, ['touch_controls', 'autopilot_handle', 'autopilot_vmg_zone']);
+  for (const id of REPLAY_HIDDEN_IDS) assert.match(css, new RegExp('body\\.replay-on #' + id + '[,{]'));
+  assert.match(css, /\{display:none !important\}/);
+  assert.doesNotMatch(css, /replay-on #(instrument_panel|minimap|settings_toggle)/, 'the readout panel stays');
+  // The ids are real elements of the page.
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  for (const id of REPLAY_HIDDEN_IDS) assert.ok(html.includes('id="' + id + '"') || id === 'autopilot_vmg_zone' && html.includes('autopilot_vmg_zone'), id);
 });

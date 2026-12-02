@@ -6,9 +6,43 @@
 // while a seek runs 'Simulating 3:12 → 7:40' with Cancel. Created on the fly;
 // the page HTML is unchanged. The state lives in the host; the banner only
 // draws host.status() and calls setPaused / setSpeed / seek / cancelSeek.
+//
+// Layout (the bar must not cover the page's own top controls):
+// - Desktop (bp-desktop): one row inside the 44 px top bar, left of the rank
+//   chip and the menu button, which are on the right.
+// - Touch / narrow (bp-touch): a full-width strip in its own slot right under
+//   the top bar (it is not fixed over the HUD). Its measured height is
+//   published as --replay-bar-h on <body> and body.replay-on adds it to
+//   --m-top, the offset every touch HUD element (timer card, rule toasts,
+//   minimap, side sheet) already starts from, so they all move down by it.
+//   Portrait phones get two rows (status, then the controls), 700 px and
+//   wider one row.
 import { replayStatusText } from './replay-host.js';
 
+// Nothing in a replay steers a boat, so the on-screen boat controls (steer
+// zones, Head up / Bear away, the action row) and the autopilot drag circle
+// with its VMG drop zone are hidden (the readout / chart / instrument panel
+// stays). Matched on body.replay-on, added with the banner.
+export const REPLAY_HIDDEN_IDS = ['touch_controls', 'autopilot_handle', 'autopilot_vmg_zone'];
+
 const STYLE = `
+${REPLAY_HIDDEN_IDS.map((id) => 'body.replay-on #' + id).join(',')}{display:none !important}
+#replay_banner{position:fixed;z-index:calc(var(--sz-z-bar, 135) + 5);box-sizing:border-box;display:flex;flex-direction:column;gap:4px;padding:6px 12px;border-radius:8px;background:rgba(15,23,42,0.85);color:#fff;font:13px/1.3 system-ui,sans-serif;top:calc(8px + env(safe-area-inset-top));left:calc(12px + env(safe-area-inset-left));width:min(440px,calc(100vw - 24px))}
+#replay_banner>div{min-width:0}
+#replay_row1{display:flex;gap:10px;align-items:center}
+.bp-desktop #replay_banner{top:0;left:0;height:var(--d-bar,44px);width:min(900px,calc(100vw - 130px));flex-direction:row;align-items:center;gap:14px;padding:0 12px;border-radius:0;background:none}
+.bp-desktop #replay_row1{flex:0 1 auto;min-width:240px}
+.bp-desktop #replay_row2{flex:1 1 340px;min-width:320px}
+.bp-touch #replay_banner{top:var(--m-bar,44px);left:0;right:0;width:auto;gap:3px;padding:4px calc(8px + env(safe-area-inset-right)) 4px calc(8px + env(safe-area-inset-left));border-radius:0;border-bottom:1px solid var(--sz-yellow-50,#ffc4004d);background:rgba(15,23,42,0.94)}
+.bp-touch #replay_banner button{padding:3px 9px}
+.bp-touch #replay_banner #replay_speed button{padding:3px 7px}
+.bp-touch #replay_banner a{padding:4px 2px}
+@media (min-width:700px){
+.bp-touch #replay_banner{flex-direction:row;align-items:center;gap:14px;padding-top:3px;padding-bottom:3px}
+.bp-touch #replay_row1{flex:0 1 auto;min-width:240px}
+.bp-touch #replay_row2{flex:1 1 340px;min-width:320px}
+}
+.bp-touch body.replay-on{--m-top:calc(var(--m-bar) + var(--replay-bar-h,0px))}
 #replay_banner button{font:inherit;padding:2px 8px;border-radius:6px;border:1px solid #fff4;background:#fff2;color:#fff;cursor:pointer}
 #replay_banner button[aria-pressed="true"]{background:#4aa8ff;border-color:#4aa8ff;color:#06203a}
 #replay_banner button:focus-visible,#replay_timeline:focus-within{outline:2px solid #9cd3ff;outline-offset:2px}
@@ -42,18 +76,12 @@ export function setupReplayBanner(host, doc = document) {
   const style = el('style', { textContent: STYLE });
   doc.head.appendChild(style);
 
-  const bar = el('div', { id: 'replay_banner' }, [
-    // Top left, clear of the race clock and start warnings in the middle.
-    'position:fixed', 'top:calc(8px + env(safe-area-inset-top))', 'left:calc(12px + env(safe-area-inset-left))',
-    'z-index:1000', 'display:flex', 'flex-direction:column', 'gap:4px', 'padding:6px 12px',
-    'border-radius:8px', 'background:rgba(15,23,42,0.85)', 'color:#fff',
-    'font:13px/1.3 system-ui,sans-serif', 'width:min(440px,calc(100vw - 24px))', 'box-sizing:border-box',
-  ].join(';'));
+  const bar = el('div', { id: 'replay_banner' });
   bar.setAttribute('role', 'region');
   bar.setAttribute('aria-label', 'Replay');
 
   // Row 1: title, status, Rooms link.
-  const row1 = el('div', {}, 'display:flex;gap:10px;align-items:center;min-width:0');
+  const row1 = el('div', { id: 'replay_row1' });
   const title = el('strong', {}, 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%');
   const text = el('span', { id: 'replay_status' }, 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap');
   text.setAttribute('role', 'status');
@@ -61,7 +89,7 @@ export function setupReplayBanner(host, doc = document) {
   row1.append(title, text, back);
 
   // Row 2: play / pause, time, scrub bar, total, speed.
-  const row2 = el('div', {}, 'display:flex;gap:8px;align-items:center');
+  const row2 = el('div', { id: 'replay_row2' }, 'display:flex;gap:8px;align-items:center');
   const btn = el('button', { type: 'button', id: 'replay_pause', textContent: 'Pause' }, 'min-width:52px');
   const cur = el('span', { id: 'replay_time' }, 'font-variant-numeric:tabular-nums;min-width:34px;text-align:right');
   const total = el('span', { id: 'replay_total' }, 'font-variant-numeric:tabular-nums;min-width:34px');
@@ -98,6 +126,16 @@ export function setupReplayBanner(host, doc = document) {
 
   bar.append(row1, row2);
   doc.body.appendChild(bar);
+  // Reserve the bar's slot on touch layouts (see the top comment).
+  if (doc.body.classList) doc.body.classList.add('replay-on');
+  const win = doc.defaultView;
+  const publish = () => {
+    if (!doc.body.style || !doc.body.style.setProperty || !bar.getBoundingClientRect) return;
+    doc.body.style.setProperty('--replay-bar-h', Math.round(bar.getBoundingClientRect().height) + 'px');
+  };
+  if (win && typeof win.ResizeObserver === 'function') new win.ResizeObserver(publish).observe(bar);
+  if (win) win.addEventListener('resize', publish);
+  publish();
 
   let st = host.status();
   let dragging = false;
