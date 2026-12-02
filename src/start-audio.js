@@ -9,8 +9,12 @@
 // here touches the sim; the clock comes from the frame (state.hud.st.clock,
 // seconds from the starting signal, negative before it).
 //
-// The choice is saved in this browser only (fields.playerPrefs, key
-// start_audio: true when unmuted), never in the URL. Mobile browsers start
+// The mute choice and the two volume sliders (Preferences: Voice volume,
+// Tick volume) are saved in this browser only (fields.playerPrefs: key
+// start_audio is true when unmuted; voice_volume / tick_volume are 0–100,
+// default 100 = the original levels), never in the URL. Some phones (iOS)
+// may ignore SpeechSynthesisUtterance.volume and use the system volume.
+// Mobile browsers start
 // audio only from a user gesture: unmuting is one (the AudioContext is
 // created / resumed and an empty utterance unlocks speech on iOS), and a
 // saved "unmuted" waits for the first tap or key press on the page.
@@ -23,6 +27,27 @@ const MAX_STEP_S = 1.5;
 
 // The last seconds before the gun: the number alone, every second.
 export const COUNTDOWN_S = 10;
+
+// Preferences sliders (0–100%). 100% is the original tick / start-tone
+// gain and SpeechSynthesisUtterance.volume = 1.
+export const VOICE_VOLUME_ID = 'voice_volume';
+export const TICK_VOLUME_ID = 'tick_volume';
+export const VOLUME_DEFAULT = 100;
+export const TICK_GAIN_TICK = 0.2;
+export const TICK_GAIN_START = 0.35;
+
+/** Percent 0–100, rounded; non-finite falls back to the default. */
+export function volumeOf(raw, fallback = VOLUME_DEFAULT) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+/** SpeechSynthesisUtterance.volume (0–1) for a 0–100% slider. */
+export function voiceGain(pct) { return volumeOf(pct) / 100; }
+
+/** Web Audio peak gain: 100% is `base` (TICK_GAIN_TICK / TICK_GAIN_START). */
+export function tickGain(pct, base) { return base * volumeOf(pct) / 100; }
 
 /**
  * Spoken text for n whole seconds before the start: the number alone in the
@@ -69,13 +94,33 @@ const ICON_ON = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><
 
 /**
  * The toggle button and the player. doc / win / storage are injectable for
- * tests. Returns { button, update(clock), isMuted(), setMuted(on) }.
+ * tests. Returns { button, update(clock), isMuted(), setMuted(on),
+ * voiceVolume(), tickVolume() }.
  */
 export function setupStartAudio({ doc = document, win = typeof window !== 'undefined' ? window : null, storage } = {}) {
   const store = storage !== undefined ? storage : (win && win.localStorage) || undefined;
   let muted = readPlayerPref(START_AUDIO_PREF, store) !== true;
   let ctx = null;
   let prev = null;
+  const elOf = (id) => (doc.getElementById ? doc.getElementById(id) : null);
+  const voiceEl = elOf(VOICE_VOLUME_ID);
+  const tickEl = elOf(TICK_VOLUME_ID);
+  const voiceVal = elOf(VOICE_VOLUME_ID + '_val');
+  const tickVal = elOf(TICK_VOLUME_ID + '_val');
+  let voicePct = VOLUME_DEFAULT;
+  let tickPct = VOLUME_DEFAULT;
+  const showPct = (el, val, pct) => {
+    const t = pct + '%';
+    if (val) val.textContent = t;
+    if (el && el.setAttribute) el.setAttribute('aria-valuetext', t);
+  };
+  const applyVolumes = () => {
+    voicePct = voiceEl ? volumeOf(voiceEl.value, VOLUME_DEFAULT) : VOLUME_DEFAULT;
+    tickPct = tickEl ? volumeOf(tickEl.value, VOLUME_DEFAULT) : VOLUME_DEFAULT;
+    showPct(voiceEl, voiceVal, voicePct);
+    showPct(tickEl, tickVal, tickPct);
+  };
+  applyVolumes();
 
   const button = doc.createElement('button');
   button.type = 'button';
@@ -107,7 +152,7 @@ export function setupStartAudio({ doc = document, win = typeof window !== 'undef
   };
 
   const tone = (freq, dur, gain = 0.25) => {
-    if (!ctx || ctx.state !== 'running') return;
+    if (!ctx || ctx.state !== 'running' || !(gain > 0)) return;
     try {
       const t = ctx.currentTime;
       const o = ctx.createOscillator();
@@ -132,14 +177,15 @@ export function setupStartAudio({ doc = document, win = typeof window !== 'undef
       // The bare countdown numbers are short; a little faster keeps each
       // one well inside its second.
       u.rate = /^\d+$/.test(text) ? 1.25 : 1.1;
+      u.volume = voiceGain(voicePct);
       speech.speak(u);
     } catch { /* no speech */ }
   };
 
   const play = (cue) => {
-    if (cue.kind === 'tick') tone(1000, 0.05, 0.2);
-    else if (cue.kind === 'voice') { tone(1000, 0.05, 0.2); say(cue.text); }
-    else if (cue.kind === 'start') { tone(660, 0.6, 0.35); say(cue.text); }
+    if (cue.kind === 'tick') tone(1000, 0.05, tickGain(tickPct, TICK_GAIN_TICK));
+    else if (cue.kind === 'voice') { tone(1000, 0.05, tickGain(tickPct, TICK_GAIN_TICK)); say(cue.text); }
+    else if (cue.kind === 'start') { tone(660, 0.6, tickGain(tickPct, TICK_GAIN_START)); say(cue.text); }
   };
 
   const setMuted = (on) => {
@@ -157,6 +203,22 @@ export function setupStartAudio({ doc = document, win = typeof window !== 'undef
     if (button.blur) button.blur();
   });
 
+  const onVolInput = () => applyVolumes();
+  const onVolChange = (e) => {
+    applyVolumes();
+    // Preview on release only, when start sounds are unmuted and this was
+    // a real edit (Reset settings dispatches change too, untrusted).
+    if (!e || !e.isTrusted || muted) return;
+    unlock();
+    if (e.target === tickEl) play({ kind: 'tick' });
+    else if (e.target === voiceEl) say('ten');
+  };
+  for (const el of [voiceEl, tickEl]) {
+    if (!el || !el.addEventListener) continue;
+    el.addEventListener('input', onVolInput);
+    el.addEventListener('change', onVolChange);
+  }
+
   // A saved "unmuted": unlock on the first gesture anywhere on the page.
   if (!muted && doc.addEventListener) {
     const first = () => {
@@ -171,6 +233,8 @@ export function setupStartAudio({ doc = document, win = typeof window !== 'undef
     button,
     isMuted: () => muted,
     setMuted,
+    voiceVolume: () => voicePct,
+    tickVolume: () => tickPct,
     // Each frame: the start clock (null without a start sequence).
     update(clock) {
       const c = Number.isFinite(clock) ? clock : null;

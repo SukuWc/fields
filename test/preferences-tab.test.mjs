@@ -63,6 +63,8 @@ test('Autopilot drag circle preference: Controls group, saved, default off', () 
   const player = slice('player_panel');
   assert.match(player, /<input id="autopilot_drag" autocomplete="off" type="checkbox"[^>]*>Autopilot drag circle<\/label>/);
   assert.ok(playerPrefIds().includes('autopilot_drag'));
+  assert.ok(playerPrefIds().includes('voice_volume'));
+  assert.ok(playerPrefIds().includes('tick_volume'));
   const s = SETTINGS.find((x) => x.id === 'autopilot_drag');
   assert.equal(s.default, false);
   assert.equal(s.panel, 'player');

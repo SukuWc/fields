@@ -88,6 +88,11 @@ export const SETTINGS = [
   { id: 'vibrate', scope: 'player', panel: 'player', type: 'bool', default: true },
   // Round autopilot drag button over the race view (autopilot-handle.js). Opt-in.
   { id: 'autopilot_drag', scope: 'player', panel: 'player', type: 'bool', default: false },
+  // Start sounds volumes (start-audio.js): 0–100%, default 100% is the current
+  // tick / start-tone level and SpeechSynthesisUtterance.volume = 1. Saved in
+  // fields.playerPrefs; never URL state. iOS may ignore the voice volume.
+  { id: 'voice_volume', scope: 'player', panel: 'player', type: 'int', default: 100, min: 0, max: 100 },
+  { id: 'tick_volume', scope: 'player', panel: 'player', type: 'int', default: 100, min: 0, max: 100 },
   // touch_layout (Classic / Overlay) removed: Overlay is the only touch layout.
   // Dev tab: still this page only (scope player), one TOML document
   // (src/dev-config.js). control:false = no per-setting DOM. Saved only in
