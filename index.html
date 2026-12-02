@@ -110,6 +110,16 @@
       #settings .pref-group > .setting-field label { display: inline-block; margin-right: 6px; }
       #settings .pref-group > .setting-field br { display: none; }
       #settings .pref-group > .setting-row[hidden] { display: none; }
+      /* Start sounds volumes (start-audio.js): label, slider, live percent. */
+      #settings .pref-group > .setting-row.setting-volume { cursor: default; gap: 8px; }
+      #settings .setting-volume-label { flex: none; min-width: 7.2em; }
+      #settings .setting-volume input[type="range"] {
+        flex: 1 1 auto; min-width: 80px; height: 22px; margin: 0; accent-color: var(--sz-yellow);
+      }
+      #settings .setting-volume-val {
+        flex: none; min-width: 4em; text-align: right;
+        font-variant-numeric: tabular-nums; opacity: 0.85;
+      }
       #settings .pref-footer { display: flex; align-items: center; gap: 8px; margin: 6px; }
       /* Input mapping (Player tab): a compact grid, one row per device
          (rows are display: contents radiogroups), option columns Split /
@@ -1208,6 +1218,21 @@
         height: 36px;
         margin: 0;
       }
+      /* Volume sliders: label and percent on the first row, a full-width
+         36 px track under them (comfortable on a phone). */
+      .bp-touch #settings .setting-row.setting-volume {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        grid-template-areas: "label val" "slider slider";
+        align-items: center;
+        gap: 2px 12px;
+        min-height: 56px;
+        padding: 6px 0;
+        cursor: default;
+      }
+      .bp-touch #settings .setting-volume-label { grid-area: label; min-width: 0; }
+      .bp-touch #settings .setting-volume-val { grid-area: val; }
+      .bp-touch #settings .setting-volume input[type="range"] { grid-area: slider; width: 100%; height: 36px; }
       .bp-touch #settings #wind_info, .bp-touch #settings #dist_info {
         padding: 6px 0;
       }
@@ -1671,7 +1696,7 @@
 
     </style>
   
-    <script type="module" crossorigin src="/fields/assets/index-BG5bMxlO.js"></script>
+    <script type="module" crossorigin src="/fields/assets/index-c8mw4zej.js"></script>
   </head>
   <body>
 
@@ -1816,6 +1841,18 @@
         <label class="setting-row"><input id="gamepad" autocomplete="off" type="checkbox" title="Use PlayStation gamepads (up to two; Input mapping below picks each pad's boat). Cross: autopilot (best VMG), Circle: ease sails (depower), Square: tack, L1 / R1: zoom in / out, left stick: helm and heading target. Press a button once so the browser sees the pad. Also ?gamepad=1">Gamepad</label>
         <label class="setting-row"><input id="vibrate" autocomplete="off" type="checkbox" title="A short buzz when your boat tacks and a double buzz on a new penalty. Phones that support vibration only (not iPhone). On by default; saved in this browser. Also ?vibrate=0">Vibrate</label>
         <label class="setting-row"><input id="autopilot_drag" autocomplete="off" type="checkbox" title="While the autopilot is on (with Camera Follow), a round AP button ahead of your boat: drag it to set the heading, drop it on the VMG circle to lock best VMG. Off by default; saved in this browser. Also ?autopilot_drag=1">Autopilot drag circle</label>
+      </fieldset>
+      <fieldset class="pref-group" id="sound_group"><legend>Sound</legend>
+        <label class="setting-row setting-volume" title="Volume of the start countdown voice. Some phones (iOS) may ignore this and use the system volume instead. Saved in this browser.">
+          <span class="setting-volume-label">Voice volume</span>
+          <input id="voice_volume" type="range" step="1" autocomplete="off">
+          <span class="setting-volume-val" id="voice_volume_val" aria-hidden="true">100%</span>
+        </label>
+        <label class="setting-row setting-volume" title="Volume of the start countdown ticks and the start tone. 100% is the original level. Saved in this browser.">
+          <span class="setting-volume-label">Tick volume</span>
+          <input id="tick_volume" type="range" step="1" autocomplete="off">
+          <span class="setting-volume-val" id="tick_volume_val" aria-hidden="true">100%</span>
+        </label>
       </fieldset>
       <fieldset class="pref-group" id="input_map_group" title="Which boat each input device drives when you sail two boats (a second player). Saved in this browser."><legend>Input mapping</legend>
         <div class="input-map-grid">
