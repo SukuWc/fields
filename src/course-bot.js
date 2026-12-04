@@ -43,6 +43,7 @@ import { FinishLine, RaceResults } from './finish.js';
 import { boatTrueWind } from './wind.js';
 import { BEST_VMG_UPWIND_DEG, BEST_VMG_DOWNWIND_DEG } from './boat-draw.js';
 import { BotDriver } from './bot-driver.js';
+import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
 export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
@@ -171,6 +172,75 @@ export function beyondWaypoint(target, beyond = ROUND_BEYOND_M) {
   if (target.kind !== 'mark' || !Number.isFinite(target.midDeg)) return at;
   const a = target.midDeg / DEG;
   return { x: at.x + DMath.cos(a) * beyond, y: at.y + DMath.sin(a) * beyond };
+}
+
+// ---------------------------------------------------------------------------
+// Start sequence (M3). Before the gun the bot holds in the pre-start box
+// below the start line, reaching back and forth roughly parallel to the line
+// (START_HOLD_TWA) inside a box START_HOLD_MIN_M .. START_HOLD_MAX_M below
+// the line and START_BOX_HALF_M either side of its middle, turning back at
+// the box sides or before a side wall. It estimates the time to reach the
+// line (distance of its foremost hull point to the line, over the expected
+// speed toward the line after the turn up to close-hauled, plus a turn-up
+// allowance) and starts its timed approach when that time plus the target
+// delay after the gun is no longer shorter than the time to the gun. The
+// approach sails close-hauled toward the chosen point on the line (the
+// middle, kept clear of the end marks). After the gun, if the start
+// sequence calls her OCS she bears away back below the line, and once her
+// whole hull is back she approaches again. Once she has started (valid bow
+// crossing) she sails the course (M1).
+export const START_HOLD_TWA_DEG = 85;
+export const START_HOLD_CLIMB_TWA_DEG = 70;   // below the box: reach up toward it
+export const START_HOLD_DROP_TWA_DEG = 110;   // above the box: bear away below it
+export const START_HOLD_MIN_M = 10;
+export const START_HOLD_MAX_M = 18;
+export const START_BOX_HALF_M = 24;
+export const START_BOX_WALL_M = 12;
+export const START_TARGET_AFTER_GUN_S = 1.5;   // wanted crossing time after the gun
+export const START_VMG_MPS = 1.45;            // expected speed toward the line, close-hauled after the turn-up
+export const START_TURN_UP_S = 1.0;           // allowance for the turn up from the holding reach
+export const START_LINE_INSET_M = 6;          // start point kept this far inside the line ends
+export const START_RETURN_TWA_DEG = 150;      // OCS: bear away back below the line
+
+// Seconds until the starting signal (0 after it).
+export function timeToGun(seq) {
+  return seq && seq.clock < 0 ? -seq.clock : 0;
+}
+
+// Distance (m, ≥ 0) of the boat's foremost hull point to the start line,
+// measured square to the line, on the pre-start side. 0 if already over.
+export function prestartDistance(line, boat) {
+  const { hull } = boatStartGeometry(boat);
+  let best = -Infinity;
+  for (const p of hull) best = Math.max(best, line.side(p));   // > 0 course side
+  return Math.max(0, -best);
+}
+
+// Estimated seconds until the foremost hull point reaches the line.
+// closingMps: current speed toward the line (course-side direction).
+export function timeToLine(distM, closingMps, { vmg = START_VMG_MPS, turnUpS = START_TURN_UP_S } = {}) {
+  const v = Math.max(START_VMG_MPS * 0.5, Math.min(vmg, Number.isFinite(closingMps) ? Math.max(closingMps, vmg) : vmg));
+  const turn = Number.isFinite(closingMps) && closingMps >= 0.8 * vmg ? 0 : turnUpS;
+  return distM / v + turn;
+}
+
+// Start the timed approach when the estimated time to the line, plus the
+// wanted delay after the gun, reaches the time to the gun.
+export function shouldStartApproach(timeToGunS, timeToLineS, targetAfterGunS = START_TARGET_AFTER_GUN_S) {
+  return timeToLineS + targetAfterGunS >= timeToGunS;
+}
+
+// Holding reach: which way to sail across the pre-start box (+1 toward
+// +along = committee end, −1 toward the pin end) and at what TWA, from the
+// boat's position in the line frame. prev: previous direction.
+export function holdDecision(prevDir, alongFromMid, belowM, { halfM = START_BOX_HALF_M, minM = START_HOLD_MIN_M, maxM = START_HOLD_MAX_M } = {}) {
+  let dir = prevDir || 1;
+  if (dir > 0 && alongFromMid >= halfM) dir = -1;
+  else if (dir < 0 && alongFromMid <= -halfM) dir = 1;
+  let twa = START_HOLD_TWA_DEG;
+  if (belowM < minM) twa = START_HOLD_DROP_TWA_DEG;
+  else if (belowM > maxM) twa = START_HOLD_CLIMB_TWA_DEG;
+  return { dir, twa };
 }
 
 export class CourseBot {
@@ -311,6 +381,84 @@ export class CourseBot {
     this.set(s * DOWNWIND_VMG_DEG);
   }
 
+  // Signed TWA magnitude `mag` on the tack that sails toward +along of the
+  // start line (dir +1) or −along (dir −1).
+  twaAlongLine(line, dir, mag, windFrom) {
+    const plus = twaToward({ x: 0, y: 0 }, { x: line.tx, y: line.ty }, windFrom);
+    const sgn = plus >= 0 ? 1 : -1;
+    return dir * sgn * mag;
+  }
+
+  startStep(sim, b, seq) {
+    const line = seq.line;
+    const wind = this.windFrom(sim, b);
+    const p = { x: b.x, y: b.y };
+    const status = seq.statusOf(b);
+    const below = -line.side(p);                  // > 0 pre-start side
+    const alongMid = line.along(p) - line.len / 2;
+    const v = b.physics_model.getLinearVelocity();
+    const closing = v.x * line.nx + v.y * line.ny;
+
+    if (status === 'ocs') {
+      // OCS: bear away back below the line (whole hull on the pre-start side).
+      this.startPhase = 'return';
+      this.leg = 'start-return';
+      const s = this.tackSign(b);
+      this.aim = { x: p.x - line.nx * 10, y: p.y - line.ny * 10 };
+      this.set(s * START_RETURN_TWA_DEG);
+      return;
+    }
+
+    const dist = prestartDistance(line, b);
+    const ttg = timeToGun(seq);
+    const ttl = timeToLine(dist, closing);
+    if (!this.approaching && shouldStartApproach(ttg, ttl)) this.approaching = true;
+    // Too close to the line before the gun while still holding: drop back.
+    if (!this.approaching && seq.clock < 0 && below < START_HOLD_MIN_M * 0.6) {
+      this.holdDir = this.holdDir || 1;
+    }
+
+    // Start point on the line: its middle.
+    const mid = line.mid;
+    if (this.approaching) {
+      this.startPhase = 'approach';
+      this.leg = 'start-approach';
+      this.aim = { x: mid.x, y: mid.y };
+      // Close-hauled on the tack that heads toward the start point.
+      const beta = twaToward(p, mid, wind);
+      let s = this.tackSign(b);
+      if (Math.abs(beta) > 5 && Math.sign(beta) !== s && Math.abs(beta) < 90) s = Math.sign(beta);
+      if (seq.clock < 0 && ttl + START_TARGET_AFTER_GUN_S < ttg - 2) {
+        // Early: slow down by reaching across below the line instead.
+        const h = holdDecision(this.holdDir, alongMid, below);
+        this.holdDir = h.dir;
+        this.aim = { x: p.x, y: p.y };
+        this.set(this.twaAlongLine(line, h.dir, Math.max(h.twa, 90), wind));
+        return;
+      }
+      this.set(s * UPWIND_VMG_DEG);
+      return;
+    }
+
+    // Holding in the pre-start box.
+    this.startPhase = 'hold';
+    this.leg = 'start-hold';
+    const h = holdDecision(this.holdDir, alongMid, below);
+    this.holdDir = h.dir;
+    // Side walls: turn back before them.
+    const halfW = sim.map.width / 2 - 2;
+    if (Math.abs(p.x) > halfW - START_BOX_WALL_M && Math.sign(p.x) === Math.sign(line.tx) * h.dir) this.holdDir = -h.dir;
+    const end = line.len / 2;
+    const holdU = this.holdDir * Math.min(START_BOX_HALF_M, end + 10);
+    const holdBelow = Math.min(Math.max(below, START_HOLD_MIN_M), START_HOLD_MAX_M);
+    const a = line.a;
+    this.aim = {
+      x: a.x + line.tx * (line.len / 2 + holdU) - line.nx * holdBelow,
+      y: a.y + line.ty * (line.len / 2 + holdU) - line.ny * holdBelow,
+    };
+    this.set(this.twaAlongLine(line, this.holdDir, h.twa, wind));
+  }
+
   step() {
     if (this.stopped || this.checkUser()) return;
     const sim = this.driver.sim;
@@ -318,6 +466,8 @@ export class CourseBot {
     const course = sim.course;
     const results = sim.raceResults;
     if (results && results.isFinished(b)) { this.aim = null; return this.parkStep(sim, b); }
+    const seq = sim.startSequence;
+    if (seq && !seq.hasStarted(b)) return this.startStep(sim, b, seq);
     const tgt = nextCourseTarget(course, b);
     if (!tgt) { this.aim = null; return; }
     const p = { x: b.x, y: b.y };
@@ -382,4 +532,34 @@ export function setupBotCourse(sim, L = BOT_COURSE_LAYOUT) {
   const results = new RaceResults(course);
   const bot = new CourseBot(boat, { sim });
   return { boat, marks: [windward, fp, fb], course, results, bot };
+}
+
+// Scenario 27 layout: scenario 26's course (windward mark (0, 55) to port,
+// finish line y = −55) with a start line y = −70 between the pin (−16, −70)
+// and the committee boat (16, −70), and a compressed start sequence
+// (warning −60 s, preparatory −48 s, one minute −12 s, gun 0). The bot
+// starts below the line at (0, −84), head to wind.
+export const BOT_START_LAYOUT = {
+  ...BOT_COURSE_LAYOUT,
+  startPin: { x: -16, y: -70 },
+  startCommittee: { x: 16, y: -70 },
+  boat: { x: 0, y: -84, twa: 0 },
+  timings: COMPRESSED_START_TIMINGS,
+  lead: 2,
+};
+
+// Build scenario 27: as setupBotCourse, plus a start line and sequence that
+// the course (and the bot) waits for.
+export function setupBotStart(sim, L = BOT_START_LAYOUT) {
+  const map = sim.map;
+  const r = setupBotCourse(sim, L);
+  const mass = markMassForBoat(r.boat.physics_model);
+  const sp = new Mark(map, L.startPin.x, L.startPin.y, { mass });
+  const rc = new Mark(map, L.startCommittee.x, L.startCommittee.y, { mass });
+  const line = new StartLine(rc, sp, L.windward);
+  const seq = new StartSequence(line, { timings: L.timings, lead: L.lead });
+  const finish = r.course.finish;
+  const course = new Course([r.marks[0]], { start: line.mid, startSequence: seq, laps: 1, finish });
+  const results = new RaceResults(course);
+  return { ...r, marks: [...r.marks, sp, rc], course, results, line, seq, startMarks: [sp, rc] };
 }
