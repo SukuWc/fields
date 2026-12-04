@@ -202,15 +202,17 @@ export const START_HOLD_CLIMB_TWA_DEG = 70;   // below the box: reach up toward 
 export const START_HOLD_DROP_TWA_DEG = 110;   // above the box: bear away below it
 export const START_HOLD_MIN_M = 10;
 export const START_HOLD_MAX_M = 18;
-export const START_BOX_HALF_M = 12;
+export const START_BOX_HALF_M = 20;
 export const START_BOX_WALL_M = 12;
 export const START_TARGET_AFTER_GUN_S = 1.5;   // wanted bow crossing time after the gun
-export const START_APPROACH_MPS = 1.6;        // bow's speed toward the line, close-hauled from the holding reach
+export const START_APPROACH_MPS = 1.6;        // bow's speed toward the line, close-hauled from the holding reach, at the reference wind
+export const START_REF_WIND_MPS = 4.5;        // reference wind for START_APPROACH_MPS (dev wind)
 export const START_TURN_UP_S = 0.0;           // allowance for the turn up from the holding reach
 export const START_LINE_INSET_M = 4;          // crossing kept this far inside the line ends
 export const START_LATERAL_PER_M = 1.19;      // close-hauled 50°: metres along the line per metre toward it
 export const START_RETURN_TWA_DEG = 150;      // OCS: bear away back below the line
 export const START_GYBE_TWA_DEG = 120;        // holding turn-back: bear away / gybe at this TWA on the new side
+export const START_APPROACH_MAX_TWA_DEG = 100;  // start the timed approach only from a settled reach (not mid holding gybe)        // holding turn-back: bear away / gybe at this TWA on the new side
 
 // Seconds until the starting signal (0 after it).
 export function timeToGun(seq) {
@@ -244,7 +246,7 @@ export function timeToLine(bowDistM, { vmg = START_APPROACH_MPS, turnUpS = START
 // (timeToGun 0) always true.
 export function shouldStartApproach(timeToGunS, timeToLineS, targetAfterGunS = START_TARGET_AFTER_GUN_S) {
   if (!(timeToGunS > 0)) return true;
-  return timeToLineS + targetAfterGunS >= timeToGunS;
+  return timeToLineS >= timeToGunS + targetAfterGunS;
 }
 
 // Holding reach: which way to sail across the pre-start box (+1 toward
@@ -454,11 +456,14 @@ export class CourseBot {
     const bowDist = Math.max(0, -line.side(bow));
     const bowAlong = line.along(bow) - line.len / 2;
     const ttg = timeToGun(seq);
-    const ttl = timeToLine(bowDist);
+    const windMps = (boatTrueWind(b) || {}).speed;
+    const scale = Number.isFinite(windMps) && windMps > 0 ? windMps / START_REF_WIND_MPS : 1;
+    const ttl = timeToLine(bowDist, { vmg: START_APPROACH_MPS * scale });
     // Timed approach: once started before the gun it stays on (the boat is
     // turning up to close-hauled, so its bow distance grows for a moment).
     // Not while she is in a holding gybe (head pointing away from the line).
-    if (!this.approaching && !this.holdGybe && shouldStartApproach(ttg, ttl)) {
+    const settledReach = !this.holdGybe && Math.abs(b.twa) <= START_APPROACH_MAX_TWA_DEG;
+    if (!this.approaching && (settledReach || ttg <= 0) && shouldStartApproach(ttg, ttl)) {
       this.approaching = true;
       this.approachTack = approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
     }
