@@ -212,7 +212,7 @@ export const START_LINE_INSET_M = 4;          // crossing kept this far inside t
 export const START_LATERAL_PER_M = 1.19;      // close-hauled 50°: metres along the line per metre toward it
 export const START_RETURN_TWA_DEG = 150;      // OCS: bear away back below the line
 export const START_GYBE_TWA_DEG = 120;        // holding turn-back: bear away / gybe at this TWA on the new side
-export const START_APPROACH_MAX_TWA_DEG = 100;  // start the timed approach only from a settled reach (not mid holding gybe)        // holding turn-back: bear away / gybe at this TWA on the new side
+export const START_APPROACH_MAX_TWA_DEG = 100;  // start the timed approach only from a settled reach (not mid holding gybe)
 
 // Seconds until the starting signal (0 after it).
 export function timeToGun(seq) {
@@ -374,7 +374,12 @@ export class CourseBot {
       // Straight at the waypoint if sailable, else close-hauled / deep on
       // the side toward it.
       let t = beta;
-      if (Math.abs(t) < UPWIND_VMG_DEG) t = (t < 0 ? -1 : 1) * UPWIND_VMG_DEG;
+      if (Math.abs(t) < UPWIND_VMG_DEG) {
+        // Dead upwind of the waypoint: stay on the current tack instead of
+        // flipping with the sign of beta (which jitters around 0 and made
+        // the boat tack back and forth on top of the mark, scenario 27).
+        t = s * UPWIND_VMG_DEG;
+      }
       this.set(t);
       return;
     }
