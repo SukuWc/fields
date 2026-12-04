@@ -241,8 +241,9 @@ export function timeToLine(bowDistM, { vmg = START_APPROACH_MPS, turnUpS = START
   return bowDistM / vmg + turnUpS;
 }
 
-// Start the timed approach when the estimated time to the line, plus the
-// wanted delay after the gun, reaches the time to the gun. After the gun
+// Start the timed approach when the estimated time to the line reaches the
+// time to the gun plus the wanted delay after it (leave when the time needed
+// to reach the line equals time until the gun + wanted delay). After the gun
 // (timeToGun 0) always true.
 export function shouldStartApproach(timeToGunS, timeToLineS, targetAfterGunS = START_TARGET_AFTER_GUN_S) {
   if (!(timeToGunS > 0)) return true;
