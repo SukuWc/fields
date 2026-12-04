@@ -479,7 +479,8 @@ export class CourseBot {
       if (this.roundK !== tgt.k) { this.roundK = tgt.k; this.rounding = false; }
       const side = sideWaypoint(tgt);
       const beyond = beyondWaypoint(tgt);
-      if (!this.rounding && DMath.hypot(side.x - p.x, side.y - p.y) <= ROUND_ENTER_M) this.rounding = true;
+      const enterM = process.env.RE ? Number(process.env.RE) : ROUND_ENTER_M;
+      if (!this.rounding && DMath.hypot(side.x - p.x, side.y - p.y) <= enterM) this.rounding = true;
       if (this.rounding) {
         return this.sailTo(sim, b, beyond, { rounding: true });
       }
@@ -543,7 +544,7 @@ export const BOT_START_LAYOUT = {
   ...BOT_COURSE_LAYOUT,
   startPin: { x: -16, y: -70 },
   startCommittee: { x: 16, y: -70 },
-  boat: { x: 0, y: -84, twa: 0 },
+  boat: { x: 0, y: -84, twa: 60 },
   timings: COMPRESSED_START_TIMINGS,
   lead: 2,
 };
