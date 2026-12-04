@@ -26,7 +26,8 @@ import {
   FinishLine,
   RaceResults,
 } from './finish.js';
-import { setupTestRace } from './race-bot.js';
+import { setupTestRace, TEST_RACE_LAYOUT } from './race-bot.js';
+import { setupBotCourse } from './course-bot.js';
 import { setupBoundaryTest } from './boundary-scenario.js';
 import { chargePendingPenalty, PENALTY_MANEUVER_WINDOW_S } from './rules.js';
 import {
@@ -585,7 +586,7 @@ export function buildScenarios(sim) {
     "Dev mode only (uniform wind). Three boats come in line astern on a port broad reach, head up just before the gun and start one after another, beat on port, tack once onto the starboard layline, round the windward mark to port, run down to the finish line and then park. Each boat is sailed by a small race script that only sets the existing autopilot's TWA target (close-hauled 50°, one tack at the layline, bear away after the mark, steer for the finish midpoint); if a boat is close ahead it pinches and waits to tack. The leaderboard (bottom right) ranks finished boats by the results, then racing boats by legs done and distance to finish: beat legs count max(upwind distance / cos 50°, straight distance), runs and reaches the straight distance. Rows show position, boat, leg (↑ beat, ↓ run, → reach), metres left on the leg and the gap to the leader in metres. Boat 0 also runs the script; steering her with the arrows, Space or Enter hands her to you and the script stops for her."
   );
   scenarios[17].frames[0] = () => {
-    const race = setupTestRace(sim.map);
+    const race = setupTestRace(sim.map, { ...TEST_RACE_LAYOUT, sim });
     sim.players.push(...race.boats);
     sim.marks.push(...race.marks);
     sim.startSequence = race.seq;
@@ -777,6 +778,29 @@ export function buildScenarios(sim) {
       sim.command({ type: 'wind', speed: CE_OFFSET_DEMO.from + k * CE_OFFSET_DEMO.step });
     };
   }
+
+  // One computer player on a windward mark + finish course (course-bot.js,
+  // M0 bot driver + M1 course brain). No start procedure: the bot sails to
+  // the windward mark (port), rounds it, runs downwind and finishes. No keys
+  // are bound: the page is a spectator. Tuned for uniform wind (dev mode,
+  // room TOML dev_mode = true).
+  scenarios[26] = makeScenario(
+    "Computer player: one bot sails to the windward mark and finishes",
+    "One boat sailed by a computer player, with the wind from +Y and no start procedure. The bot reads the next course target from the course progress (windward mark 1, to port, then the finish line) and sets the existing autopilot's TWA target through the same headingSet command a player's autopilot drag handle sends, by boat id. Upwind it beats close-hauled at the best-VMG 50° TWA and tacks on the layline (50° + 3° margin) or before a side wall; it aims 5 m to the side of the windward mark that leaves it to port. Downwind it runs at the best-VMG 160° TWA and gybes on the downwind laylines (20° off dead downwind) or before a side wall, then crosses the finish line. After finishing it heads to wind on the autopilot and parks, drifting slowly past the finish. No keys are bound (you watch). Best in dev mode (uniform wind): set dev_mode = true in the room settings."
+  );
+  scenarios[26].frames[0] = () => {
+    const r = setupBotCourse(sim);
+    sim.players.push(r.boat);
+    sim.marks.push(...r.marks);
+    sim.course = r.course;
+    sim.raceResults = r.results;
+    sim.raceBots = [r.bot];
+    nameMarks(sim.course, null);
+  };
+  scenarios[26].frames[1] = () => {
+    sim.emit({ type: 'view', follow: true });
+    sim.emit({ type: 'view', zoom: 70 });
+  };
 
   return scenarios;
 }

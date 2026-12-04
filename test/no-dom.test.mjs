@@ -10,7 +10,7 @@ check('no DOM globals in this process', typeof document === 'undefined' && typeo
 const SIM_MODULES = [
   'boltzmann.js', 'domainTrack.js', 'wind.js', 'ladder-lines.js', 'map.js', 'dinghy-forces.js', 'foil.js', 'boat.js', 'mark.js',
   'course.js', 'start.js', 'finish.js', 'mark-touch.js', 'rules.js',
-  'race-bot.js', 'leaderboard.js', 'utils.js', 'loop.js',
+  'race-bot.js', 'bot-driver.js', 'course-bot.js', 'leaderboard.js', 'utils.js', 'loop.js',
   'boundary.js', 'boundary-scenario.js', 'gusts.js', 'scenarios.js', 'sim.js', 'map-size.js',
   'present.js', 'host.js', 'fieldPainter.js', 'info.js', 'settings-registry.js',
 ];
