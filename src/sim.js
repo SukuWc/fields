@@ -35,6 +35,7 @@ import { setFinishGhost, racingBoats, isGhost } from './finish-ghost.js';
 import { updatePenaltyGhosts } from './penalty-ghost.js';
 import { settingDefault } from './settings-registry.js';
 import { validateAutopilotGains } from './dev-config.js';
+import { BOAT_ACTIONS } from './bot-driver.js';
 
 const perfNow = (typeof performance !== 'undefined' && performance.now) ? () => performance.now() : () => Date.now();
 
@@ -100,16 +101,9 @@ export { SIM_RES_MODES, DEFAULT_SIM_RES, windCeilingMps };
 //                                      default written onto every boat by id. A `boat`
 //                                      index is rejected. dev-config.js describes which
 //                                      host may send the no-id form.
-export const BOAT_ACTIONS = {
-  helm: (b, c) => b.input_helm(c.dir),
-  headingTarget: (b, c) => (c.dir > 0 ? b.input_autopilot_heading_increase() : b.input_autopilot_heading_decrease()),
-  // Absolute signed target (−TWA). Client drag handle; not a held key.
-  headingSet: (b, c) => b.input_autopilot_heading_set(c.aht),
-  autopilot: (b) => b.input_autopilot_enabled_toggle(),
-  tack: (b) => b.input_autopilot_tack_toggle(),
-  penaltyTurn: (b, c) => (c.dir === 'cw' ? b.input_penalty_turn_cw() : b.input_penalty_turn_ccw()),
-  depower: (b) => b.input_depower_toggle(),
-};
+// Boat input actions live in bot-driver.js (shared with the computer-player
+// driver, which sends the same commands by boat id). Re-exported here.
+export { BOAT_ACTIONS };
 
 export class Sim {
   // map: Map (map.js) with physics_model_init() done; bm: its Boltzmann.

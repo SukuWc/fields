@@ -1,0 +1,385 @@
+// Course-following computer player (M1): sails the course by itself, from
+// the next mark / gate to the finish, through the BotDriver (bot-driver.js),
+// i.e. with the same headingSet command a human's autopilot drag handle sends.
+//
+// DOM-free and deterministic: reads the Sim (course progress, results, wind)
+// and decides once per Sim.step; DMath only, no randomness, no clock of its
+// own. Its decisions are a pure function of the sim state plus the bot's own
+// tack (read back from the autopilot target), so a replay re-creates them.
+//
+// Decision each step, for the boat's next course target T (the first
+// unrounded mark / gate from Course.progressFor(boat).target, or the finish
+// line middle once the course is complete):
+//   beta = signed TWA of the direction boat → aim point (+ = the aim is on
+//          the port side of the wind axis, so a port-tack boat heads toward it)
+//   |beta| < UPWIND_VMG + margin     upwind leg: beat
+//   |beta| > DOWNWIND_VMG − margin   downwind leg: run
+//   otherwise                        reaching leg: steer straight at the aim,
+//                                    unless that is on the other tack / gybe:
+//                                    then tack / gybe onto it first
+// Beat: close-hauled at UPWIND_VMG on the current tack. Tack when the boat
+// reaches the layline on her side (s·beta ≤ −(50° + margin)), when she is
+// about to run into a side wall, or, near the top wall, when the target is
+// abeam or behind on the wind axis.
+// Run: best-VMG downwind angle DOWNWIND_VMG on the current gybe. Gybe when
+// she reaches the downwind layline on her side (the aim is 20° − margin or
+// more off dead downwind on the other side, shouldGybeDownwind) or near a
+// side wall.
+// Rounding a mark to port / starboard: the aim point is offset ROUND_OFFSET_M
+// to the side of the mark that leaves it on the required side, so the boat
+// passes it on that side inside the 12 m rounding zone. A gate is aimed at
+// its middle.
+// Finished (RaceResults): park head to wind (autopilot target 0), drifting
+// slowly past the finish.
+// The user taking the helm (autopilot off, a penalty circle, or the target
+// changed by hand) stops the bot for that boat, as in race-bot.js.
+
+import { DMath } from './det-math.js';
+import { trueWindAngleDeg } from './rules.js';
+import { Course, PORT } from './course.js';
+import { Boat } from './boat.js';
+import { Mark, markMassForBoat } from './mark.js';
+import { FinishLine, RaceResults } from './finish.js';
+import { boatTrueWind } from './wind.js';
+import { BEST_VMG_UPWIND_DEG, BEST_VMG_DOWNWIND_DEG } from './boat-draw.js';
+import { BotDriver } from './bot-driver.js';
+
+export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
+export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
+// Layline margin: tack / gybe this many degrees past the layline, so the
+// boat fetches the mark even after the ground lost in the tack.
+export const LAYLINE_MARGIN_DEG = 3;
+// Aim offset beside a mark, on the side that leaves it on the required side.
+export const ROUND_OFFSET_M = 5;
+// Rounding waypoint past the mark, along the outgoing leg.
+export const ROUND_BEYOND_M = 7;
+// Rounding phase starts this close to the mark's side waypoint and ends
+// ROUND_EXIT_M past the waypoint beyond the mark (along the outgoing leg).
+export const ROUND_ENTER_M = 14;
+export const ROUND_EXIT_M = 2;
+// Side walls: tack / gybe when the hull is this close to a side wall and the
+// current course heads into it.
+export const WALL_MARGIN_M = 9;
+// Top / bottom walls (along the wind axis).
+export const END_WALL_MARGIN_M = 10;
+
+const DEG = 180 / Math.PI;
+
+function anchorOf(m) {
+  return m && m.anchor ? m.anchor : m ? { x: m.x, y: m.y } : null;
+}
+
+function wrap180(d) {
+  return ((((d + 180) % 360) + 360) % 360) - 180;
+}
+
+// Signed TWA of the direction from p to t (positive = t lies to port of the
+// wind axis through p, i.e. a boat on port tack heads toward it).
+export function twaToward(p, t, windFromDeg) {
+  const h = DMath.atan2(t.x - p.x, -(t.y - p.y));
+  return trueWindAngleDeg(h, windFromDeg);
+}
+
+// Wind frame: u = unit vector toward the wind (upwind), n = unit vector to
+// the right when looking upwind.
+export function windFrame(windFromDeg) {
+  const th = windFromDeg / DEG;
+  const ux = DMath.cos(th), uy = DMath.sin(th);
+  return { ux, uy, nx: uy, ny: -ux };
+}
+
+// 'upwind' | 'downwind' | 'reach' for a signed TWA beta to the aim point.
+export function legKind(beta, up = UPWIND_VMG_DEG + LAYLINE_MARGIN_DEG, down = DOWNWIND_VMG_DEG - LAYLINE_MARGIN_DEG) {
+  const a = Math.abs(wrap180(beta));
+  if (a < up) return 'upwind';
+  if (a > down) return 'downwind';
+  return 'reach';
+}
+
+// Upwind beat: should a boat on tack s (+1 port, −1 starboard) tack now?
+// beta: signed TWA to the aim. Layline on her side once s·beta ≤ −(50 + margin).
+export function shouldTackUpwind(s, beta, margin = LAYLINE_MARGIN_DEG) {
+  return s * beta <= -(UPWIND_VMG_DEG + margin);
+}
+
+// Signed angle of the direction boat → aim from dead downwind (0 = the aim
+// is dead downwind, + = on the port side of the downwind axis).
+export function downwindAngle(beta) {
+  return wrap180(beta - 180);
+}
+
+// Downwind run: should a boat on gybe s (+1 port, −1 starboard) gybe now?
+// beta: signed TWA to the aim (≈ ±180 when the aim is dead downwind).
+// The downwind laylines are 180 − 160 = 20° off dead downwind. A boat on
+// starboard (s −1) runs 20° west of dead downwind; the starboard layline is
+// the one on the west side. She gybes once the aim is 20° − margin or more
+// to the east of dead downwind from her (she has crossed to the west of the
+// starboard layline), and symmetrically for port.
+export function shouldGybeDownwind(s, beta, margin = LAYLINE_MARGIN_DEG) {
+  const gamma = downwindAngle(beta);
+  const lay = 180 - DOWNWIND_VMG_DEG - margin;
+  return s * gamma >= lay;
+}
+
+// Next course target for a boat: { kind: 'mark'|'gate'|'finish', at, side,
+// rounding } from Course.progressFor(boat). side: rounding side (PORT +1 /
+// STARBOARD −1) for a mark, 0 for a gate or the finish. prev: previous point
+// of the leg (for the rounding-side offset direction).
+export function nextCourseTarget(course, boat) {
+  if (!course) return null;
+  const p = course.progressFor(boat);
+  const total = course.totalRoundings;
+  if (p.target >= total) {
+    if (!course.finish) return null;
+    const n = course.length;
+    const last = course.rounding(total - 1);
+    return { kind: 'finish', at: course.finish.mid, side: 0, prev: last.gate ? last.at : anchorOf(last.mark), k: total };
+  }
+  const k = p.target;
+  const r = course.rounding(k);
+  if (r.gate) return { kind: 'gate', at: r.at, side: 0, prev: r.prev, k };
+  return { kind: 'mark', at: r.at, side: r.side, prev: r.prev, next: r.next, midDeg: r.midDeg, roundedDeg: r.roundedDeg, k };
+}
+
+// Rounding waypoint beside a mark: ROUND_OFFSET_M perpendicular to the
+// incoming leg, on the side the boat must pass to leave the mark on the
+// required side. Port rounding (boat goes anticlockwise round the mark):
+// the boat passes on the right of its incoming direction; starboard: left.
+// Gates and the finish line: their middle.
+export function sideWaypoint(target, offset = ROUND_OFFSET_M) {
+  if (!target) return null;
+  if (target.kind !== 'mark' || !target.side) return target.at;
+  const at = target.at;
+  const prev = target.prev || at;
+  let dx = at.x - prev.x, dy = at.y - prev.y;
+  const len = DMath.hypot(dx, dy);
+  if (!(len > 1e-6)) return at;
+  dx /= len; dy /= len;
+  // Right of the incoming direction (dx, dy): (dy, −dx).
+  const sgn = target.side === PORT ? 1 : -1;
+  return { x: at.x + sgn * dy * offset, y: at.y - sgn * dx * offset };
+}
+
+// Rounding waypoint beyond a mark: ROUND_BEYOND_M from the mark along the
+// midpoint ray (the bisector where course progress counts the mark as
+// rounded), with no side offset.
+// For a windward mark with the next leg straight back downwind, the midpoint
+// ray points upwind: the boat sails past the mark on the correct side and
+// on above it, which sweeps her round to the midpoint ray.
+export function beyondWaypoint(target, beyond = ROUND_BEYOND_M) {
+  const at = target.at;
+  if (target.kind !== 'mark' || !Number.isFinite(target.midDeg)) return at;
+  const a = target.midDeg / DEG;
+  return { x: at.x + DMath.cos(a) * beyond, y: at.y + DMath.sin(a) * beyond };
+}
+
+export class CourseBot {
+  // opts: { sim }
+  constructor(boat, opts = {}) {
+    this.boatId = boat.boatId;
+    this.driver = new BotDriver(opts.sim, boat.boatId);
+    this.stopped = false;
+    this.target = null;      // last aht sent
+    this.leg = null;         // last leg kind
+    this.tacks = 0;
+    this.gybes = 0;
+    this.reason = null;      // why the last tack / gybe happened (tests, tutorial later)
+    this.aim = null;         // current aim point { x, y } (scene state: boats[i].aim), null when parked / stopped
+  }
+
+  // The point the bot is steering for now, or null (parked after the
+  // finish, stopped by the user, no course target).
+  aimPoint() {
+    if (this.stopped || !this.aim) return null;
+    return this.aim;
+  }
+
+  boat() {
+    return this.driver.boat();
+  }
+
+  set(twa) {
+    this.target = wrap180(-twa);
+    this.driver.setHeadingTarget(this.target);
+  }
+
+  checkUser() {
+    const b = this.boat();
+    if (!b) return true;
+    if (this.target === null) return false;
+    if (!b.autopilot_enabled || b.penalty_turn || Math.abs(wrap180(b.autopilot_heading_target - this.target)) > 1e-6) {
+      this.stopped = true;
+    }
+    return this.stopped;
+  }
+
+  // Current tack from the autopilot target: +1 port, −1 starboard.
+  tackSign(b) {
+    const t = this.target !== null ? this.target : b.autopilot_heading_target;
+    if (Math.abs(t) > 1e-9) return t < 0 ? 1 : -1;
+    return b.twa >= 0 ? 1 : -1;
+  }
+
+  windFrom(sim, b) {
+    const w = boatTrueWind(b);
+    if (w && Number.isFinite(w.direction)) return w.direction;
+    return sim.map.wind_direction;
+  }
+
+  // Near a side wall on the side the current tack heads for.
+  sideWallAhead(sim, b, s, f) {
+    const half = sim.map.width / 2 - 2;
+    const c = b.x * f.nx + b.y * f.ny;         // cross-wind coordinate
+    // Port tack (s +1) heads to +n.
+    const wall = s > 0 ? half : -half;
+    return Math.abs(wall - c) <= WALL_MARGIN_M;
+  }
+
+  endWallAhead(sim, b, f, upwind) {
+    const half = sim.map.height / 2 - 2;
+    const a = b.x * f.ux + b.y * f.uy;
+    const wall = upwind ? half : -half;
+    return Math.abs(wall - a) <= END_WALL_MARGIN_M;
+  }
+
+  // Steer toward an aim point with the leg logic (beat / reach / run).
+  // rounding: inside the rounding phase, steer straight at the waypoint
+  // (clamped to the sailable TWA range) and never tack / gybe on a layline.
+  sailTo(sim, b, aim, { rounding = false } = {}) {
+    this.aim = { x: aim.x, y: aim.y };
+    const p = { x: b.x, y: b.y };
+    const wind = this.windFrom(sim, b);
+    const f = windFrame(wind);
+    const beta = twaToward(p, aim, wind);
+    const kind = rounding ? 'round' : legKind(beta);
+    this.leg = kind;
+    let s = this.tackSign(b);
+
+    if (kind === 'round') {
+      // Straight at the waypoint if sailable, else close-hauled / deep on
+      // the side toward it.
+      let t = beta;
+      if (Math.abs(t) < UPWIND_VMG_DEG) t = (t < 0 ? -1 : 1) * UPWIND_VMG_DEG;
+      this.set(t);
+      return;
+    }
+    if (kind === 'reach') {
+      // Straight at the aim, but only on the current tack: if the aim is on
+      // the other side of the wind (a layline was just crossed and the leg
+      // band flipped to reach), tack / gybe first and stay close-hauled /
+      // deep on the new tack instead of steering through the wind.
+      if (s * beta < 0 && Math.abs(beta) < 90) {
+        if (!b.tacking) { s = -s; this.tacks++; this.reason = 'layline'; }
+        this.set(s * UPWIND_VMG_DEG);
+        return;
+      }
+      if (s * beta < 0 && Math.abs(beta) > 90) {
+        s = -s;
+        this.gybes++;
+        this.reason = 'layline';
+        this.set(s * DOWNWIND_VMG_DEG);
+        return;
+      }
+      this.set(beta);
+      return;
+    }
+    if (kind === 'upwind') {
+      let why = null;
+      if (shouldTackUpwind(s, beta)) why = 'layline';
+      else if (this.sideWallAhead(sim, b, s, f)) why = 'side wall';
+      else if (this.endWallAhead(sim, b, f, true)) {
+        const ahead = (aim.x - p.x) * f.ux + (aim.y - p.y) * f.uy;
+        if (ahead <= 0) why = 'top wall';
+      }
+      if (why && !b.tacking) {
+        s = -s;
+        this.tacks++;
+        this.reason = why;
+      }
+      this.set(s * UPWIND_VMG_DEG);
+      return;
+    }
+    // Downwind run.
+    let why = null;
+    if (shouldGybeDownwind(s, beta)) why = 'layline';
+    else if (this.sideWallAhead(sim, b, s, f)) why = 'side wall';
+    if (why) {
+      s = -s;
+      this.gybes++;
+      this.reason = why;
+    }
+    this.set(s * DOWNWIND_VMG_DEG);
+  }
+
+  step() {
+    if (this.stopped || this.checkUser()) return;
+    const sim = this.driver.sim;
+    const b = this.boat();
+    const course = sim.course;
+    const results = sim.raceResults;
+    if (results && results.isFinished(b)) { this.aim = null; return this.parkStep(sim, b); }
+    const tgt = nextCourseTarget(course, b);
+    if (!tgt) { this.aim = null; return; }
+    const p = { x: b.x, y: b.y };
+
+    // Mark rounding: approach the side waypoint; close to it, carry on to
+    // the waypoint beyond the mark (past the midpoint ray) so the mark is
+    // left on the required side and counted as rounded.
+    if (tgt.kind === 'mark') {
+      if (this.roundK !== tgt.k) { this.roundK = tgt.k; this.rounding = false; }
+      const side = sideWaypoint(tgt);
+      const beyond = beyondWaypoint(tgt);
+      if (!this.rounding && DMath.hypot(side.x - p.x, side.y - p.y) <= ROUND_ENTER_M) this.rounding = true;
+      if (this.rounding) {
+        return this.sailTo(sim, b, beyond, { rounding: true });
+      }
+      return this.sailTo(sim, b, side);
+    }
+    this.rounding = false;
+    return this.sailTo(sim, b, tgt.at);
+  }
+
+  // Finished: park head to wind (TWA 0) on the autopilot, so she slows and
+  // drifts slowly past the finish.
+  parkStep(sim, b) {
+    if (b.autopilot_enabled && Math.abs(b.autopilot_heading_target) > 0.5) this.set(0);
+    this.leg = 'finished';
+  }
+}
+
+// Scenario 26 layout (100 × 200 m, wind from +Y): windward mark (0, 55) to
+// port, finish line y = −55 between (−16, −55) and (16, −55). The boat
+// starts on starboard close-hauled at (0, −42), on the course side of the
+// finish line. After finishing she parks head to wind.
+export const BOT_COURSE_LAYOUT = {
+  windward: { x: 0, y: 55 },
+  finishPin: { x: -16, y: -55 },
+  finishBoat: { x: 16, y: -55 },
+  start: { x: 0, y: -70 },
+  boat: { x: 0, y: -42, twa: -UPWIND_VMG_DEG },
+};
+
+// Boat heading (rad, boat.js convention: direction (sin h, −cos h)) for a
+// signed TWA with the wind from windFromDeg.
+export function headingForTwa(twa, windFromDeg) {
+  const c = (windFromDeg - twa) / DEG; // math angle of the velocity
+  return DMath.atan2(DMath.cos(c), -DMath.sin(c));
+}
+
+// Build scenario 26 on a Sim: one boat, windward mark, finish line, course
+// (1 lap, no start sequence) and one CourseBot.
+export function setupBotCourse(sim, L = BOT_COURSE_LAYOUT) {
+  const map = sim.map;
+  const wind = map.wind_direction ?? 90;
+  const h = headingForTwa(L.boat.twa, wind);
+  const boat = new Boat(map, L.boat.x, L.boat.y, h);
+  const mass = markMassForBoat(boat.physics_model);
+  const windward = new Mark(map, L.windward.x, L.windward.y, { mass });
+  const fp = new Mark(map, L.finishPin.x, L.finishPin.y, { mass });
+  const fb = new Mark(map, L.finishBoat.x, L.finishBoat.y, { mass });
+  const finish = new FinishLine(fb, fp, L.windward);
+  const course = new Course([windward], { start: L.start, laps: 1, finish });
+  const results = new RaceResults(course);
+  const bot = new CourseBot(boat, { sim });
+  return { boat, marks: [windward, fp, fb], course, results, bot };
+}

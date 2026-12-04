@@ -36,6 +36,7 @@ import {
 } from './start.js';
 import { FinishLine, RaceResults } from './finish.js';
 import { Leaderboard } from './leaderboard.js';
+import { BotDriver } from './bot-driver.js';
 
 export const BEAT_TWA = 50;
 export const WAIT_TWA = 28;
@@ -61,9 +62,11 @@ function twaToward(p, t, windFromDeg) {
 }
 
 export class RaceBot {
-  // opts: { mark, finish (FinishLine), startAt (race clock s), margin (deg) }
+  // opts: { mark, finish (FinishLine), startAt (race clock s), margin (deg),
+  //         sim (the Sim whose players list the driver searches by boat id) }
   constructor(boat, opts) {
     this.boat = boat;
+    this.driver = new BotDriver(opts.sim, boat.boatId);
     this.mark = opts.mark;
     this.finish = opts.finish;
     this.turnUp = opts.turnUp || null;
@@ -75,11 +78,11 @@ export class RaceBot {
     this.tacks = 0;
   }
 
+  // Sets the existing autopilot's TWA target through the driver: the same
+  // headingSet command a player's autopilot drag handle sends, by boat id.
   set(twa) {
-    const b = this.boat;
     this.target = -twa;
-    b.autopilot_heading_target = this.target;
-    b.autopilot_enabled = true;
+    this.driver.setHeadingTarget(this.target);
   }
 
   // User took over: autopilot off (rudder keys) or target changed by hand.
@@ -200,6 +203,9 @@ export const TEST_RACE_LAYOUT = {
 // before the gun), course [mark] with one lap and the finish, results,
 // leaderboard and one RaceBot per boat. Used by scenario 17 and the check.
 export function setupTestRace(map, L = TEST_RACE_LAYOUT) {
+  // No Sim (headless checks step the race by hand): the driver looks the
+  // boats up by id in this stand-in list, filled below.
+  const holder = L.sim || { players: [] };
   const boats = L.boats.map((q) => {
     // Port broad reach (TWA 110) toward the turn-up point.
     const h = 70 * Math.PI / 180;
@@ -220,6 +226,7 @@ export function setupTestRace(map, L = TEST_RACE_LAYOUT) {
   const course = new Course([mark], { start: line.mid, startSequence: seq, laps: 1, finish });
   const results = new RaceResults(course);
   const leaderboard = new Leaderboard(course, { startSequence: seq, results });
-  const bots = boats.map((b, i) => new RaceBot(b, { mark, finish, turnUp: L.turnUp, parkSpots: L.parkSpots, margin: L.boats[i].margin }));
+  if (!L.sim) holder.players.push(...boats);
+  const bots = boats.map((b, i) => new RaceBot(b, { sim: holder, mark, finish, turnUp: L.turnUp, parkSpots: L.parkSpots, margin: L.boats[i].margin }));
   return { boats, marks: [rc, pin, mark, fb, fp], seq, course, results, leaderboard, bots };
 }

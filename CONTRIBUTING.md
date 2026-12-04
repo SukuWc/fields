@@ -49,6 +49,7 @@ Sources: `CLAUDE.md`, the `scenario_selector` title in `index.html`, and `script
 | 17 | Three-boat test race with live leaderboard | `leaderboard-check.mjs` |
 | 18 | Fleet of four upwind (refinement budget) | — |
 | 19 | Virtual boundary, room to tack away | `boundary-check.mjs` |
+| 26 | Computer player: one bot sails to the windward mark and finishes | `bot-course-check.mjs` |
 
 ## Branding
 

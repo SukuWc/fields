@@ -10,6 +10,7 @@
 import { unionMaskBorderLines, RefinementDomain } from './boltzmann.js';
 import { windArrowSegments } from './wind.js';
 import { boatGuides } from './boat-draw.js';
+import { boatColor } from './boat-colors.js';
 import { ghostGuide, ghostDrawn } from './finish-ghost.js';
 import { markGuides } from './mark.js';
 import { startGuidesFromState } from './start.js';
@@ -152,10 +153,56 @@ export function markGhostBodies(bodies, list, boats) {
   return bodies;
 }
 
+// Computer-player aim point (course-bot.js; state.boats[i].aim = [x, y]):
+// a small crosshair (ring + four ticks) at the aim in the boat's colour and
+// a thin dashed line from the boat to it. Client draw from state only, and
+// only when the Dev setting bot_aim_point is on (view.bot_aim_point; on by
+// default, also when there is no view).
+export const BOT_AIM_RING_M = 1.6;
+export const BOT_AIM_TICK_M = 1.0;
+const BOT_AIM_SEGMENTS = 16;
+const BOT_AIM_DASH_M = 1.2;
+const BOT_AIM_GAP_M = 0.8;
+
+export function botAimGuides(boats, view) {
+  const out = [];
+  if (view && view.bot_aim_point === false) return out;
+  (boats || []).forEach((b, i) => {
+    if (!b || !Array.isArray(b.aim) || !Number.isFinite(b.aim[0]) || !Number.isFinite(b.aim[1])) return;
+    const color = boatColor(i);
+    const ax = b.aim[0], ay = b.aim[1];
+    const r = BOT_AIM_RING_M;
+    // Ring.
+    for (let k = 0; k < BOT_AIM_SEGMENTS; k++) {
+      const a0 = 2 * Math.PI * k / BOT_AIM_SEGMENTS, a1 = 2 * Math.PI * (k + 1) / BOT_AIM_SEGMENTS;
+      out.push({ type: 'guide', color, opacity: 0.95, x1: ax + r * Math.cos(a0), y1: ay + r * Math.sin(a0), x2: ax + r * Math.cos(a1), y2: ay + r * Math.sin(a1) });
+    }
+    // Crosshair ticks outside the ring.
+    for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      out.push({ type: 'guide', color, opacity: 0.95, x1: ax + ux * r, y1: ay + uy * r, x2: ax + ux * (r + BOT_AIM_TICK_M), y2: ay + uy * (r + BOT_AIM_TICK_M) });
+    }
+    // Dashed line from the boat to the ring.
+    if (Number.isFinite(b.x) && Number.isFinite(b.y)) {
+      const dx = ax - b.x, dy = ay - b.y;
+      const len = Math.hypot(dx, dy);
+      const end = len - r;
+      if (end > 0.2) {
+        const ux = dx / len, uy = dy / len;
+        for (let s0 = 0; s0 < end; s0 += BOT_AIM_DASH_M + BOT_AIM_GAP_M) {
+          const e = Math.min(end, s0 + BOT_AIM_DASH_M);
+          out.push({ type: 'guide', color, opacity: 0.7, x1: b.x + ux * s0, y1: b.y + uy * s0, x2: b.x + ux * e, y2: b.y + uy * e });
+        }
+      }
+    }
+  });
+  return out;
+}
+
 // Guides in the order the old present.js presentStep drew them. view: the
 // client's View (dev-mode wind arrow position).
 export function buildGuides(state, statics, view) {
   const guides = [];
+  guides.push(...botAimGuides(state.boats, view));
   const now = state.t || 0;
   const defs = statics.defs || [];
   const boats = state.boats || [];

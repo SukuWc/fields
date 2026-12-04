@@ -156,6 +156,7 @@ Last updated: 2026-12-04
 - [x] Live leaderboard (distance only) and three-boat test race, scenario 17: [#39](https://github.com/SukuWc/fields/pull/39)
 - [x] Distance ladder lines: 20 m and 40 m downwind path-length contours from the first mark, traced through the local wind so sail wakes bend them (room setting, `?ladder=1`, scenario 21): [#100](https://github.com/SukuWc/fields/pull/100)
 - [x] Custom scenario statics from the room TOML (`scenario = "custom"` with a validated `[custom]` table for marks, start, course legs and laps, finish and boundary): [#118](https://github.com/SukuWc/fields/pull/118)
+- [ ] Computer player (M0 + M1): DOM-free `BotDriver` (`src/bot-driver.js`) that sends the same boat input commands a human sends, by boat id; scenario 17 race bots ported onto it unchanged. Course-following brain (`src/course-bot.js`): beats to the windward mark at best-VMG 50° TWA, tacks on the laylines (+3° margin) and before side walls, rounds the mark to port, runs downwind at best-VMG 160° TWA, gybes on the downwind laylines, finishes and parks head to wind. Scenario 26: one bot boat, no human boat, no start procedure (`?scenario_selector=26`, best with room `dev_mode = true`). Aim-point overlay: Dev TOML `bot_aim_point` (default true) draws each computer player's current aim point (crosshair in the boat's colour + thin dashed line from the boat), from `boats[i].aim` in the scene state (bot boats only). Check: `scripts/bot-course-check.mjs`
 - [ ] Equal boats
 - [ ] Race states
 - [ ] Replay scrub
