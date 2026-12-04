@@ -105,20 +105,19 @@ export function setupStartAudio({ doc = document, win = typeof window !== 'undef
   const elOf = (id) => (doc.getElementById ? doc.getElementById(id) : null);
   const voiceEl = elOf(VOICE_VOLUME_ID);
   const tickEl = elOf(TICK_VOLUME_ID);
-  const voiceVal = elOf(VOICE_VOLUME_ID + '_val');
-  const tickVal = elOf(TICK_VOLUME_ID + '_val');
   let voicePct = VOLUME_DEFAULT;
   let tickPct = VOLUME_DEFAULT;
-  const showPct = (el, val, pct) => {
+  const showPct = (el, name, pct) => {
+    if (!el || !el.setAttribute) return;
     const t = pct + '%';
-    if (val) val.textContent = t;
-    if (el && el.setAttribute) el.setAttribute('aria-valuetext', t);
+    el.setAttribute('aria-valuetext', t);
+    el.title = name + ': ' + t;
   };
   const applyVolumes = () => {
     voicePct = voiceEl ? volumeOf(voiceEl.value, VOLUME_DEFAULT) : VOLUME_DEFAULT;
     tickPct = tickEl ? volumeOf(tickEl.value, VOLUME_DEFAULT) : VOLUME_DEFAULT;
-    showPct(voiceEl, voiceVal, voicePct);
-    showPct(tickEl, tickVal, tickPct);
+    showPct(voiceEl, 'Voice volume', voicePct);
+    showPct(tickEl, 'Tick volume', tickPct);
   };
   applyVolumes();
 

@@ -180,17 +180,17 @@ function slider(id, value, defaultValue = '100') {
 test('slider values are applied to the utterance and the tick gain', () => {
   const voice = slider(VOICE_VOLUME_ID, 40);
   const tick = slider(TICK_VOLUME_ID, 50);
-  const voiceVal = { textContent: '' };
-  const tickVal = { textContent: '' };
-  const els = { [VOICE_VOLUME_ID]: voice, [TICK_VOLUME_ID]: tick, voice_volume_val: voiceVal, tick_volume_val: tickVal };
+  const els = { [VOICE_VOLUME_ID]: voice, [TICK_VOLUME_ID]: tick };
   const doc = { ...fakeDoc(), getElementById: (id) => els[id] || null };
   const storage = memoryStorage();
   const { win, log } = fakeWin();
   const a = setupStartAudio({ doc, win, storage });
   assert.equal(a.voiceVolume(), 40);
   assert.equal(a.tickVolume(), 50);
-  assert.equal(voiceVal.textContent, '40%');
-  assert.equal(tickVal.textContent, '50%');
+  assert.equal(voice.attrs['aria-valuetext'], '40%');
+  assert.equal(voice.title, 'Voice volume: 40%');
+  assert.equal(tick.attrs['aria-valuetext'], '50%');
+  assert.equal(tick.title, 'Tick volume: 50%');
   a.button.click();
   a.update(-10.02);
   a.update(-9.98);
@@ -209,7 +209,8 @@ test('slider values are applied to the utterance and the tick gain', () => {
   tick.value = '25';
   tick.fire('change', true);
   assert.equal(a.tickVolume(), 25);
-  assert.equal(tickVal.textContent, '25%');
+  assert.equal(tick.attrs['aria-valuetext'], '25%');
+  assert.equal(tick.title, 'Tick volume: 25%');
   assert.ok(log.tones.length > tones, 'preview tick');
   assert.ok(log.gains.includes(TICK_GAIN_TICK * 0.25), JSON.stringify(log.gains));
   // Voice preview speaks "ten" at the new volume; Reset (untrusted) does not preview.
@@ -270,7 +271,11 @@ test('Preferences Sound group: Voice and Tick volume sliders, default 100%', () 
   assert.match(html, /Tick volume/);
   assert.match(html, /id="voice_volume" type="range"/);
   assert.match(html, /id="tick_volume" type="range"/);
+  assert.doesNotMatch(html, /voice_volume_val|tick_volume_val|setting-volume-val/);
   assert.match(html, /Some phones \(iOS\) may ignore this/);
+  // Desktop drawer is 280 px: the range shrinks (Chrome's intrinsic 129 px
+  // plus the old "100%" overflowed the panel at every desktop width).
+  assert.match(html, /#settings \.setting-volume input\[type="range"\] \{\n\s+flex: 1 1 0; min-width: 0;/);
   const voice = SETTINGS.find((s) => s.id === 'voice_volume');
   const tick = SETTINGS.find((s) => s.id === 'tick_volume');
   assert.equal(voice.default, 100);

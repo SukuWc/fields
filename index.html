@@ -110,15 +110,18 @@
       #settings .pref-group > .setting-field label { display: inline-block; margin-right: 6px; }
       #settings .pref-group > .setting-field br { display: none; }
       #settings .pref-group > .setting-row[hidden] { display: none; }
-      /* Start sounds volumes (start-audio.js): label, slider, live percent. */
-      #settings .pref-group > .setting-row.setting-volume { cursor: default; gap: 8px; }
-      #settings .setting-volume-label { flex: none; min-width: 7.2em; }
-      #settings .setting-volume input[type="range"] {
-        flex: 1 1 auto; min-width: 80px; height: 22px; margin: 0; accent-color: var(--sz-yellow);
+      /* Start sounds volumes (start-audio.js): label + slider on one row.
+         The percent number was dropped so the row fits the 280 px desktop
+         drawer: a range input's intrinsic width is 129 px in Chrome, and
+         label + 129 px + "100%" overflowed the panel at every desktop width.
+         The slider shrinks (flex-basis 0, min-width 0); the current percent
+         stays on the input's title and aria-valuetext. */
+      #settings .pref-group > .setting-row.setting-volume {
+        cursor: default; gap: 8px; min-width: 0; max-width: 100%; width: 100%; box-sizing: border-box;
       }
-      #settings .setting-volume-val {
-        flex: none; min-width: 4em; text-align: right;
-        font-variant-numeric: tabular-nums; opacity: 0.85;
+      #settings .setting-volume-label { flex: none; }
+      #settings .setting-volume input[type="range"] {
+        flex: 1 1 0; min-width: 0; width: 0; height: 22px; margin: 0; accent-color: var(--sz-yellow);
       }
       #settings .pref-footer { display: flex; align-items: center; gap: 8px; margin: 6px; }
       /* Input mapping (Player tab): a compact grid, one row per device
@@ -1218,21 +1221,14 @@
         height: 36px;
         margin: 0;
       }
-      /* Volume sliders: label and percent on the first row, a full-width
-         36 px track under them (comfortable on a phone). */
+      /* Volume sliders: label on the first row, a full-width 36 px track
+         under it (comfortable on a phone). */
       .bp-touch #settings .setting-row.setting-volume {
-        display: grid;
-        grid-template-columns: 1fr auto;
-        grid-template-areas: "label val" "slider slider";
-        align-items: center;
-        gap: 2px 12px;
-        min-height: 56px;
-        padding: 6px 0;
-        cursor: default;
+        display: flex; flex-direction: column; align-items: stretch;
+        gap: 2px; min-height: 56px; padding: 6px 0; cursor: default;
       }
-      .bp-touch #settings .setting-volume-label { grid-area: label; min-width: 0; }
-      .bp-touch #settings .setting-volume-val { grid-area: val; }
-      .bp-touch #settings .setting-volume input[type="range"] { grid-area: slider; width: 100%; height: 36px; }
+      .bp-touch #settings .setting-volume-label { min-width: 0; }
+      .bp-touch #settings .setting-volume input[type="range"] { flex: none; width: 100%; min-width: 0; height: 36px; }
       .bp-touch #settings #wind_info, .bp-touch #settings #dist_info {
         padding: 6px 0;
       }
@@ -1845,12 +1841,10 @@
         <label class="setting-row setting-volume" title="Volume of the start countdown voice. Some phones (iOS) may ignore this and use the system volume instead. Saved in this browser.">
           <span class="setting-volume-label">Voice volume</span>
           <input id="voice_volume" type="range" step="1" autocomplete="off">
-          <span class="setting-volume-val" id="voice_volume_val" aria-hidden="true">100%</span>
         </label>
         <label class="setting-row setting-volume" title="Volume of the start countdown ticks and the start tone. 100% is the original level. Saved in this browser.">
           <span class="setting-volume-label">Tick volume</span>
           <input id="tick_volume" type="range" step="1" autocomplete="off">
-          <span class="setting-volume-val" id="tick_volume_val" aria-hidden="true">100%</span>
         </label>
       </fieldset>
       <fieldset class="pref-group" id="input_map_group" title="Which boat each input device drives when you sail two boats (a second player). Saved in this browser."><legend>Input mapping</legend>
