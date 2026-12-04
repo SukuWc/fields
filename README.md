@@ -8,7 +8,7 @@
 
 ## Roadmap
 
-Last updated: 2026-12-02
+Last updated: 2026-12-04
 
 ### 1. Stabilize
 - [x] Fix scenario 1 crash (out-of-bounds read in `get_field_velocity`): [#2](https://github.com/SukuWc/fields/pull/2)
@@ -240,7 +240,7 @@ Last updated: 2026-12-02
 - [ ] Replay bar layout: on touch layouts the bar sits in its own slot under the top bar (the timer card, toasts and minimap shift down by its height), on desktop inside the top bar, so it no longer covers the stats strip, menu button, timer card or minimap; boat controls and the autopilot circle are hidden in replays: [#270](https://github.com/SukuWc/fields/pull/270)
 - [x] Mobile fullscreen toggle: a 44 px enter/exit button on the phone and tablet top bar, immediately right of the 🏁 rank button and left of ☰. Fullscreen API on the document (not a video). Hidden when the browser cannot fullscreen the page (iPhone Safari); desktop layout unchanged: [#186](https://github.com/SukuWc/fields/pull/186)
 - [ ] Accessibility
-- [ ] Telemetry export
+- [x] Telemetry export: the server sends room tick performance (one Mixpanel event per room per minute: tick, physics and publish times, overruns, clients, boats, outbound bytes) and room lifecycle events (join, disconnect, restart, config) to Mixpanel EU. Off unless `MIXPANEL_TOKEN` is set: [#271](https://github.com/SukuWc/fields/pull/271)
 - [x] Sail flapping animation for luffing sails (visual only): [#54](https://github.com/SukuWc/fields/pull/54)
 - [x] 2 px map lines (course, marks, boundary, guides, ghost outlines) for readability, refinement region border off by default (Show refinement region border checkbox): [#136](https://github.com/SukuWc/fields/pull/136)
 - [x] Jib downwind shadow flap only while eased (× depower ramp, visual only): [#58](https://github.com/SukuWc/fields/pull/58)
