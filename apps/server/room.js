@@ -60,6 +60,8 @@ import { FrameTimeHistory } from './frame-times.js';
 import { RaceRecorder } from './replays.js';
 import { saveReplay } from './replays.js';
 import { ClientTx, rtcSignal } from './transport.js';
+import { NoopTelemetry } from './telemetry.js';
+import { playerBoats } from './telemetry.js';
 export { FRAME_TIME_WINDOW_S, FRAME_TIME_HZ, FRAME_TIME_CAP } from './frame-times.js';
 import {
   mapDimsError,
@@ -227,6 +229,7 @@ export function validateRoomCommand(c, core) {
 const hasScenario = (sim) => Number.isInteger(sim.scenarioIndex) || (sim.scenarioIndex === CUSTOM_SCENARIO && !!sim.customLayout);
 
 export const TICK_HZ = 30;
+const NOOP = new NoopTelemetry();
 
 // JSON for state messages: non-integer numbers rounded to 4 decimals, except
 // multiples of 1/4096 (cell sizes such as 0.03125 and the like are scale
@@ -310,6 +313,19 @@ export class Room {
     this.lastFrameBytes = 0;
     this.timer = null;
     this.tickMs = 0;
+    // Room telemetry (apps/server/telemetry.js): a no-op unless MIXPANEL_TOKEN
+    // is set. index.js assigns it before the room is used. _telemPrev holds
+    // the previous slot of the fixed clock: [slot start, publish end].
+    this.telemetry = NOOP;
+    this._telemPrev = null;
+    this._telemRestartPending = null;
+    // Cumulative per-client bytes of JSON control messages (welcome, events,
+    // chat, results), which bypass ClientTx.
+    this.controlBytesSent = 0;
+    this.controlMessagesSent = 0;
+    this.frameMessagesSent = 0;
+    this.fieldMessagesSent = 0;
+    this.staticsMessagesSent = 0;
   }
 
   // First client's init options build the Sim (and load opts.scenario);
@@ -381,7 +397,27 @@ export class Room {
   // A new core (new race, see _makeCore) at mapW × mapH with the old core's
   // base wind and resolution; player boats are kept for the restart that
   // follows (the caller applies a config).
+  // Telemetry: a new core or a scenario restart in the same synchronous
+  // operation (a new race, a config commit) is one room_restart. A new core
+  // wins over a plain scenario restart.
+  _telemRestart(reason, kind) {
+    if (!this.telemetry.enabled || this._telemQuiet) return;
+    const cur = this._telemRestartPending;
+    if (cur) {
+      // The new core's reason (config, resize, vote, ...) describes the restart.
+      if (kind === 'new_core' && cur.kind !== 'new_core') { cur.kind = kind; cur.reason = reason; }
+      return;
+    }
+    this._telemRestartPending = { reason, kind };
+    queueMicrotask(() => {
+      const r = this._telemRestartPending;
+      this._telemRestartPending = null;
+      if (r) this.telemetry.restart(this, r.reason, { kind: r.kind });
+    });
+  }
+
   _freshCore(mapW, mapH, reason) {
+    this._telemRestart(reason, 'new_core');
     const old = this.core;
     const keep = new Map();
     for (const [client, list] of this.owned) if (list.length) keep.set(client, list.map((b) => ({ name: b.name, color: b.color })));
@@ -419,31 +455,67 @@ export class Room {
    * (same path as a WebSocket config command), then broadcast room state.
    * Returns { ok, config } or { error }.
    */
-  applyTomlConfig(text) {
+  // source (telemetry): 'admin_api' (PUT /api/rooms/:id/config), 'startup',
+  // 'new_race' (the room re-applies its own TOML; not a commit).
+  applyTomlConfig(text, { source = 'admin_api' } = {}) {
+    const quiet = source === 'startup' && this.telemetry.enabled;
+    if (quiet) this._telemQuiet = true;
+    try { return this._applyTomlConfig(text, { source }); } finally { if (quiet) this._telemQuiet = false; }
+  }
+
+  _applyTomlConfig(text, { source = 'admin_api' } = {}) {
     if (!this.core) return { error: 'room not ready' };
     const parsed = parseAndValidateRoomConfig(text, { core: this.core });
     if (parsed.error) return { error: parsed.error };
     const v = validateRoomCommand({ type: 'config', config: parsed.config }, this.core);
     if (v.error) return { error: v.error };
+    const t = this._telemConfigBefore(source);
     this._roomCommand(v.c);
+    this._telemConfigAfter(t);
     this.broadcast({ type: 'event', ev: { type: 'room', room: this.core.roomState() } });
     return { ok: true, config: this.tomlConfig() };
   }
 
+  _telemConfigBefore(source) {
+    if (!this.telemetry.enabled || source === 'new_race' || source === 'startup') return null;
+    return { source, before: this.tomlConfig(), core: this.core };
+  }
+
+  // reset = the applied TOML is the room's Reset preset (default room config).
+  _telemConfigAfter(t) {
+    if (!t) return;
+    const after = this.tomlConfig();
+    let reset = false;
+    try {
+      const def = stringifyRoomConfig(defaultRoomConfig(this.core.map.width, this.core.map.height));
+      reset = after === def;
+    } catch { reset = false; }
+    this.telemetry.config(this, {
+      source: t.source,
+      ok: true,
+      reset,
+      changed: t.before !== after,
+      restarted: this.core !== t.core || !!this._telemRestartPending,
+    });
+  }
+
   join(client) {
     this.clients.add(client);
+    this.telemetry.clientJoin(this, client);
     if (this._emptyTimer) { clearTimeout(this._emptyTimer); this._emptyTimer = null; }
     // Back from empty: the clock runs again.
     if (this.core && !this.lockstep && !this.timer) this._start();
   }
 
-  leave(client) {
+  leave(client, { code = null } = {}) {
     this.admins.delete(client);
     const token = this.tokens.get(client);
     const list = this.owned.get(client) || [];
     const specs = this._respawn && this._respawn.get(client);
     const whos = this.core ? list.map((b) => this._chatBoat(b)) : [];
-    if (token && this.graceMs > 0 && this.core && (list.length || specs)) {
+    const telemBoats = list.length + ((specs && specs.length) || 0);
+    const telemParked = !!(token && this.graceMs > 0 && this.core && (list.length || specs));
+    if (telemParked) {
       for (const w of whos) this._chatSystem(`${w.name} disconnected (boat ${w.n} kept ${Math.round(this.graceMs / 1000)} s)`);
       // Keep the boats for the owner's return (see GRACE_MS).
       const prev = this.parked.get(token);
@@ -472,6 +544,8 @@ export class Room {
     this.perfSubs.delete(client);
     this.staticsSent.delete(client);
     if (client.tx) client.tx.close();
+    this.telemetry.clientLeave(this, client, { code, parked: telemParked, boats: telemBoats });
+    if (!telemParked && telemBoats) this.telemetry.boat(this, client, 'leave', 'disconnect', telemBoats);
     if (this.clients.size === 0) {
       // Non-persistent: pause while empty (no CPU), keep for graceMs, then drop.
       // Persistent: keep the clock running so the world and /api/perf advance.
@@ -493,6 +567,7 @@ export class Room {
     const whos = e.boats.map((b) => this._chatBoat(b));
     for (const b of e.boats) this.core.command({ type: 'removeBoat', id: b.id });
     for (const w of whos) this._chatSystem(`${w.name}'s boat ${w.n} was removed (did not come back)`);
+    if (e.boats.length) this.telemetry.boat(this, null, 'leave', 'grace_expired', e.boats.length);
   }
 
   // A returning client (same token): its boats, ownership and binding back.
@@ -526,11 +601,20 @@ export class Room {
     for (const e of this.parked.values()) clearTimeout(e.timer);
     this.parked.clear();
     this.stop();
+    this.telemetry.roomClosed(this, 'empty');
     if (this.onDispose) this.onDispose(this);
   }
 
-  send(client, m) { client.send(JSON.stringify(m)); }
-  broadcast(m) { const s = JSON.stringify(m); for (const c of this.clients) c.send(s); }
+  send(client, m) {
+    const s = JSON.stringify(m);
+    if (this.telemetry.enabled) { this.controlBytesSent += Buffer.byteLength(s); this.controlMessagesSent++; }
+    client.send(s);
+  }
+  broadcast(m) {
+    const s = JSON.stringify(m);
+    if (this.telemetry.enabled) { this.controlBytesSent += Buffer.byteLength(s) * this.clients.size; this.controlMessagesSent += this.clients.size; }
+    for (const c of this.clients) c.send(s);
+  }
 
   // Who a boat is in chat: name, id, boat number (race index), colour.
   _chatBoat(b) {
@@ -624,10 +708,13 @@ export class Room {
     if (m.type === 'init') {
       if (typeof m.adminSecret === 'string' && m.adminSecret) this._auth(client, m.adminSecret);
       if (!this.core) this._create(m.opts);
+      let reclaimed = false;
       if (typeof m.token === 'string' && TOKEN_RE.test(m.token) && !this.tokens.has(client)) {
         this.tokens.set(client, m.token);
+        reclaimed = this.parked.has(m.token);
         this._reclaim(client, m.token);
       }
+      this.telemetry.clientInit(this, client, { reconnect: reclaimed });
       this.send(client, { type: 'welcome', info: this.info(), room: this.core.roomState(), own: this._ownList(client), bindings: this._bindings(client), chat: this.chat, admin: this.adminState(client) });
       return;
     }
@@ -689,6 +776,7 @@ export class Room {
       const r = this._spawn(client, { name, color });
       this._sendOwn(client);
       if (r && r.id) { const who = this._chatBoat({ id: r.id, name: r.name, color }); this._chatSystem(`${who.name} joined (boat ${who.n})`); }
+      if (r && r.id) this.telemetry.boat(this, client, 'join', 'spawn');
       return r;
     }
     if (c.type === 'removeBoat') {
@@ -699,6 +787,7 @@ export class Room {
       if (i >= 0) list.splice(i, 1);
       this._sendOwn(client);
       if (r && who) this._chatSystem(`${who.name} left (boat ${who.n})`);
+      if (r && who) this.telemetry.boat(this, client, 'leave', 'remove');
       return !!r;
     }
     // Dev-tab autopilot PID, manual rudder limit (rudderMax), rudder force
@@ -728,7 +817,9 @@ export class Room {
       }
       const v = validateRoomCommand(c, this.core);
       if (v.error) return { error: v.error };
+      const t = c.type === 'config' ? this._telemConfigBefore('client') : null;
       const r = this._roomCommand(v.c);
+      this._telemConfigAfter(t);
       this.broadcast({ type: 'event', ev: { type: 'room', room: this.core.roomState() } });
       return r;
     }
@@ -875,7 +966,7 @@ export class Room {
     if (!this.core) return { error: 'room not ready' };
     const toml = this.tomlConfig();
     this._freshCore(this.core.map.width, this.core.map.height, reason);
-    const r = this.applyTomlConfig(toml);
+    const r = this.applyTomlConfig(toml, { source: 'new_race' });
     if (this.onNewRace) this.onNewRace(this, r);
     return r;
   }
@@ -943,6 +1034,7 @@ export class Room {
   // scenario's first tick, see _compute). Reseeds gusts from the room seed
   // and (unless announceSeed is false) posts that seed in chat.
   _restart(n, layout, { announceSeed = true } = {}) {
+    this._telemRestart('restart', 'scenario');
     const keep = new Map();
     // A prior restart may still be waiting to respawn (owned already cleared).
     if (this._respawn) {
@@ -1040,6 +1132,7 @@ export class Room {
       for (const sp of specs) {
         const r = this._spawn(key, sp);
         if (this._joinChat === key && r && r.id) { const who = this._chatBoat({ id: r.id, name: r.name, color: sp.color }); this._chatSystem(`${who.name} joined (boat ${who.n})`); }
+        if (this._joinChat === key && r && r.id) this.telemetry.boat(this, key, 'join', 'spawn');
       }
       if (this._joinChat === key) this._joinChat = null;
       this._sendOwn(key);
@@ -1188,6 +1281,7 @@ export class Room {
         c.send(msg);
         this.staticsSent.set(c, statics.sv);
         this.staticsBytesSent += msg.length;
+        this.staticsMessagesSent = (this.staticsMessagesSent || 0) + 1;
       }
     }
     // Binary frame (src/wire-codec.js; same values as roundJson).
@@ -1219,13 +1313,14 @@ export class Room {
         tx.send(field, 'field');
         tx.owedField = null;
         this.fieldBytesSent += field.byteLength;
+        this.fieldMessagesSent = (this.fieldMessagesSent || 0) + 1;
       };
       // Old order (legacy): field first, so the texture is there with the frame.
       if (legacy) sendField();
       // Flow grid and perf counters: before the frame they belong to.
       if (flowMsg && this.flowSubs.has(c)) { if (tx.ok(flowMsg.byteLength, fs, 'flow')) tx.send(flowMsg, 'flow'); else this._skipClient(c); }
       if (perfMsg && this.perfSubs.has(c)) { if (tx.ok(perfMsg.byteLength, fs, 'perf')) tx.send(perfMsg, 'perf'); else this._skipClient(c); }
-      if (tx.ok(fs, 0, 'frame')) { tx.send(s, 'frame'); sent++; } else { this._skipClient(c); tx.stats.skips++; }
+      if (tx.ok(fs, 0, 'frame')) { tx.send(s, 'frame'); sent++; this.frameMessagesSent = (this.frameMessagesSent || 0) + 1; } else { this._skipClient(c); tx.stats.skips++; }
       // Other policies: the frame first, the field only if it still fits.
       if (!legacy) sendField();
     }
@@ -1248,14 +1343,24 @@ export class Room {
   _start() {
     const dt = 1000 / TICK_HZ;
     let slot = this.now();
+    this._telemPrev = null;
     const runSlot = () => {
       this.timer = null;
       if (!this.core) return;
+      const slotStart = slot;
+      // Telemetry: how late this slot's timer fired (event-loop delay).
+      const startLag = this.telemetry.enabled ? Math.max(0, this.now() - slot) : 0;
+      const encodes = this.fieldEncodes;
       const out = this._compute();
       const end = slot + dt;
       const publish = () => {
         this.timer = null;
-        this._publish(out);
+        if (this.telemetry.enabled) {
+          const tp = this.now();
+          this._publish(out);
+          const tq = this.now();
+          this._telemTick(slotStart, tp, tq, this.fieldEncodes !== encodes, startLag);
+        } else this._publish(out);
         slot = Math.max(end, this.now());
         this.timer = setTimeout(runSlot, Math.max(0, slot - this.now()));
       };
@@ -1267,4 +1372,18 @@ export class Room {
   }
 
   stop() { if (this.timer) clearTimeout(this.timer); this.timer = null; }
+
+  // Telemetry sample for one slot: compute = physics + field encode (frameMs),
+  // publish = encode + send of statics/field/frame to every client, interval =
+  // publish end -> publish end (1/30 s unless the room fell behind), startLag =
+  // how late this slot's timer fired.
+  _telemTick(slotStart, pubStart, pubEnd, fieldEncoded, startLag) {
+    // interval = publish end -> publish end (1/30 s unless the room fell
+    // behind); startLag = how late this slot's timer fired.
+    const prev = this._telemPrev;
+    const interval = prev === null ? NaN : pubEnd - prev;
+    this._telemPrev = pubEnd;
+    this.telemetry.tick(this, this.frameMs, this.tickMs, fieldEncoded, pubEnd - pubStart, interval, startLag,
+      this.clients.size, playerBoats(this));
+  }
 }

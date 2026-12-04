@@ -51,6 +51,7 @@ path `/healthz`, port `3000`, and expect HTTP 200 with `{"ok":true}`.
 | `ROOMS` | `europe-1` | comma-separated persistent rooms |
 | `STATIC_DIR` | `dist-app` | the built site (already passed via `--static`) |
 | `ADMIN_SECRET` | _(unset)_ | shared secret for room TOML / room-settings **writes** (landing page and in-game). Runtime-only in Coolify (mark secret/locked); never commit a real value and never bake it into the client. **⚠ When unset/empty, editing is OPEN: anyone who can reach the site can Commit / Reset the room TOML on the landing page, change room settings in game, and `PUT /api/rooms/:id/config` without any token** (`/api/rooms` reports `"adminOpen": true`). Set it on any public deployment such as sailzone.app. When set, the landing Commit button prompts once for the secret, stores it in `localStorage` for that origin, and sends `Authorization: Bearer …`; in game, Login / Logout unlock the Room settings. |
+| `MIXPANEL_TOKEN` | _(unset)_ | project token for server room telemetry to Mixpanel EU (`apps/server/telemetry.js`). Unset = telemetry off. Runtime-only secret. Optional: `MIXPANEL_PERF_INTERVAL_S` (60), `MIXPANEL_FLUSH_S` (30), `MIXPANEL_ENV`, `MIXPANEL_API_HOST` (see apps/server/README.md, Room telemetry) |
 
 The server binds `0.0.0.0`.
 

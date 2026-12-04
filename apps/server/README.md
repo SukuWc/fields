@@ -165,3 +165,28 @@ Telemetry values the readout floors travel floored (whole units or tenths, as in
 - **Broadcast:** to everyone in the room as `{ type: 'event', ev: { type: 'chat', msg } }`, `msg = { seq, tick, at, text, from: { name, boatId, n, color } }`: the sender's first own boat (its name, id, boat number = race index as on the HUD, colour), or `spectator` with no boat. System lines (`sys: true`, no `from`) say when a boat joins, leaves, disconnects (kept for the grace period) or is removed after it.
 - **History:** the room keeps the last 50 (`CHAT_HISTORY`) and sends them in every `welcome` (`chat`), so a joiner or a reconnecting client sees recent messages.
 - **Client:** `src/chat-panel.js`, a collapsible box at the bottom left (above the touch helm on phones) with an unread count. Text is set with `textContent` only. Typing in it never steers (focused inputs are ignored by the helm keys, and its pointer/touch/key events stay in the panel). Local and worker modes have no chat panel.
+
+## Room telemetry (Mixpanel, EU)
+
+`apps/server/telemetry.js` sends server-side room telemetry to Mixpanel's EU ingestion API (`POST https://api-eu.mixpanel.com/import?strict=1`, project token as the basic-auth user with an empty password). It is **off unless `MIXPANEL_TOKEN` is set**; then `telemetryFromEnv()` returns a no-op and the tick loop does no extra work beyond one boolean check per slot.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MIXPANEL_TOKEN` | _(unset = off)_ | project token of the Mixpanel project (sailzone, EU). Runtime-only secret; never commit it |
+| `MIXPANEL_API_HOST` | `https://api-eu.mixpanel.com` | ingestion host (EU data residency) |
+| `MIXPANEL_PERF_INTERVAL_S` | `60` | one `room_perf` event per room per this many seconds (5–3600) |
+| `MIXPANEL_FLUSH_S` | `30` | how often queued events are sent |
+| `MIXPANEL_ENV` | `NODE_ENV` or `production` | `env` property on every event (use `dev-test` for tests) |
+
+Events (all `distinct_id` = `room:<room name>`, except `server_start` / `server_stop` = `server`):
+
+- `room_perf`, one per room per interval: `window_s`, `ticks`, `tick_hz`, `sim_time_ratio` (sim seconds per wall second; < 1 = behind real time), `tick_ms_*` (physics + field encode: min, mean, p50, p95, p99, max), `physics_ms_*`, `publish_ms_*` (encode + send to clients), `interval_ms_*` (broadcast to broadcast), `timer_lag_ms_*` (slot timer fired late), `overrun_count` / `overrun_pct` (tick work > 33.3 ms), `busy_pct`, `clients`, `clients_max`, `boats`, `boats_max`, `field_subscribers`, `field_ticks`, `out_bytes`, `out_frame_bytes`, `out_field_bytes`, `out_bytes_per_s`, `out_messages`, `out_messages_per_s`, `send_skips`, `loop_lag_*_ms` (process event-loop delay), `telemetry_queue`, `telemetry_dropped`.
+- `server_start`, `server_stop` (reason = signal), `room_created` (fixed), `room_closed` (reason `empty`).
+- `room_join` (WebSocket connected), `room_disconnect` (`session_s`, `close_code`, `reason` normal / going_away / abnormal / policy / other, `initialized`, `reconnect`, `boats_parked`).
+- `boat_join` (reason `spawn`), `boat_leave` (reason `remove`, `disconnect`, `grace_expired`).
+- `room_restart` (`reason`: `restart` (scenario restart command), `config`, `resize`, `vote`, `finished`, `timeLimit`, `join`; `kind`: `new_core` or `scenario`). One event per restart operation.
+- `config_commit` (`source`: `admin_api` or `client`; `reset` = the applied TOML is the Reset preset; `changed`; `restarted`). The startup preset and a new race re-applying the room's own TOML are not commits.
+
+No PII: `ip: "0"` (no Mixpanel geolocation), no names, no chat. A client gets a random `client_id` per WebSocket connection from the server; the client's reconnect token is never sent.
+
+Sending never blocks the tick loop: events queue in memory (at most 5000, newest dropped when full) and go out in batches of up to 2000. Network errors, 429 and 5xx are retried with exponential backoff and jitter (same `$insert_id`, so Mixpanel deduplicates); other 4xx drop the batch. On SIGTERM / SIGINT the server closes, then sends what is queued (up to 3 s) plus the partial `room_perf` window and `server_stop`.

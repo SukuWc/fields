@@ -44,6 +44,7 @@ import {
   GRACE_MS,
   Room,
 } from './room.js';
+import { telemetryFromEnv } from './telemetry.js';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -137,26 +138,32 @@ export function tomlFromBody(raw, contentType) {
   return { toml: text };
 }
 
-export function startServer({ port = 8787, host = '0.0.0.0', lockstep = false, fieldHz = FIELD_HZ, fieldTol = FIELD_TOL, graceMs = GRACE_MS, fixedRooms = [], staticDir = null, adminSecret = process.env.ADMIN_SECRET, adminGate = true, deflate = false, wtPort = 0, wtNames = null, rtcPortRange = null, rtcAnnounceIp = null, tls = null } = {}) {
+export function startServer({ port = 8787, host = '0.0.0.0', lockstep = false, fieldHz = FIELD_HZ, fieldTol = FIELD_TOL, graceMs = GRACE_MS, fixedRooms = [], staticDir = null, adminSecret = process.env.ADMIN_SECRET, adminGate = true, deflate = false, wtPort = 0, wtNames = null, rtcPortRange = null, rtcAnnounceIp = null, tls = null, telemetry = null } = {}) {
+  // Room telemetry to Mixpanel EU (apps/server/telemetry.js): no-op unless MIXPANEL_TOKEN is set.
+  const telem = telemetry || telemetryFromEnv();
   const secret = normalizeAdminSecret(adminSecret);
   const adminEnabled = !!secret;
   const rooms = new Map();
   // Each applied room config draws a wind schedule seed (room-config.js); log
   // it so a game can be replayed with wind_schedule_seed = [seed, 0].
   const logWindSeed = (room, w) => console.info(`room ${room.name}: wind schedule ${w.enabled ? 'on' : 'off'}, seed ${w.seed} (wind_schedule_seed = [${w.spec.join(', ')}])`);
-  for (const name of fixedRooms) {
-    const room = new Room(name, { lockstep, fieldHz, fieldTol, graceMs, persistent: true, adminGate, adminSecret: secret });
-    room.onWindSeed = logWindSeed;
-    // The sim exists and ticks from startup (even with no clients).
-    if (!lockstep) room._create({});
-    // Fixed remote rooms start on the shared Reset preset (live europe-1 baseline).
-    if (room.core) room.applyTomlConfig(room.defaultTomlConfig());
-    rooms.set(name, room);
-  }
   const root = staticDir ? path.resolve(staticDir) : null;
   const version = loadVersion(staticDir);
   // Stored with each recorded race (apps/server/replays.js).
   setReplayBuildVersion(version.sha || version.commit);
+  if (telem.enabled) telem.build = version.sha || version.commit || null;
+  telem.serverStart({ rooms: [...fixedRooms], version: version.sha || version.commit || null });
+  for (const name of fixedRooms) {
+    const room = new Room(name, { lockstep, fieldHz, fieldTol, graceMs, persistent: true, adminGate, adminSecret: secret });
+    room.telemetry = telem;
+    telem.roomCreated(room, { fixed: true });
+    room.onWindSeed = logWindSeed;
+    // The sim exists and ticks from startup (even with no clients).
+    if (!lockstep) room._create({});
+    // Fixed remote rooms start on the shared Reset preset (live europe-1 baseline).
+    if (room.core) room.applyTomlConfig(room.defaultTomlConfig(), { source: 'startup' });
+    rooms.set(name, room);
+  }
   const json = (res, code, body) => {
     res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
     res.end(JSON.stringify(body));
@@ -198,7 +205,7 @@ export function startServer({ port = 8787, host = '0.0.0.0', lockstep = false, f
         }
         const extracted = tomlFromBody(raw, req.headers['content-type']);
         if (extracted.error) return json(res, 400, { error: extracted.error });
-        const result = room.applyTomlConfig(extracted.toml);
+        const result = room.applyTomlConfig(extracted.toml, { source: 'admin_api' });
         if (result.error) return json(res, 400, { error: result.error });
         return json(res, 200, { ok: true, id: room.name, config: result.config });
       })().catch((e) => {
@@ -277,6 +284,8 @@ export function startServer({ port = 8787, host = '0.0.0.0', lockstep = false, f
     if (!room && fixedRooms.length) { ws.close(1008, 'no such room'); return; }
     if (!room) {
       room = new Room(name, { lockstep, fieldHz, fieldTol, graceMs, adminGate, adminSecret: secret });
+      room.telemetry = telem;
+      telem.roomCreated(room, { fixed: false });
       room.onWindSeed = logWindSeed;
       room.onDispose = (r) => { if (rooms.get(name) === r) rooms.delete(name); };
       rooms.set(name, room);
@@ -291,11 +300,11 @@ export function startServer({ port = 8787, host = '0.0.0.0', lockstep = false, f
       try { room.message(ws, m); } catch (e) { console.error('room', name, e); }
     });
     // An empty room stays for graceMs (Room.leave), then onDispose drops it.
-    ws.on('close', () => room.leave(ws));
+    ws.on('close', (code) => room.leave(ws, { code }));
   });
   return new Promise((resolve) => {
     server.listen(port, host, () => wtReady.then(() => resolve({
-      port: server.address().port, rooms, version,
+      port: server.address().port, rooms, version, telemetry: telem,
       close: () => new Promise((r) => { for (const c of wss.clients) c.terminate(); for (const room of rooms.values()) { room.graceMs = 0; room.persistent = false; room._dispose(); room.stop(); } wss.close(); if (wt) wt.close(); server.close(() => r()); }),
     })));
   });
@@ -350,7 +359,7 @@ if (isMain) {
       stopping = true;
       console.info(`${sig}: shutting down`);
       setTimeout(() => process.exit(0), 5000).unref();
-      s.close().then(() => process.exit(0));
+      s.close().then(() => s.telemetry.shutdown(sig, 3000)).then(() => process.exit(0), () => process.exit(0));
     });
   }
   console.info(`sim server listening on ${tls ? 'wss' : 'ws'}://localhost:${s.port}${arg('lockstep', false) ? ' (lockstep)' : ''}`);
