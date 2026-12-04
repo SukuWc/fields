@@ -39,7 +39,7 @@ export const SIM_FILES = [
 ];
 
 const DISPLAY_FILES = [
-  'apps/server/frame-times.js', 'apps/server/transport.js', 'src/boat-trails.js', 'src/field-codec.js', 'src/wire-codec.js',
+  'apps/server/frame-times.js', 'apps/server/telemetry.js', 'apps/server/transport.js', 'src/boat-trails.js', 'src/field-codec.js', 'src/wire-codec.js',
   'src/boat-stats.js', 'src/fieldPainter.js', 'src/flow-tracers.js', 'src/instrument-chart.js',
   'src/instrument-readout.js', 'src/ladder-lines.js', 'src/row-outline.js', 'src/scene-build.js',
   'src/scene-state.js', 'src/svg-chart.js',
