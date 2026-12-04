@@ -27,7 +27,7 @@ import {
   RaceResults,
 } from './finish.js';
 import { setupTestRace, TEST_RACE_LAYOUT } from './race-bot.js';
-import { setupBotCourse } from './course-bot.js';
+import { setupBotCourse, setupBotStart } from './course-bot.js';
 import { setupBoundaryTest } from './boundary-scenario.js';
 import { chargePendingPenalty, PENALTY_MANEUVER_WINDOW_S } from './rules.js';
 import {
@@ -798,6 +798,29 @@ export function buildScenarios(sim) {
     nameMarks(sim.course, null);
   };
   scenarios[26].frames[1] = () => {
+    sim.emit({ type: 'view', follow: true });
+    sim.emit({ type: 'view', zoom: 70 });
+  };
+
+  // One computer player with a start sequence (course-bot.js, M3 starts):
+  // scenario 26's course plus a start line and a compressed start sequence.
+  // Before the gun the bot holds in the pre-start box below the line, then
+  // times its approach to cross shortly after the gun. Spectator only.
+  scenarios[27] = makeScenario(
+    "Computer player: start sequence, windward mark and finish",
+    "One boat sailed by a computer player, with the wind from +Y and a compressed start sequence (warning −1:00, preparatory −0:48, one minute −0:12, start 0:00). Before the gun the bot holds in the pre-start box below the start line, reaching back and forth roughly parallel to the line. It estimates its time to the line from the distance of its bow to the line and its speed toward the line, and starts a timed approach, close-hauled toward the middle of the line, so that it crosses shortly after the gun. If it is OCS it bears away back below the line and starts again. After a valid start it sails the course of scenario 26: windward mark 1 to port, then downwind through the finish line, and parks head to wind. No keys are bound (you watch). Best in dev mode (uniform wind): set dev_mode = true in the room settings."
+  );
+  scenarios[27].frames[0] = () => {
+    const r = setupBotStart(sim);
+    sim.players.push(r.boat);
+    sim.marks.push(...r.marks);
+    sim.startSequence = r.seq;
+    sim.course = r.course;
+    sim.raceResults = r.results;
+    sim.raceBots = [r.bot];
+    nameMarks(sim.course, sim.startSequence);
+  };
+  scenarios[27].frames[1] = () => {
     sim.emit({ type: 'view', follow: true });
     sim.emit({ type: 'view', zoom: 70 });
   };
