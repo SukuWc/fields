@@ -184,6 +184,14 @@ export class CourseBot {
     this.tacks = 0;
     this.gybes = 0;
     this.reason = null;      // why the last tack / gybe happened (tests, tutorial later)
+    this.aim = null;         // current aim point { x, y } (scene state: boats[i].aim), null when parked / stopped
+  }
+
+  // The point the bot is steering for now, or null (parked after the
+  // finish, stopped by the user, no course target).
+  aimPoint() {
+    if (this.stopped || !this.aim) return null;
+    return this.aim;
   }
 
   boat() {
@@ -238,6 +246,7 @@ export class CourseBot {
   // rounding: inside the rounding phase, steer straight at the waypoint
   // (clamped to the sailable TWA range) and never tack / gybe on a layline.
   sailTo(sim, b, aim, { rounding = false } = {}) {
+    this.aim = { x: aim.x, y: aim.y };
     const p = { x: b.x, y: b.y };
     const wind = this.windFrom(sim, b);
     const f = windFrame(wind);
@@ -308,9 +317,9 @@ export class CourseBot {
     const b = this.boat();
     const course = sim.course;
     const results = sim.raceResults;
-    if (results && results.isFinished(b)) return this.parkStep(sim, b);
+    if (results && results.isFinished(b)) { this.aim = null; return this.parkStep(sim, b); }
     const tgt = nextCourseTarget(course, b);
-    if (!tgt) return;
+    if (!tgt) { this.aim = null; return; }
     const p = { x: b.x, y: b.y };
 
     // Mark rounding: approach the side waypoint; close to it, carry on to

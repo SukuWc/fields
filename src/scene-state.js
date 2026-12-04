@@ -14,7 +14,9 @@
 //          vx, vy, w (ghost prediction, 1e-3)
 //          gh: 1 on a finish ghost (finish-ghost.js: finished, no wake,
 //          no collisions, no rules), 2 on a penalty ghost (penalty-ghost.js:
-//          two or more unserved penalties, same ghost), absent otherwise
+//          two or more unserved penalties, same ghost)
+//          aim: [x, y] computer-player aim point (course-bot.js), bl: its leg
+//          ('upwind' | 'reach' | 'downwind' | 'round'); bot boats only, absent otherwise
 //          gw: seconds into the penalty-ghost wind-up (0..2, 1e-2; not a
 //          ghost yet), absent otherwise; drawn flashing (finish-ghost.js
 //          ghostDrawn)
@@ -209,6 +211,25 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
     s.boats[i].next_mark_dist_m = Number.isFinite(st.legM) ? st.legM : null;
     s.boats[i].to_finish_m = Number.isFinite(st.toFinishM) ? st.toFinishM : null;
   });
+  // Computer-player aim point (course-bot.js): aim: [x, y] (0.1 m) and bl:
+  // leg / mode ('upwind' | 'reach' | 'downwind' | 'round') on boats sailed by
+  // a CourseBot while it has an aim; absent for human boats, parked or
+  // stopped bots. Drawn by the client when the Dev setting bot_aim_point is on.
+  if (sim.raceBots && sim.raceBots.length) {
+    const byId = new Map();
+    for (const bot of sim.raceBots) {
+      if (!bot || typeof bot.aimPoint !== 'function') continue;
+      const a = bot.aimPoint();
+      if (a && Number.isFinite(a.x) && Number.isFinite(a.y)) byId.set(bot.boatId, bot);
+    }
+    if (byId.size) racing.forEach((b, i) => {
+      const bot = byId.get(b.boatId);
+      if (!bot) return;
+      const a = bot.aimPoint();
+      s.boats[i].aim = [Math.round(a.x * 10) / 10, Math.round(a.y * 10) / 10];
+      if (bot.leg) s.boats[i].bl = bot.leg;
+    });
+  }
   // Boat trails (boat-trails.js): sim time, scenario epoch, own boat colours.
   s.ts = sim.rulesTime;
   s.ep = sim.epoch || 0;

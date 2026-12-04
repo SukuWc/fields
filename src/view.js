@@ -21,6 +21,7 @@ export class View {
     this.show_rule_labels = true;
     this.show_fields = false;
     this.show_ladder = true;
+    this.bot_aim_point = true;
     // Drawn-layline half-angle corrections (degrees). Dev TOML only.
     this.layline_upwind_corr_deg = 0;
     this.layline_downwind_corr_deg = 0;
@@ -63,6 +64,7 @@ export class View {
 
   input_show_fields(e) { this.show_fields = e; }
   input_show_ladder(e) { this.show_ladder = !!e; }
+  input_bot_aim_point(e) { this.bot_aim_point = !!e; }
   input_layline_corr(up, down) {
     this.layline_upwind_corr_deg = Number.isFinite(up) ? up : 0;
     this.layline_downwind_corr_deg = Number.isFinite(down) ? down : 0;

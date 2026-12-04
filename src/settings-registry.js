@@ -99,6 +99,8 @@ export const SETTINGS = [
   // this browser (fields.devConfig), never in the URL.
   { id: 'show_field', scope: 'player', panel: 'dev', control: false, type: 'bool', default: true, subscription: 'flow' },
   { id: 'ladder', scope: 'player', panel: 'dev', control: false, type: 'bool', default: true },
+  // Computer-player aim point overlay (scene-build.js botAimGuides): crosshair + dashed line, bot boats only.
+  { id: 'bot_aim_point', scope: 'player', panel: 'dev', control: false, type: 'bool', default: true },
   // Drawn-layline half-angle corrections (degrees). Client draw only; Rule 13 untouched.
   { id: 'laylineUpwindCorr', scope: 'player', panel: 'dev', control: false, type: 'number', default: LAYLINE_UPWIND_CORR_DEG_DEFAULT, min: LAYLINE_CORR_DEG_LIMITS.min, max: LAYLINE_CORR_DEG_LIMITS.max },
   { id: 'laylineDownwindCorr', scope: 'player', panel: 'dev', control: false, type: 'number', default: LAYLINE_DOWNWIND_CORR_DEG_DEFAULT, min: LAYLINE_CORR_DEG_LIMITS.min, max: LAYLINE_CORR_DEG_LIMITS.max },
