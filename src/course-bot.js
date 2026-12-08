@@ -44,9 +44,9 @@ import { boatTrueWind } from './wind.js';
 import { BEST_VMG_UPWIND_DEG, BEST_VMG_DOWNWIND_DEG } from './boat-draw.js';
 import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
-import { pendingPenaltyCount } from './rules.js';
+import { pendingPenaltyCount, boatClearance } from './rules.js';
 import { racingBoats } from './finish-ghost.js';
-import { snapshot, keepClearThreat, avoidAction, wouldTackInto, markRoomOffset } from './bot-rules.js';
+import { snapshot, keepClearThreat, avoidAction, wouldTackInto, markRoomOffset, SLOW_WITHIN_S } from './bot-rules.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
 export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
@@ -97,8 +97,11 @@ export const URGENT_CONFLICT_S = 1.5;
 // rebuild the rounding waypoints from where she is.
 export const ROUND_MAX_S = 20;
 export const ROUND_REENTER_M = 4;
+export const ROUND_BACK_M = 14;
 // Pre-start: a boat observed ahead in her lane: hold this much deeper and ease.
 export const HOLD_DEEPER_M = 5;
+// Penalty turn only once no other boat is this close (hull to hull, m).
+export const PENALTY_CLEAR_M = 3;
 
 const DEG = 180 / Math.PI;
 
@@ -635,7 +638,10 @@ export class CourseBot {
       if (b.penalty_turn) { this.leg = 'penalty'; return; }
       this.penaltyActive = false;
       this.target = b.autopilot_heading_target;
-    } else if (!finished && this.target !== null && pendingPenaltyCount(b) > 0 && !b.penalty_turn && !this.checkUser()) {
+    } else if (!finished && this.target !== null && pendingPenaltyCount(b) > 0 && !b.penalty_turn && !this.checkUser()
+      && !this.boatAlongside(sim, b)) {
+      // (Not while another boat is alongside: she sails clear first, so the
+      // turn does not hit her again.)
       this.releaseDepower(b);
       this.driver.penaltyTurn(this.tackSign(b) > 0 ? 'cw' : 'ccw');
       this.penaltyActive = true;
@@ -698,6 +704,12 @@ export class CourseBot {
     this.depoweredByBot = false;
   }
 
+  // Another racing boat within PENALTY_CLEAR_M (hull to hull).
+  boatAlongside(sim, b) {
+    for (const o of this.otherBoats(sim, b)) if (boatClearance(b, o) < PENALTY_CLEAR_M) return true;
+    return false;
+  }
+
   speedOf(b) {
     const v = b.physics_model && b.physics_model.getLinearVelocity ? b.physics_model.getLinearVelocity() : { x: 0, y: 0 };
     return DMath.hypot(v.x, v.y);
@@ -709,6 +721,17 @@ export class CourseBot {
     const threat = keepClearThreat(me, snaps, wind);
     if (!threat) return null;
     if (urgentOnly && threat.t > URGENT_CONFLICT_S) return null;
+    // Holding before the start: keep clear by turning back (bear away and
+    // gybe) inside her own box, not by ducking on across into the next one.
+    if (this.startPhase === 'hold' && sim.startSequence) {
+      const line = sim.startSequence.line;
+      if (!this.holdGybe) { this.holdDir = -(this.holdDir || 1); this.holdGybe = true; }
+      this.avoiding = { kind: 'avoid-hold', rule: threat.rule, other: threat.other.id, t: threat.t };
+      this.avoidCount++;
+      this.leg = 'avoid-hold';
+      if (threat.t <= SLOW_WITHIN_S) this._depower = true;
+      return this.twaAlongLine(line, this.holdDir, START_GYBE_TWA_DEG, wind);
+    }
     const upwind = Math.abs(b.twa) < 90;
     const act = avoidAction(me, threat, s, wind, {
       upwind, planTwa: plan,
@@ -837,10 +860,18 @@ export class CourseBot {
       // Rule 18: wider while a nearby boat is entitled to mark-room.
       const extra = this.rules ? markRoomOffset(b, this.otherBoats(sim, b), tgt.at) : 0;
       this.markRoomExtra = extra;
-      const from = this.roundFrom && DMath.hypot(this.roundFrom.x - tgt.at.x, this.roundFrom.y - tgt.at.y) > 1 ? this.roundFrom : tgt.prev;
-      const side = sideWaypoint({ ...tgt, prev: from }, ROUND_OFFSET_M + extra);
+      const side = sideWaypoint(tgt, ROUND_OFFSET_M + extra);
       const beyond = beyondWaypoint(tgt);
-      const enter = this.roundFrom ? ROUND_REENTER_M : ROUND_ENTER_M;
+      // Rebuilt rounding: first back to an approach point ROUND_BACK_M before
+      // the side waypoint on the incoming leg, then a normal rounding.
+      if (this.roundFrom && !this.rounding) {
+        const prev = tgt.prev || tgt.at;
+        const lx = prev.x - tgt.at.x, ly = prev.y - tgt.at.y, ll = DMath.hypot(lx, ly) || 1;
+        const back = { x: side.x + lx / ll * ROUND_BACK_M, y: side.y + ly / ll * ROUND_BACK_M };
+        if (DMath.hypot(back.x - p.x, back.y - p.y) <= ROUND_REENTER_M) this.roundFrom = null;
+        else return this.sailTo(sim, b, back);
+      }
+      const enter = ROUND_ENTER_M;
       if (!this.rounding && DMath.hypot(side.x - p.x, side.y - p.y) <= enter) { this.rounding = true; this.roundStart = this.steps; }
       if (this.rounding) {
         return this.sailTo(sim, b, beyond, { rounding: true, sidePt: side, sideSign: tgt.side === PORT ? 1 : -1 });
