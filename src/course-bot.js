@@ -307,6 +307,7 @@ export class CourseBot {
     this.holdMinM = opts.holdMinM || START_HOLD_MIN_M;
     this.holdMaxM = opts.holdMaxM || START_HOLD_MAX_M;
     this.startDelayS = opts.startDelayS || 0;
+    this.holdPeriodS = opts.holdPeriodS || 0;   // > 0: synchronised parallel-lane holding
     this.rules = opts.rules !== false;
     this.avoiding = null;    // M4: current avoidance { kind, rule, other } or null
     this.avoidCount = 0;     // steps spent avoiding
@@ -524,7 +525,14 @@ export class CourseBot {
     this.startPhase = 'hold';
     this.leg = 'start-hold';
     const h = holdDecision(this.holdDir, alongMid, below, { halfM: this.boxHalfM, minM: this.holdMinM, maxM: this.holdMaxM });
-    if (h.dir !== (this.holdDir || 1) && !this.holdGybe) {
+    // Several boats (scenario 28): hold in parallel lanes. Every bot with the
+    // same holdPeriodS reads the same start clock, so they all reach the same
+    // way on the same tack and turn back together: they never meet head-on
+    // along the line. Direction flips every holdPeriodS / 2 of time to the gun.
+    if (this.holdPeriodS > 0) h.dir = Math.floor(ttg / (this.holdPeriodS / 2)) % 2 === 0 ? 1 : -1;
+    // Too deep below the line: turn back by tacking (toward the line), not
+    // by gybing (which drops her further toward the bottom wall).
+    if (h.dir !== (this.holdDir || 1) && !this.holdGybe && below <= this.holdMaxM) {
       // Turn back by bearing away and gybing (through dead downwind), which
       // drops her a little further below the line; a tack would carry her
       // toward it.
@@ -762,10 +770,12 @@ export function setupBotStart(sim, L = BOT_START_LAYOUT) {
 // meet again at the windward mark (Rule 18) and on the run.
 export const BOT_RULES_LAYOUT = {
   ...BOT_START_LAYOUT,
+  // Lanes 16 m apart; each bot starts 9 m on the pin side of its lane middle,
+  // so its synchronised reach (about 18 m each way) swings round the middle.
   bots: [
-    { x: 16, y: -84, twa: 60, holdCenterM: 16, boxHalfM: 5 },
-    { x: -16, y: -84, twa: -60, holdCenterM: -16, boxHalfM: 5 },
-    { x: 0, y: -82, twa: 60, holdCenterM: 0, boxHalfM: 4, holdMinM: 10, holdMaxM: 14, startDelayS: 2 },
+    { x: 7, y: -84, twa: 85, holdCenterM: 16, holdPeriodS: 16 },
+    { x: -25, y: -84, twa: 85, holdCenterM: -16, holdPeriodS: 16 },
+    { x: -9, y: -84, twa: 85, holdCenterM: 0, holdPeriodS: 16, startDelayS: 2 },
   ],
 };
 
