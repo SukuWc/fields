@@ -1,0 +1,202 @@
+// Rules-aware computer player (M4): the keep-clear brain CourseBot
+// (course-bot.js) asks every step before it steers for the course.
+//
+// DOM-free and deterministic (DMath, no randomness). It does not decide
+// right of way itself: it predicts both boats a few seconds ahead on their
+// current velocities (straight lines, headings unchanged), and asks the
+// rules engine (rules.js evaluateSectionA: Rules 10, 11, 12, 13 with the
+// same hull geometry the sim judges with) who must keep clear at the
+// predicted moment they get close. Only the keep-clear boat acts; a
+// right-of-way boat holds her course (Rule 16 limits her changes).
+//
+// Prediction: sample t = 0 .. AVOID_HORIZON_S every AVOID_STEP_S; each boat
+// is a proxy { x, y, hull_angle, tacking, _ruleHull } translated by v·t.
+// A conflict is the first sample whose hull clearance is under
+// AVOID_SAFE_M. Right of way is read at that sample (rules.js decides).
+//
+// Avoiding (avoidAction):
+//   Rule 10 / 13 / both keep clear, upwind: duck, i.e. steer for a point
+//     DUCK_BEHIND_M behind her stern on the current tack (never above
+//     close-hauled); if that needs more than DUCK_MAX_TWA_DEG, tack instead
+//     when the tack is safe (wouldTackInto), else bear away to DUCK_MAX.
+//   Rule 10 / 13 downwind: steer behind her stern too, clamped to the gybe.
+//   Rule 11 (windward) / 12 (clear astern): head up (PINCH_TWA_DEG upwind,
+//     HEAD_UP_DOWNWIND_TWA_DEG downwind) toward a point to windward of her,
+//     and depower (ease the sails) if the conflict is under SLOW_WITHIN_S.
+// Rule 13: wouldTackInto() predicts the boat on the other tack and refuses
+// a tack that puts her within AVOID_SAFE_M of another boat.
+// Rule 18: markRoomOffset() widens the rounding offset while a nearby boat
+// is entitled to mark-room (rules.js isMarkRoomEntitled) and she is not.
+
+import { DMath } from './det-math.js';
+import {
+  evaluateSectionA, hullVerticesWorld, polygonClearance, isMarkRoomEntitled,
+  BOAT_LENGTH_M, RULE18_ZONE_M,
+} from './rules.js';
+
+export const AVOID_HORIZON_S = 6;
+export const AVOID_STEP_S = 0.25;
+export const AVOID_SAFE_M = 3;          // wanted hull clearance
+export const DUCK_BEHIND_M = 7;         // aim this far behind her stern
+export const DUCK_MAX_TWA_DEG = 110;    // bear away no further than this to duck
+export const PINCH_TWA_DEG = 36;        // windward / astern, upwind: head up
+export const HEAD_UP_DOWNWIND_TWA_DEG = 120;
+export const SLOW_WITHIN_S = 2.5;       // depower when the conflict is this close
+export const TACK_CHECK_S = 5;          // Rule 13 look-ahead for a planned tack
+export const MARK_ROOM_EXTRA_M = 7;     // Rule 18: extra rounding offset when giving room
+
+const DEG = 180 / Math.PI;
+
+function wrap180(d) {
+  return ((((d + 180) % 360) + 360) % 360) - 180;
+}
+
+// Velocity { vx, vy } of a boat (physics body), or of a plain object.
+export function boatVelocity(b) {
+  if (b && b.physics_model && typeof b.physics_model.getLinearVelocity === 'function') {
+    const v = b.physics_model.getLinearVelocity();
+    return { vx: v.x, vy: v.y };
+  }
+  return { vx: (b && b.vx) || 0, vy: (b && b.vy) || 0 };
+}
+
+// Snapshot of a boat for prediction: position, heading, velocity, world hull.
+export function snapshot(b, override = {}) {
+  const v = boatVelocity(b);
+  const hull = Array.isArray(b._ruleHull) ? b._ruleHull : hullVerticesWorld(b);
+  return {
+    id: b.boatId != null ? b.boatId : b.id,
+    x: b.x, y: b.y, hull_angle: b.hull_angle,
+    tacking: !!b.tacking, tackingOnto: b.tackingOnto || null,
+    vx: v.vx, vy: v.vy, hull,
+    ...override,
+  };
+}
+
+// The snapshot rotated about its centre to heading h with speed |v| along it
+// (a boat that has just tacked / gybed onto h).
+export function turnedSnapshot(s, h) {
+  const da = h - s.hull_angle;
+  const c = DMath.cos(da), sn = DMath.sin(da);
+  const hull = s.hull.map((p) => {
+    const dx = p.x - s.x, dy = p.y - s.y;
+    return { x: s.x + dx * c - dy * sn, y: s.y + dx * sn + dy * c };
+  });
+  const speed = DMath.hypot(s.vx, s.vy);
+  return { ...s, hull_angle: h, hull, vx: DMath.sin(h) * speed, vy: -DMath.cos(h) * speed, tacking: false };
+}
+
+// Proxy the rules engine can judge: the snapshot moved along v for t s.
+export function proxyAt(s, t) {
+  const dx = s.vx * t, dy = s.vy * t;
+  return {
+    boatId: s.id, x: s.x + dx, y: s.y + dy, hull_angle: s.hull_angle,
+    tacking: s.tacking, tackingOnto: s.tackingOnto,
+    _ruleHull: s.hull.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+  };
+}
+
+// First predicted conflict between snapshots me and other: { t, clearance,
+// me, other } (proxies at that time), or null.
+export function predictConflict(me, other, { horizon = AVOID_HORIZON_S, step = AVOID_STEP_S, safe = AVOID_SAFE_M } = {}) {
+  const n = Math.round(horizon / step);
+  for (let i = 0; i <= n; i++) {
+    const t = i * step;
+    const a = proxyAt(me, t), b = proxyAt(other, t);
+    const c = polygonClearance(a._ruleHull, b._ruleHull);
+    if (c < safe) return { t, clearance: c, me: a, other: b };
+  }
+  return null;
+}
+
+// Who keeps clear between two proxies under Rules 10–13 (rules.js):
+// { rule, giveWay: 'me' | 'other' | 'both' } or null (no rule applies).
+export function keepClearAt(meP, otherP, windFromDeg) {
+  const wind = () => ({ direction: windFromDeg });
+  const r = evaluateSectionA(meP, otherP, wind);
+  if (!r) return null;
+  if (r.bothGiveWay) return { rule: r.rule, giveWay: 'both' };
+  return { rule: r.rule, giveWay: r.giveWay === meP ? 'me' : 'other' };
+}
+
+// The most urgent conflict in which `me` must keep clear: { other, t,
+// clearance, rule, at } or null. others: snapshots of the other racing boats.
+export function keepClearThreat(me, others, windFromDeg, opts) {
+  let best = null;
+  for (const o of others) {
+    const c = predictConflict(me, o, opts);
+    if (!c) continue;
+    const k = keepClearAt(c.me, c.other, windFromDeg);
+    if (!k || k.giveWay === 'other') continue;
+    if (!best || c.t < best.t) best = { other: o, t: c.t, clearance: c.clearance, rule: k.rule, both: k.giveWay === 'both' };
+  }
+  return best;
+}
+
+// Rule 13: would a tack / gybe onto heading h bring her within the safe
+// clearance of another boat in the next TACK_CHECK_S?
+export function wouldTackInto(me, h, others, opts = {}) {
+  const turned = turnedSnapshot(me, h);
+  for (const o of others) {
+    if (predictConflict(turned, o, { horizon: TACK_CHECK_S, safe: AVOID_SAFE_M + 1, ...opts })) return true;
+  }
+  return false;
+}
+
+// Signed TWA of the direction from p to t (+ = port tack toward it).
+function twaToward(p, t, windFromDeg) {
+  const h = DMath.atan2(t.x - p.x, -(t.y - p.y));
+  return wrap180(windFromDeg - h * DEG + 90);
+}
+
+// Point `behind` metres astern of a snapshot's stern (along her heading).
+export function sternPoint(o, behind = DUCK_BEHIND_M) {
+  const fx = DMath.sin(o.hull_angle), fy = -DMath.cos(o.hull_angle);
+  const d = BOAT_LENGTH_M / 2 + behind;
+  return { x: o.x - fx * d, y: o.y - fy * d };
+}
+
+// What to do about a threat: { twa, aim, depower, tack, kind }.
+// s: current tack (+1 port, −1 starboard); upwind: on a beat (|TWA| < 90).
+// canTack(): Rule 13 check for a tack onto the other side.
+export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false } = {}) {
+  const o = threat.other;
+  const rule = threat.rule;
+  const p = { x: me.x, y: me.y };
+  if (rule === 'Rule 11' || rule === 'Rule 12') {
+    // Same tack: head up to windward of her, slow down if close.
+    const wx = DMath.cos(windFromDeg / DEG), wy = DMath.sin(windFromDeg / DEG);
+    const aim = { x: o.x + wx * 8, y: o.y + wy * 8 };
+    const mag = upwind ? PINCH_TWA_DEG : HEAD_UP_DOWNWIND_TWA_DEG;
+    return { kind: rule === 'Rule 11' ? 'avoid-11' : 'avoid-12', twa: s * mag, aim, depower: threat.t <= SLOW_WITHIN_S, tack: false };
+  }
+  // Rule 10 / 13 / both keep clear: pass behind her.
+  const aim = sternPoint(o);
+  let beta = twaToward(p, aim, windFromDeg);
+  if (upwind) {
+    // Stay on this tack, never above close-hauled.
+    let mag = s * beta > 0 ? Math.abs(beta) : 180;
+    if (mag > DUCK_MAX_TWA_DEG) {
+      if (canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
+      mag = DUCK_MAX_TWA_DEG;
+    }
+    mag = Math.max(mag, 50);
+    return { kind: rule === 'Rule 13' ? 'avoid-13' : 'avoid-10', twa: s * mag, aim, depower: threat.t <= SLOW_WITHIN_S && mag >= DUCK_MAX_TWA_DEG, tack: false };
+  }
+  let mag = s * beta > 0 ? Math.abs(beta) : 175;
+  mag = Math.min(Math.max(mag, 60), 175);
+  return { kind: rule === 'Rule 13' ? 'avoid-13' : 'avoid-10', twa: s * mag, aim, depower: false, tack: false };
+}
+
+// Rule 18: extra rounding offset (m) while a boat near me is entitled to
+// mark-room and I am not; 0 otherwise. mark: { x, y } the mark she rounds.
+export function markRoomOffset(meBoat, otherBoats, mark) {
+  if (!mark || isMarkRoomEntitled(meBoat)) return 0;
+  const dMe = DMath.hypot(meBoat.x - mark.x, meBoat.y - mark.y);
+  if (dMe > RULE18_ZONE_M + 2 * BOAT_LENGTH_M) return 0;
+  for (const o of otherBoats) {
+    if (!isMarkRoomEntitled(o)) continue;
+    if (DMath.hypot(o.x - meBoat.x, o.y - meBoat.y) <= RULE18_ZONE_M) return MARK_ROOM_EXTRA_M;
+  }
+  return 0;
+}

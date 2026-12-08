@@ -44,6 +44,9 @@ import { boatTrueWind } from './wind.js';
 import { BEST_VMG_UPWIND_DEG, BEST_VMG_DOWNWIND_DEG } from './boat-draw.js';
 import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
+import { pendingPenaltyCount } from './rules.js';
+import { racingBoats } from './finish-ghost.js';
+import { snapshot, keepClearThreat, avoidAction, wouldTackInto, markRoomOffset } from './bot-rules.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
 export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
@@ -291,8 +294,24 @@ export function approachTack(alongFromMid, bowDistM, lineLen, currentTack = 1, {
 
 export class CourseBot {
   // opts: { sim }
+  // M3 start options (scenario 28 staggers several bots): holdCenterM (box
+  // middle along the line from its middle, + = committee end), boxHalfM,
+  // holdMinM / holdMaxM (box depth below the line), startDelayS (extra
+  // wanted delay after the gun). rules: M4 keep-clear brain (default on).
   constructor(boat, opts = {}) {
     this.boatId = boat.boatId;
+    this.holdCenterM = opts.holdCenterM || 0;
+    this.boxHalfM = opts.boxHalfM || START_BOX_HALF_M;
+    this.holdMinM = opts.holdMinM || START_HOLD_MIN_M;
+    this.holdMaxM = opts.holdMaxM || START_HOLD_MAX_M;
+    this.startDelayS = opts.startDelayS || 0;
+    this.rules = opts.rules !== false;
+    this.avoiding = null;    // M4: current avoidance { kind, rule, other } or null
+    this.avoidCount = 0;     // steps spent avoiding
+    this.penalties = 0;      // penalty turns started
+    this.penaltyActive = false;
+    this.depoweredByBot = false;
+    this.tackRefused = 0;    // Rule 13: planned tacks postponed
     this.driver = new BotDriver(opts.sim, boat.boatId);
     this.stopped = false;
     this.target = null;      // last aht sent
@@ -315,6 +334,7 @@ export class CourseBot {
   }
 
   set(twa) {
+    if (this._planning) { this._plan = twa; return; }
     this.target = wrap180(-twa);
     this.driver.setHeadingTarget(this.target);
   }
@@ -446,7 +466,7 @@ export class CourseBot {
     const p = { x: b.x, y: b.y };
     const status = seq.statusOf(b);
     const below = -line.side(p);                  // > 0 pre-start side
-    const alongMid = line.along(p) - line.len / 2;
+    const alongMid = line.along(p) - line.len / 2 - this.holdCenterM;
 
     if (status === 'ocs') {
       // OCS: bear away back below the line (whole hull on the pre-start side).
@@ -469,7 +489,7 @@ export class CourseBot {
     // turning up to close-hauled, so its bow distance grows for a moment).
     // Not while she is in a holding gybe (head pointing away from the line).
     const settledReach = !this.holdGybe && Math.abs(b.twa) <= START_APPROACH_MAX_TWA_DEG;
-    if (!this.approaching && (settledReach || ttg <= 0) && shouldStartApproach(ttg, ttl)) {
+    if (!this.approaching && (settledReach || ttg <= 0) && shouldStartApproach(ttg, ttl, START_TARGET_AFTER_GUN_S + this.startDelayS)) {
       this.approaching = true;
       this.approachTack = approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
     }
@@ -488,7 +508,7 @@ export class CourseBot {
     // Holding in the pre-start box.
     this.startPhase = 'hold';
     this.leg = 'start-hold';
-    const h = holdDecision(this.holdDir, alongMid, below);
+    const h = holdDecision(this.holdDir, alongMid, below, { halfM: this.boxHalfM, minM: this.holdMinM, maxM: this.holdMaxM });
     if (h.dir !== (this.holdDir || 1) && !this.holdGybe) {
       // Turn back by bearing away and gybing (through dead downwind), which
       // drops her a little further below the line; a tack would carry her
@@ -499,8 +519,8 @@ export class CourseBot {
     // Side walls: turn back before them.
     const halfW = sim.map.width / 2 - 2;
     if (Math.abs(p.x) > halfW - START_BOX_WALL_M && Math.sign(p.x) === Math.sign(line.tx) * h.dir) this.holdDir = -h.dir;
-    const holdU = this.holdDir * START_BOX_HALF_M;
-    const holdBelow = Math.min(Math.max(below, START_HOLD_MIN_M), START_HOLD_MAX_M);
+    const holdU = this.holdCenterM + this.holdDir * this.boxHalfM;
+    const holdBelow = Math.min(Math.max(below, this.holdMinM), this.holdMaxM);
     this.aim = this.linePoint(line, holdU, holdBelow);
     if (this.holdGybe) {
       // Done once she sails on the new side within the holding angles.
@@ -522,12 +542,98 @@ export class CourseBot {
   }
 
   step() {
-    if (this.stopped || this.checkUser()) return;
+    if (this.stopped) return;
     const sim = this.driver.sim;
     const b = this.boat();
-    const course = sim.course;
+    if (!b) return;
     const results = sim.raceResults;
-    if (results && results.isFinished(b)) { this.aim = null; return this.parkStep(sim, b); }
+    const finished = !!(results && results.isFinished(b));
+    // Penalty (M4): the sim charged her (rules.js pending penalty): take the
+    // 360° penalty turn with the same Q / E command a human uses, then sail
+    // on from the heading the boat's autopilot resumes.
+    if (this.penaltyActive) {
+      if (b.penalty_turn) { this.leg = 'penalty'; return; }
+      this.penaltyActive = false;
+      this.target = b.autopilot_heading_target;
+    } else if (!finished && this.target !== null && pendingPenaltyCount(b) > 0 && !b.penalty_turn && !this.checkUser()) {
+      this.releaseDepower(b);
+      this.driver.penaltyTurn(this.tackSign(b) > 0 ? 'cw' : 'ccw');
+      this.penaltyActive = true;
+      this.penalties++;
+      this.leg = 'penalty';
+      return;
+    }
+    if (this.checkUser()) return;
+    if (finished) { this.aim = null; this.releaseDepower(b); return this.parkStep(sim, b); }
+    // Course / start decision first (planned, not sent), then the M4
+    // keep-clear brain may change it, then it is sent once.
+    this._planning = true;
+    this._plan = null;
+    try {
+      this.courseStep(sim, b);
+    } finally {
+      this._planning = false;
+    }
+    let plan = this._plan;
+    if (this.rules) plan = this.rulesStep(sim, b, plan);
+    if (plan !== null) this.set(plan);
+  }
+
+  // Other racing boats (not finish / penalty ghosts) as prediction snapshots.
+  otherBoats(sim, b) {
+    const out = [];
+    for (const o of racingBoats(sim.players || [])) if (o !== b && Number.isFinite(o.x)) out.push(o);
+    return out;
+  }
+
+  releaseDepower(b) {
+    if (this.depoweredByBot && b.depowered) this.driver.apply({ type: 'depower', boatId: this.boatId });
+    this.depoweredByBot = false;
+  }
+
+  // M4 (bot-rules.js): keep clear of boats she must keep clear of (Rules
+  // 10–13, decided by rules.js on the predicted positions), and do not tack
+  // into another boat's path (Rule 13). Returns the TWA to send.
+  rulesStep(sim, b, plan) {
+    const others = this.otherBoats(sim, b);
+    this.avoiding = null;
+    if (!others.length || plan === null) { this.releaseDepower(b); return plan; }
+    const wind = this.windFrom(sim, b);
+    const me = snapshot(b);
+    const snaps = others.map((o) => snapshot(o));
+    const s = this.tackSign(b);
+    // Rule 13: a planned tack / gybe onto the other side that would put her
+    // in another boat's path waits.
+    if (plan * s < 0 && !b.tacking) {
+      const h = headingForTwa(plan, wind);
+      if (wouldTackInto(me, h, snaps)) {
+        this.tackRefused++;
+        if (this.reason && this.tacks + this.gybes > 0) {
+          if (Math.abs(plan) < 90) this.tacks--; else this.gybes--;
+        }
+        plan = s * Math.abs(plan);
+      }
+    }
+    const threat = keepClearThreat(me, snaps, wind);
+    if (!threat) { this.releaseDepower(b); return plan; }
+    const upwind = Math.abs(b.twa) < 90;
+    const act = avoidAction(me, threat, s, wind, {
+      upwind,
+      canTack: () => !wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps),
+    });
+    this.avoiding = { kind: act.kind, rule: threat.rule, other: threat.other.id, t: threat.t };
+    this.avoidCount++;
+    this.aim = act.aim;
+    this.leg = act.kind;
+    if (act.tack) { this.tacks++; this.reason = 'keep clear'; }
+    if (act.depower && !b.depowered) { this.driver.apply({ type: 'depower', boatId: this.boatId }); this.depoweredByBot = true; }
+    else if (!act.depower) this.releaseDepower(b);
+    return act.twa;
+  }
+
+  // Course (M1) / start (M3) decision for this step (set() is planned).
+  courseStep(sim, b) {
+    const course = sim.course;
     const seq = sim.startSequence;
     if (seq && !seq.hasStarted(b)) return this.startStep(sim, b, seq);
     const tgt = nextCourseTarget(course, b);
@@ -539,7 +645,10 @@ export class CourseBot {
     // left on the required side and counted as rounded.
     if (tgt.kind === 'mark') {
       if (this.roundK !== tgt.k) { this.roundK = tgt.k; this.rounding = false; }
-      const side = sideWaypoint(tgt);
+      // Rule 18: wider while a nearby boat is entitled to mark-room.
+      const extra = this.rules ? markRoomOffset(b, this.otherBoats(sim, b), tgt.at) : 0;
+      this.markRoomExtra = extra;
+      const side = sideWaypoint(tgt, ROUND_OFFSET_M + extra);
       const beyond = beyondWaypoint(tgt);
       if (!this.rounding && DMath.hypot(side.x - p.x, side.y - p.y) <= ROUND_ENTER_M) this.rounding = true;
       if (this.rounding) {
@@ -624,4 +733,40 @@ export function setupBotStart(sim, L = BOT_START_LAYOUT) {
   const course = new Course([r.marks[0]], { start: line.mid, startSequence: seq, laps: 1, finish });
   const results = new RaceResults(course);
   return { ...r, marks: [...r.marks, sp, rc], course, results, line, seq, startMarks: [sp, rc] };
+}
+
+// Scenario 28 layout (M4, rules-aware bots): scenario 27's course and start,
+// with three bots in staggered pre-start boxes so they meet. Bot A holds near
+// the committee end and starts on starboard, bot B near the pin end and
+// starts on port: they cross on the first beat (Rule 10). Bot C holds deeper
+// in the middle and starts later: she sails up behind them (Rule 12) and they
+// meet again at the windward mark (Rule 18) and on the run.
+export const BOT_RULES_LAYOUT = {
+  ...BOT_START_LAYOUT,
+  bots: [
+    { x: 16, y: -84, twa: 60, holdCenterM: 16, boxHalfM: 5 },
+    { x: -16, y: -84, twa: -60, holdCenterM: -16, boxHalfM: 5 },
+    { x: 0, y: -98, twa: 60, holdCenterM: 0, boxHalfM: 5, holdMinM: 22, holdMaxM: 28, startDelayS: 2 },
+  ],
+};
+
+// Build scenario 28: the scenario 27 course and start sequence with several
+// CourseBots (one per layout.bots entry).
+export function setupBotRules(sim, L = BOT_RULES_LAYOUT) {
+  const map = sim.map;
+  const wind = map.wind_direction ?? 90;
+  const boats = L.bots.map((p) => new Boat(map, p.x, p.y, headingForTwa(p.twa, wind)));
+  const mass = markMassForBoat(boats[0].physics_model);
+  const windward = new Mark(map, L.windward.x, L.windward.y, { mass });
+  const fp = new Mark(map, L.finishPin.x, L.finishPin.y, { mass });
+  const fb = new Mark(map, L.finishBoat.x, L.finishBoat.y, { mass });
+  const sp = new Mark(map, L.startPin.x, L.startPin.y, { mass });
+  const rc = new Mark(map, L.startCommittee.x, L.startCommittee.y, { mass });
+  const finish = new FinishLine(fb, fp, L.windward);
+  const line = new StartLine(rc, sp, L.windward);
+  const seq = new StartSequence(line, { timings: L.timings, lead: L.lead });
+  const course = new Course([windward], { start: line.mid, startSequence: seq, laps: 1, finish });
+  const results = new RaceResults(course);
+  const bots = boats.map((boat, i) => new CourseBot(boat, { sim, ...L.bots[i] }));
+  return { boats, marks: [windward, fp, fb, sp, rc], course, results, line, seq, bots };
 }
