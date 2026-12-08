@@ -46,7 +46,7 @@ import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
 import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M } from './rules.js';
 import { racingBoats } from './finish-ghost.js';
-import { snapshot, keepClearThreat, avoidAction, wouldTackInto, markRoomOffset, SLOW_WITHIN_S } from './bot-rules.js';
+import { snapshot, keepClearThreat, avoidAction, wouldTackInto, markRoomOffset, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S } from './bot-rules.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
 export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
@@ -108,6 +108,11 @@ export const PENALTY_MARK_CLEAR_M = 10;
 // than this to the wind (a stalled boat has no steerage and stays head to
 // wind; two overlapped bots stalled side by side after the start).
 export const IRONS_MIN_TWA_DEG = 32;
+export const ROUND_EXIT_CLEAR_M = 12;
+// Running down from a mark: boats beating up to / rounding it within
+// RUN_BERTH_ZONE_M of it get RUN_BERTH_M more clearance, seen 2 s earlier.
+export const RUN_BERTH_ZONE_M = 25;
+export const RUN_BERTH_M = 0;  // off: 3 m broke the boxes-6-m-closer sweep variant, 2 m gave a dev DNF
 
 const DEG = 180 / Math.PI;
 
@@ -724,6 +729,21 @@ export class CourseBot {
     return this.nearMark(sim, b);
   }
 
+  runBerthThreat(sim, b, me, snaps, wind) {
+    if (!RUN_BERTH_M || Math.abs(b.twa) <= 100 || !sim.course) return null;
+    const myT = sim.course.progressFor(b).target;
+    if (myT < 1) return null;
+    const r = sim.course.rounding(myT - 1);
+    if (!r || r.gate || !r.at) return null;
+    const m = r.at;
+    if (DMath.hypot(b.x - m.x, b.y - m.y) > RUN_BERTH_ZONE_M) return null;
+    const others = this.otherBoats(sim, b);
+    const near = snaps.filter((o, i) => sim.course.progressFor(others[i]).target === myT - 1
+      && Math.abs(others[i].twa) < 100 && DMath.hypot(o.x - m.x, o.y - m.y) < RUN_BERTH_ZONE_M);
+    if (!near.length) return null;
+    return keepClearThreat(me, near, wind, { safe: AVOID_SAFE_M + RUN_BERTH_M, horizon: AVOID_HORIZON_S + 2 });
+  }
+
   // The mark she is rounding next (if a mark), its index and her distance.
   markContext(sim, b) {
     const course = sim.course;
@@ -759,7 +779,12 @@ export class CourseBot {
   // Layer 3: keep clear of a boat she must keep clear of (Rules 10–13 by
   // rules.js on the predicted positions). Returns a TWA or null.
   keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly = false, ctx = null } = {}) {
-    const threat = keepClearThreat(me, snaps, wind);
+    let threat = keepClearThreat(me, snaps, wind);
+    // Running down from the mark she has just rounded: a wider, earlier
+    // berth for boats she sees beating up to it / rounding it (within
+    // RUN_BERTH_ZONE_M of it, not yet past it).
+    const rb = this.runBerthThreat(sim, b, me, snaps, wind);
+    if (rb && (!threat || rb.t < threat.t)) { threat = rb; this.runBerths = (this.runBerths || 0) + 1; }
     if (!threat) return null;
     if (urgentOnly && threat.t > URGENT_CONFLICT_S) return null;
     // Holding before the start: keep clear by turning back (bear away and
@@ -883,6 +908,22 @@ export class CourseBot {
     if (!tgt) { this.aim = null; return; }
     const p = { x: b.x, y: b.y };
 
+    // Just rounded a mark (course progress counts it): while within
+    // ROUND_EXIT_CLEAR_M of it, leave it on the rounding side toward the next
+    // target (exit point ROUND_EXIT_CLEAR_M along the new leg, ROUND_OFFSET_M
+    // out), so she does not swing back across its midpoint ray and un-round
+    // it (she then went round again for ever).
+    {
+      const k0 = course.progressFor(b).target - 1;
+      const pr = k0 >= 0 ? course.rounding(k0) : null;
+      if (pr && !pr.gate && pr.side && pr.at && DMath.hypot(p.x - pr.at.x, p.y - pr.at.y) < ROUND_EXIT_CLEAR_M) {
+        let nx = tgt.at.x - pr.at.x, ny = tgt.at.y - pr.at.y; const nl = DMath.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+        const sg = pr.side === PORT ? 1 : -1;
+        const exit = { x: pr.at.x + nx * ROUND_EXIT_CLEAR_M + sg * ny * ROUND_OFFSET_M, y: pr.at.y + ny * ROUND_EXIT_CLEAR_M - sg * nx * ROUND_OFFSET_M };
+        this.rounding = false;
+        return this.sailTo(sim, b, exit);
+      }
+    }
     // Mark rounding: approach the side waypoint; close to it, carry on to
     // the waypoint beyond the mark (past the midpoint ray) so the mark is
     // left on the required side and counted as rounded.
