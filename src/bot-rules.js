@@ -10,9 +10,10 @@
 // right-of-way boat holds her course (Rule 16 limits her changes).
 //
 // Prediction: sample t = 0 .. AVOID_HORIZON_S every AVOID_STEP_S; each boat
-// is a proxy { x, y, hull_angle, tacking, _ruleHull } translated by v·t.
-// A conflict is the first sample whose hull clearance is under
-// AVOID_SAFE_M. Right of way is read at that sample (rules.js decides).
+// is a proxy { x, y, hull_angle, tacking, _ruleHull } moved along its
+// velocity, on an arc if it is turning (observed turn rate, up to
+// TURN_PREDICT_MAX_DEG). A conflict is the first sample whose hull
+// clearance is under AVOID_SAFE_M + CLOSING_MARGIN_S × closing speed. Right of way is read at that sample (rules.js decides).
 //
 // Avoiding (avoidAction):
 //   Rule 10 / 13 / both keep clear, upwind: duck, i.e. steer for a point
@@ -44,7 +45,10 @@ export const PINCH_TWA_DEG = 36;        // windward / astern, upwind: head up
 export const HEAD_UP_DOWNWIND_TWA_DEG = 120;
 export const SLOW_WITHIN_S = 2.5;       // depower when the conflict is this close
 export const TACK_CHECK_S = 5;          // Rule 13 look-ahead for a planned tack
-export const MARK_ROOM_EXTRA_M = 7;     // Rule 18: extra rounding offset when giving room
+export const MARK_ROOM_EXTRA_M = 7;
+export const CLOSING_MARGIN_S = 0.4;    // extra margin per m/s of closing speed
+export const TURN_PREDICT_MIN_RAD_S = 0.05;
+export const TURN_PREDICT_MAX_DEG = 90; // a turning boat is predicted to turn at most this far     // Rule 18: extra rounding offset when giving room
 
 const DEG = 180 / Math.PI;
 
@@ -61,6 +65,15 @@ export function boatVelocity(b) {
   return { vx: (b && b.vx) || 0, vy: (b && b.vy) || 0 };
 }
 
+// Observed turn rate (rad/s) of a boat's hull, 0 if unknown.
+export function boatTurnRate(b) {
+  if (b && b.physics_model && typeof b.physics_model.getAngularVelocity === 'function') {
+    const w = b.physics_model.getAngularVelocity();
+    return Number.isFinite(w) ? w : 0;
+  }
+  return (b && Number.isFinite(b.w)) ? b.w : 0;
+}
+
 // Snapshot of a boat for prediction: position, heading, velocity, world hull.
 export function snapshot(b, override = {}) {
   const v = boatVelocity(b);
@@ -69,7 +82,8 @@ export function snapshot(b, override = {}) {
     id: b.boatId != null ? b.boatId : b.id,
     x: b.x, y: b.y, hull_angle: b.hull_angle,
     tacking: !!b.tacking, tackingOnto: b.tackingOnto || null,
-    vx: v.vx, vy: v.vy, hull,
+    vx: v.vx, vy: v.vy, hull, twa: b.twa,
+    w: boatTurnRate(b),
     ...override,
   };
 }
@@ -87,19 +101,46 @@ export function turnedSnapshot(s, h) {
   return { ...s, hull_angle: h, hull, vx: DMath.sin(h) * speed, vy: -DMath.cos(h) * speed, tacking: false };
 }
 
-// Proxy the rules engine can judge: the snapshot moved along v for t s.
+// Proxy the rules engine can judge: the snapshot t s ahead. A boat that is
+// turning (observed turn rate w) keeps turning at that rate for up to
+// TURN_PREDICT_MAX_DEG at constant speed (an arc), then goes straight on;
+// a boat that is not turning goes straight.
 export function proxyAt(s, t) {
-  const dx = s.vx * t, dy = s.vy * t;
+  const w = s.w || 0;
+  let dx = s.vx * t, dy = s.vy * t, da = 0;
+  if (Math.abs(w) > TURN_PREDICT_MIN_RAD_S) {
+    const tTurn = Math.min(t, (TURN_PREDICT_MAX_DEG / DEG) / Math.abs(w));
+    da = w * tTurn;
+    const ax = DMath.sin(da) / w, ay = (1 - DMath.cos(da)) / w;
+    const c = DMath.cos(da), sn = DMath.sin(da);
+    const rest = t - tTurn;
+    dx = s.vx * ax - s.vy * ay + (s.vx * c - s.vy * sn) * rest;
+    dy = s.vy * ax + s.vx * ay + (s.vx * sn + s.vy * c) * rest;
+  }
+  const c = DMath.cos(da), sn = DMath.sin(da);
   return {
-    boatId: s.id, x: s.x + dx, y: s.y + dy, hull_angle: s.hull_angle,
+    boatId: s.id, x: s.x + dx, y: s.y + dy, hull_angle: s.hull_angle + da,
     tacking: s.tacking, tackingOnto: s.tackingOnto,
-    _ruleHull: s.hull.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+    _ruleHull: s.hull.map((p) => {
+      const rx = p.x - s.x, ry = p.y - s.y;
+      return { x: s.x + dx + rx * c - ry * sn, y: s.y + dy + rx * sn + ry * c };
+    }),
   };
+}
+
+// Safety margin for a pair: AVOID_SAFE_M plus CLOSING_MARGIN_S of their
+// closing speed (m/s) now.
+export function safeMargin(me, other, base = AVOID_SAFE_M) {
+  const rx = other.x - me.x, ry = other.y - me.y;
+  const d = DMath.hypot(rx, ry);
+  if (!(d > 1e-6)) return base;
+  const closing = -((other.vx - me.vx) * rx + (other.vy - me.vy) * ry) / d;
+  return base + CLOSING_MARGIN_S * Math.max(0, closing);
 }
 
 // First predicted conflict between snapshots me and other: { t, clearance,
 // me, other } (proxies at that time), or null.
-export function predictConflict(me, other, { horizon = AVOID_HORIZON_S, step = AVOID_STEP_S, safe = AVOID_SAFE_M } = {}) {
+export function predictConflict(me, other, { horizon = AVOID_HORIZON_S, step = AVOID_STEP_S, safe = safeMargin(me, other) } = {}) {
   const n = Math.round(horizon / step);
   for (let i = 0; i <= n; i++) {
     const t = i * step;

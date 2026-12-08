@@ -68,6 +68,13 @@ export const WALL_MARGIN_M = 9;
 export const END_WALL_MARGIN_M = 10;
 // M4: no keep-clear manoeuvre this close to a wall (the wall logic decides).
 export const AVOID_WALL_M = 5;
+// M4 pre-start gap: turn back early when another boat is this close ahead
+// along the line (m) and within this depth difference (m).
+export const HOLD_GAP_M = 12;
+export const HOLD_GAP_DEPTH_M = 6;
+// Rule 13: after postponing a tack this long (s), bear away to pass behind
+// the boat in the way instead of waiting.
+export const TACK_WAIT_MAX_S = 3;
 
 const DEG = 180 / Math.PI;
 
@@ -307,7 +314,6 @@ export class CourseBot {
     this.holdMinM = opts.holdMinM || START_HOLD_MIN_M;
     this.holdMaxM = opts.holdMaxM || START_HOLD_MAX_M;
     this.startDelayS = opts.startDelayS || 0;
-    this.holdPeriodS = opts.holdPeriodS || 0;   // > 0: synchronised parallel-lane holding
     this.rules = opts.rules !== false;
     this.avoiding = null;    // M4: current avoidance { kind, rule, other } or null
     this.avoidCount = 0;     // steps spent avoiding
@@ -525,11 +531,11 @@ export class CourseBot {
     this.startPhase = 'hold';
     this.leg = 'start-hold';
     const h = holdDecision(this.holdDir, alongMid, below, { halfM: this.boxHalfM, minM: this.holdMinM, maxM: this.holdMaxM });
-    // Several boats (scenario 28): hold in parallel lanes. Every bot with the
-    // same holdPeriodS reads the same start clock, so they all reach the same
-    // way on the same tack and turn back together: they never meet head-on
-    // along the line. Direction flips every holdPeriodS / 2 of time to the gun.
-    if (this.holdPeriodS > 0) h.dir = Math.floor(ttg / (this.holdPeriodS / 2)) % 2 === 0 ? 1 : -1;
+    // Keeping a gap (M4, several boats): from what she observes only. If
+    // another boat is ahead of her in the direction she is reaching (within
+    // HOLD_GAP_M along the line and HOLD_GAP_DEPTH_M of her depth), she turns
+    // back now instead of at her box end.
+    if (!this.holdGybe && this.rules && this.holdGapAhead(sim, b, line, h.dir)) h.dir = -h.dir;
     // Too deep below the line: turn back by tacking (toward the line), not
     // by gybing (which drops her further toward the bottom wall).
     if (h.dir !== (this.holdDir || 1) && !this.holdGybe && below <= this.holdMaxM) {
@@ -552,6 +558,18 @@ export class CourseBot {
     }
     const mag = this.holdGybe ? START_GYBE_TWA_DEG : h.twa;
     this.set(this.twaAlongLine(line, this.holdDir, mag, wind));
+  }
+
+  // Another observed racing boat ahead along the line in direction dir
+  // (+1 toward the committee end), close enough to need a turn-back.
+  holdGapAhead(sim, b, line, dir) {
+    const myU = line.along(b), myD = -line.side(b);
+    for (const o of this.otherBoats(sim, b)) {
+      const du = (line.along(o) - myU) * dir;
+      const dd = Math.abs(-line.side(o) - myD);
+      if (du > 0 && du < HOLD_GAP_M && dd < HOLD_GAP_DEPTH_M) return true;
+    }
+    return false;
   }
 
   // Point u metres from the line middle along the line (+ = committee end),
@@ -632,12 +650,16 @@ export class CourseBot {
       const h = headingForTwa(plan, wind);
       if (wouldTackInto(me, h, snaps)) {
         this.tackRefused++;
+        this.tackWait = (this.tackWait || 0) + 1;
         if (this.reason && this.tacks + this.gybes > 0) {
           if (Math.abs(plan) < 90) this.tacks--; else this.gybes--;
         }
         plan = s * Math.abs(plan);
-      }
-    }
+        // Waited long enough: bear away (duck) so the boat in the way passes
+        // and the tack clears sooner.
+        if (this.tackWait > TACK_WAIT_MAX_S * 30) plan = s * Math.max(Math.abs(plan), UPWIND_VMG_DEG + 25);
+      } else this.tackWait = 0;
+    } else this.tackWait = 0;
     const threat = keepClearThreat(me, snaps, wind);
     if (!threat) { this.releaseDepower(b); return plan; }
     // Close to a wall the wall comes first (no room to manoeuvre there).
@@ -770,12 +792,13 @@ export function setupBotStart(sim, L = BOT_START_LAYOUT) {
 // meet again at the windward mark (Rule 18) and on the run.
 export const BOT_RULES_LAYOUT = {
   ...BOT_START_LAYOUT,
-  // Lanes 16 m apart; each bot starts 9 m on the pin side of its lane middle,
-  // so its synchronised reach (about 18 m each way) swings round the middle.
+  // Starting preferences only (box middle along the line, hold depth); each
+  // bot turns back at its own box ends or early when it sees a boat ahead,
+  // and keeps clear with its own avoidance (bot-rules.js).
   bots: [
-    { x: 7, y: -84, twa: 85, holdCenterM: 16, holdPeriodS: 16 },
-    { x: -25, y: -84, twa: 85, holdCenterM: -16, holdPeriodS: 16 },
-    { x: -9, y: -84, twa: 85, holdCenterM: 0, holdPeriodS: 16, startDelayS: 2 },
+    { x: 14, y: -80, twa: 85, holdCenterM: 14, boxHalfM: 8, holdMinM: 8, holdMaxM: 12 },
+    { x: -14, y: -80, twa: -85, holdCenterM: -14, boxHalfM: 8, holdMinM: 8, holdMaxM: 12 },
+    { x: 0, y: -90, twa: 85, holdCenterM: 0, boxHalfM: 10, holdMinM: 17, holdMaxM: 22, startDelayS: 2 },
   ],
 };
 
