@@ -844,8 +844,8 @@ export function buildScenarios(sim) {
     nameMarks(sim.course, sim.startSequence);
   };
   scenarios[28].frames[1] = () => {
-    sim.emit({ type: 'view', follow: false });
-    sim.emit({ type: 'view', zoom: 40 });
+    sim.emit({ type: 'view', follow: true });
+    sim.emit({ type: 'view', zoom: 70 });
   };
 
   return scenarios;
