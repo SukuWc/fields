@@ -104,6 +104,8 @@ export const HOLD_DEEPER_M = 5;
 // no mark is within PENALTY_MARK_CLEAR_M (the circle needs room).
 export const PENALTY_CLEAR_M = 8;
 export const PENALTY_MARK_CLEAR_M = 10;
+export const PENALTY_WALL_CLEAR_M = 12;   // no turn this close to a wall
+export const PENALTY_TURN_STUCK_S = 15;    // penalty cleared but the turn stuck this long: end it
 // No luffing into irons: keeping clear, rules-aware bots never steer closer
 // than this to the wind (a stalled boat has no steerage and stays head to
 // wind; two overlapped bots stalled side by side after the start).
@@ -656,7 +658,24 @@ export class CourseBot {
     // penalty turn with the same Q / E command a human uses, then sail on
     // from the heading the boat's autopilot resumes.
     if (this.penaltyActive) {
-      if (b.penalty_turn) { this.leg = 'penalty'; return; }
+      if (b.penalty_turn) {
+        // Stuck in the turn (pinned head to wind, e.g. against a wall) with
+        // the penalty already cleared: stop turning and sail on (a heading
+        // set ends the turn, as for a human).
+        this.penaltyTurnSteps = (this.penaltyTurnSteps || 0) + 1;
+        if (pendingPenaltyCount(b) === 0 && this.penaltyTurnSteps > PENALTY_TURN_STUCK_S * 30 && this.speedOf(b) < STUCK_MPS * 2) {
+          this.penaltyTurnSteps = 0;
+          this.penaltyActive = false;
+          this.penaltyAborts = (this.penaltyAborts || 0) + 1;
+          this.target = null;
+        } else { this.leg = 'penalty'; return; }
+      } else {
+        this.penaltyTurnSteps = 0;
+        this.penaltyActive = false;
+        this.target = b.autopilot_heading_target;
+      }
+    }
+    if (this.penaltyActive) {
       this.penaltyActive = false;
       this.target = b.autopilot_heading_target;
     } else if (!finished && this.target !== null && pendingPenaltyCount(b) > 0 && !b.penalty_turn && !this.checkUser()
@@ -736,6 +755,11 @@ export class CourseBot {
   // Also near a mark: the circle would touch it.
   boatAlongside(sim, b) {
     for (const o of this.otherBoats(sim, b)) if (boatClearance(b, o) < PENALTY_CLEAR_M) return true;
+    // ... or a wall (the turn would pin her against it).
+    if (sim.map) {
+      const halfW = sim.map.width / 2, halfH = sim.map.height / 2;
+      if (halfW - Math.abs(b.x) < PENALTY_WALL_CLEAR_M || halfH - Math.abs(b.y) < PENALTY_WALL_CLEAR_M) return true;
+    }
     return this.nearMark(sim, b);
   }
 
