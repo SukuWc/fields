@@ -104,6 +104,10 @@ export const HOLD_DEEPER_M = 5;
 // no mark is within PENALTY_MARK_CLEAR_M (the circle needs room).
 export const PENALTY_CLEAR_M = 8;
 export const PENALTY_MARK_CLEAR_M = 10;
+// No luffing into irons: keeping clear, rules-aware bots never steer closer
+// than this to the wind (a stalled boat has no steerage and stays head to
+// wind; two overlapped bots stalled side by side after the start).
+export const IRONS_MIN_TWA_DEG = 32;
 
 const DEG = 180 / Math.PI;
 
@@ -694,6 +698,7 @@ export class CourseBot {
     const r = this.recoveryStep(sim, b, s, wind);
     if (r !== null) { plan = r; this.layer = 'recover'; this.leg = 'recover'; }
 
+    if (this.rules && this.layer === 'keep-clear' && Math.abs(plan) < IRONS_MIN_TWA_DEG) plan = (plan >= 0 ? 1 : -1) * IRONS_MIN_TWA_DEG;
     if (this._depower && !b.depowered) { this.driver.apply({ type: 'depower', boatId: this.boatId }); this.depoweredByBot = true; }
     else if (!this._depower) this.releaseDepower(b);
     this.set(plan);
@@ -891,6 +896,23 @@ export class CourseBot {
         else return this.sailTo(sim, b, back);
       }
       const enter = ROUND_ENTER_M;
+      // Wrong side of the mark and not well below it (e.g. pushed across
+      // keeping clear): rebuild the approach (back point below the side
+      // waypoint), so she goes round below the mark instead of crossing the
+      // midpoint ray the wrong way (which un-rounds it; she then circled
+      // the beyond waypoint for ever).
+      if (!this.rounding && tgt.side) {
+        const prev = tgt.prev || tgt.at;
+        let ux = tgt.at.x - prev.x, uy = tgt.at.y - prev.y; const ul = DMath.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
+        const sg = tgt.side === PORT ? 1 : -1;
+        const c = ((p.x - tgt.at.x) * uy - (p.y - tgt.at.y) * ux) * sg;
+        const along = (p.x - tgt.at.x) * ux + (p.y - tgt.at.y) * uy;
+        if (c < 0 && along > -ROUND_OFFSET_M && DMath.hypot(p.x - tgt.at.x, p.y - tgt.at.y) < 2 * enter && !this.roundFrom) {
+          this.roundBelow = (this.roundBelow || 0) + 1;
+          this.roundFrom = { x: p.x, y: p.y };
+          return this.courseStep(sim, b);
+        }
+      }
       if (!this.rounding && DMath.hypot(side.x - p.x, side.y - p.y) <= enter) { this.rounding = true; this.roundStart = this.steps; }
       if (this.rounding) {
         return this.sailTo(sim, b, beyond, { rounding: true, sidePt: side, sideSign: tgt.side === PORT ? 1 : -1 });

@@ -43,6 +43,7 @@ export const DUCK_BEHIND_M = 7;         // aim this far behind her stern
 export const DUCK_MAX_TWA_DEG = 110;    // bear away no further than this to duck
 export const PINCH_TWA_DEG = 36;        // windward / astern, upwind: head up
 export const HEAD_UP_DOWNWIND_TWA_DEG = 120;
+export const DOWNWIND_CROSS_DEG = 35;  // same tack off the wind: she crosses ahead
 export const SLOW_WITHIN_S = 2.5;       // depower when the conflict is this close
 export const TACK_CHECK_S = 5;          // Rule 13 look-ahead for a planned tack
 export const MARK_ROOM_EXTRA_M = 7;
@@ -85,6 +86,7 @@ export function snapshot(b, override = {}) {
     tacking: !!b.tacking, tackingOnto: b.tackingOnto || null,
     vx: v.vx, vy: v.vy, hull, twa: b.twa,
     w: boatTurnRate(b),
+    room: !!isMarkRoomEntitled(b),
     ...override,
   };
 }
@@ -169,7 +171,10 @@ export function keepClearThreat(me, others, windFromDeg, opts) {
   for (const o of others) {
     const c = predictConflict(me, o, opts);
     if (!c) continue;
-    const k = keepClearAt(c.me, c.other, windFromDeg);
+    let k = keepClearAt(c.me, c.other, windFromDeg);
+    // Rule 18.2: an inside boat entitled to mark-room (and I am not): keep
+    // clear of her rounding path whatever Section A says.
+    if (o.room && !me.room) k = { rule: 'Rule 18', giveWay: 'me' };
     if (!k || k.giveWay === 'other') continue;
     if (!best || c.t < best.t) best = { other: o, t: c.t, clearance: c.clearance, rule: k.rule, both: k.giveWay === 'both' };
   }
@@ -212,6 +217,16 @@ export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () =
     const aim = { x: o.x + wx * 8, y: o.y + wy * 8 };
     // Reaching / running (or holding before the start): keep her course and
     // slow down instead of heading up across the course into a wall.
+    // ... unless she crosses ahead (headings DOWNWIND_CROSS_DEG apart, e.g.
+    // a boat reaching across below a mark): pass behind her as for Rule 10.
+    const crossing = Math.abs(wrap180((o.hull_angle - me.hull_angle) * DEG)) > DOWNWIND_CROSS_DEG;
+    if (!upwind && crossing) {
+      const sa = sternPoint(o);
+      const bt = twaToward(p, sa, windFromDeg);
+      let mag = s * bt > 0 ? Math.abs(bt) : 175;
+      mag = Math.min(Math.max(mag, 60), 175);
+      return { kind: rule === 'Rule 11' ? 'avoid-11' : 'avoid-12', twa: s * mag, aim: sa, depower: threat.t <= SLOW_WITHIN_S, tack: false };
+    }
     if (!upwind && planTwa !== null) {
       return { kind: rule === 'Rule 11' ? 'avoid-11' : 'avoid-12', twa: planTwa, aim, depower: true, tack: false };
     }
@@ -228,7 +243,7 @@ export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () =
     const sb = s * beta;
     if ((sb >= 0 && sb < 50) || (sb < 0 && Math.abs(beta) < 90)) {
       if (canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
-      return { kind: rule === 'Rule 13' ? 'avoid-13' : 'avoid-10', twa: s * LUFF_TWA_DEG, aim, depower: true, tack: false };
+      return { kind: rule === 'Rule 13' ? 'avoid-13' : rule === 'Rule 18' ? 'avoid-18' : 'avoid-10', twa: s * LUFF_TWA_DEG, aim, depower: true, tack: false };
     }
     // Stay on this tack, never above close-hauled.
     let mag = s * beta > 0 ? Math.abs(beta) : 180;
@@ -237,11 +252,11 @@ export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () =
       mag = DUCK_MAX_TWA_DEG;
     }
     mag = Math.max(mag, 50);
-    return { kind: rule === 'Rule 13' ? 'avoid-13' : 'avoid-10', twa: s * mag, aim, depower: threat.t <= SLOW_WITHIN_S && mag >= DUCK_MAX_TWA_DEG, tack: false };
+    return { kind: rule === 'Rule 13' ? 'avoid-13' : rule === 'Rule 18' ? 'avoid-18' : 'avoid-10', twa: s * mag, aim, depower: threat.t <= SLOW_WITHIN_S && mag >= DUCK_MAX_TWA_DEG, tack: false };
   }
   let mag = s * beta > 0 ? Math.abs(beta) : 175;
   mag = Math.min(Math.max(mag, 60), 175);
-  return { kind: rule === 'Rule 13' ? 'avoid-13' : 'avoid-10', twa: s * mag, aim, depower: false, tack: false };
+  return { kind: rule === 'Rule 13' ? 'avoid-13' : rule === 'Rule 18' ? 'avoid-18' : 'avoid-10', twa: s * mag, aim, depower: false, tack: false };
 }
 
 // Rule 18: extra rounding offset (m) while a boat near me is entitled to

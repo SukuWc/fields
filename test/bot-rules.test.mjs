@@ -129,3 +129,16 @@ test('a penalised running bot sets up on a reach, turns once and clears the pena
   assert.ok(Math.abs(startedTwa) <= PENALTY_START_MAX_DEG + 1, `turn started on a reach (twa ${startedTwa})`);
   assert.equal(bot.stopped, false, 'bot still sailing');
 });
+
+test('Rule 18.2: a starboard boat outside keeps clear of an inside boat entitled to mark-room', () => {
+  // Without the entitlement the port boat keeps clear (Rule 10) ...
+  const stbd = snapshot(meeting('s', -50, 3));
+  const insidePort = snapshot(meeting('p', 130, 3), { room: true });
+  const threat = keepClearThreat(stbd, [insidePort], WIND);
+  assert.ok(threat, 'outside boat sees a conflict with the entitled inside boat');
+  assert.equal(threat.rule, 'Rule 18');
+  const act = avoidAction(stbd, threat, -1, WIND, { upwind: true, canTack: () => false });
+  assert.equal(act.kind, 'avoid-18');
+  // Not entitled: Section A as before.
+  assert.equal(keepClearThreat(stbd, [snapshot(meeting('p', 130, 3))], WIND), null);
+});

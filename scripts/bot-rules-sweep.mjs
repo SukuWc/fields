@@ -34,7 +34,10 @@ for (const [name, fn] of Object.entries(VARIANTS)) {
       const p = pendingPenaltyCount(b); if (p > prev.get(b)) charged += p - prev.get(b); prev.set(b, p);
       if (sim.raceResults.isFinished(b)) fin.add(b);
     }
-    if (touching && !was) collisions++;
+    if (touching && !was) {
+      collisions++;
+      if (process.env.SWEEP_VERBOSE) console.log(`  ${name} collision @${seq.clock.toFixed(1)}s`, sim.raceBots.map((bt) => { const b = bt.boat(); return `${b.boatId}(${b.x.toFixed(1)},${b.y.toFixed(1)} a${b.twa.toFixed(0)} ${bt.layer}/${bt.leg}${b.penalty_turn ? ' PT' : ''}${bt.avoiding ? ' av:' + bt.avoiding.rule : ''})`; }).join(' '));
+    }
     was = touching;
     if (fin.size === boats.length && seq.clock > 0) break;
   }
