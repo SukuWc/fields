@@ -46,9 +46,9 @@ export const HEAD_UP_DOWNWIND_TWA_DEG = 120;
 export const SLOW_WITHIN_S = 2.5;       // depower when the conflict is this close
 export const TACK_CHECK_S = 5;          // Rule 13 look-ahead for a planned tack
 export const MARK_ROOM_EXTRA_M = 7;
-export const CLOSING_MARGIN_S = 0.4;    // extra margin per m/s of closing speed
+export const CLOSING_MARGIN_S = 0.2;    // extra margin per m/s of closing speed
 export const TURN_PREDICT_MIN_RAD_S = 0.05;
-export const TURN_PREDICT_MAX_DEG = 90; // a turning boat is predicted to turn at most this far     // Rule 18: extra rounding offset when giving room
+export const TURN_PREDICT_MAX_DEG = 60; // a turning boat is predicted to turn at most this far     // Rule 18: extra rounding offset when giving room
 
 const DEG = 180 / Math.PI;
 
