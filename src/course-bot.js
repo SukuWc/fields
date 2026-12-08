@@ -639,13 +639,12 @@ export class CourseBot {
       this.penaltyActive = false;
       this.target = b.autopilot_heading_target;
     } else if (!finished && this.target !== null && pendingPenaltyCount(b) > 0 && !b.penalty_turn && !this.checkUser()
-      && !this.boatAlongside(sim, b)) {
+      && !this.boatAlongside(sim, b) && penaltyStartOk(b.twa)) {
       // (Not while another boat is alongside: she sails clear first, so the
       // turn does not hit her again.)
       this.releaseDepower(b);
       this.driver.penaltyTurn(this.tackSign(b) > 0 ? 'cw' : 'ccw');
       this.penaltyActive = true;
-      if (this.rounding) this.roundLost = true;   // rebuild the rounding afterwards
       this.penalties++;
       this.leg = 'penalty';
       return;
@@ -683,6 +682,12 @@ export class CourseBot {
     // 2. Walls.
     const w = this.wallStep(sim, b, me, snaps, s, wind, plan);
     if (w !== null) { plan = w; this.layer = 'wall'; }
+    // Penalty pending but not on a sailing angle to start the turn (e.g.
+    // running dead downwind): come up to a broad reach first.
+    if (pendingPenaltyCount(b) > 0 && !penaltyStartOk(b.twa) && Math.abs(plan) > PENALTY_START_MAX_DEG) {
+      plan = (plan >= 0 ? 1 : -1) * (PENALTY_START_MAX_DEG - 15);
+      this.leg = 'penalty-setup';
+    }
     // 1. Stuck recovery.
     const r = this.recoveryStep(sim, b, s, wind);
     if (r !== null) { plan = r; this.layer = 'recover'; this.leg = 'recover'; }
@@ -867,7 +872,10 @@ export class CourseBot {
       if (this.roundFrom && !this.rounding) {
         const prev = tgt.prev || tgt.at;
         const lx = prev.x - tgt.at.x, ly = prev.y - tgt.at.y, ll = DMath.hypot(lx, ly) || 1;
-        const back = { x: side.x + lx / ll * ROUND_BACK_M, y: side.y + ly / ll * ROUND_BACK_M };
+        // ... and ROUND_OFFSET_M further out from the mark, so the trip back
+        // does not run through it.
+        const ox = side.x - tgt.at.x, oy = side.y - tgt.at.y, ol = DMath.hypot(ox, oy) || 1;
+        const back = { x: side.x + lx / ll * ROUND_BACK_M + ox / ol * ROUND_OFFSET_M, y: side.y + ly / ll * ROUND_BACK_M + oy / ol * ROUND_OFFSET_M };
         if (DMath.hypot(back.x - p.x, back.y - p.y) <= ROUND_REENTER_M) this.roundFrom = null;
         else return this.sailTo(sim, b, back);
       }
@@ -888,6 +896,20 @@ export class CourseBot {
     if (b.autopilot_enabled && Math.abs(b.autopilot_heading_target) > 0.5) this.set(0);
     this.leg = 'finished';
   }
+}
+
+// A penalty turn starts only from a sailing angle between PENALTY_START_MIN
+// and PENALTY_START_MAX TWA: from dead downwind (or head to wind) the
+// circle's gybe (tack) falls on its start and end, the sim's tack + gybe
+// count misses it and the penalty is not cleared, so she would circle for
+// ever (scenario 28 trace: 360° turns from TWA ≈ 179 left the penalty
+// pending). Otherwise she sails on and the course logic brings her onto a
+// beat or a broad reach first (penaltySetupTwa).
+export const PENALTY_START_MIN_DEG = 35;
+export const PENALTY_START_MAX_DEG = 140;
+export function penaltyStartOk(twa) {
+  const a = Math.abs(twa);
+  return Number.isFinite(a) && a >= PENALTY_START_MIN_DEG && a <= PENALTY_START_MAX_DEG;
 }
 
 // Scenario 26 layout (100 × 200 m, wind from +Y): windward mark (0, 55) to

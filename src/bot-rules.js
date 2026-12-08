@@ -46,6 +46,7 @@ export const HEAD_UP_DOWNWIND_TWA_DEG = 120;
 export const SLOW_WITHIN_S = 2.5;       // depower when the conflict is this close
 export const TACK_CHECK_S = 5;          // Rule 13 look-ahead for a planned tack
 export const MARK_ROOM_EXTRA_M = 7;
+export const LUFF_TWA_DEG = 20;          // luff (slow) when she cannot duck
 export const CLOSING_MARGIN_S = 0.2;    // extra margin per m/s of closing speed
 export const TURN_PREDICT_MIN_RAD_S = 0.05;
 export const TURN_PREDICT_MAX_DEG = 60; // a turning boat is predicted to turn at most this far     // Rule 18: extra rounding offset when giving room
@@ -221,6 +222,14 @@ export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () =
   const aim = sternPoint(o);
   let beta = twaToward(p, aim, windFromDeg);
   if (upwind) {
+    // Her stern is to windward of close-hauled (e.g. a boat running down
+    // past her): she cannot duck it. Tack if that is safe, else luff head to
+    // wind and slow down so the other boat passes ahead.
+    const sb = s * beta;
+    if ((sb >= 0 && sb < 50) || (sb < 0 && Math.abs(beta) < 90)) {
+      if (canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
+      return { kind: rule === 'Rule 13' ? 'avoid-13' : 'avoid-10', twa: s * LUFF_TWA_DEG, aim, depower: true, tack: false };
+    }
     // Stay on this tack, never above close-hauled.
     let mag = s * beta > 0 ? Math.abs(beta) : 180;
     if (mag > DUCK_MAX_TWA_DEG) {
@@ -243,6 +252,8 @@ export function markRoomOffset(meBoat, otherBoats, mark) {
   if (dMe > RULE18_ZONE_M + 2 * BOAT_LENGTH_M) return 0;
   for (const o of otherBoats) {
     if (!isMarkRoomEntitled(o)) continue;
+    // Only room for a boat inside her (nearer the mark).
+    if (DMath.hypot(o.x - mark.x, o.y - mark.y) >= dMe) continue;
     if (DMath.hypot(o.x - meBoat.x, o.y - meBoat.y) <= RULE18_ZONE_M) return MARK_ROOM_EXTRA_M;
   }
   return 0;
