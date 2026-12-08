@@ -104,6 +104,10 @@ export const HOLD_DEEPER_M = 5;
 // no mark is within PENALTY_MARK_CLEAR_M (the circle needs room).
 export const PENALTY_CLEAR_M = 8;
 export const PENALTY_MARK_CLEAR_M = 10;
+export const ESCAPE_NEAR_M = 1.0;
+export const ESCAPE_AFTER_S = 1.0;
+export const ESCAPE_CLEAR_M = 3.0;
+export const ESCAPE_MAX_S = 5;
 export const PENALTY_WALL_CLEAR_M = 12;   // no turn this close to a wall
 export const PENALTY_TURN_STUCK_S = 15;    // penalty cleared but the turn stuck this long: end it
 // No luffing into irons: keeping clear, rules-aware bots never steer closer
@@ -272,6 +276,7 @@ export const START_REF_WIND_MPS = 4.5;        // reference wind for START_APPROA
 export const START_TURN_UP_S = 0.0;           // allowance for the turn up from the holding reach
 export const START_LINE_INSET_M = 4;          // crossing kept this far inside the line ends
 export const START_LATERAL_PER_M = 1.19;      // close-hauled 50°: metres along the line per metre toward it
+export const START_MISSED_DEPTH_M = 6;         // missed the line after the gun: back to this far below its middle
 export const START_RETURN_TWA_DEG = 150;      // OCS: bear away back below the line
 export const START_GYBE_TWA_DEG = 120;        // holding turn-back: bear away / gybe at this TWA on the new side
 export const START_APPROACH_MAX_TWA_DEG = 100;  // start the timed approach only from a settled reach (not mid holding gybe)
@@ -544,6 +549,20 @@ export class CourseBot {
       return;
     }
 
+    // After the gun, not started and on the course side of the line (she
+    // went up past a line end, e.g. pushed out keeping clear): sail back to
+    // a point START_MISSED_DEPTH_M below the middle of the line, then start.
+    if (status === 'notStarted' && seq.clock > 0 && (below < -1 || this.missedLine)) {
+      this.missedLine = below < START_MISSED_DEPTH_M - 1;
+      if (this.missedLine) {
+        this.startPhase = 'return';
+        this.missedLines = (this.missedLines || 0) + 1;
+        this.sailTo(sim, b, this.linePoint(line, 0, START_MISSED_DEPTH_M));
+        this.leg = 'start-missed';
+        return;
+      }
+    }
+
     const { bow } = boatStartGeometry(b);
     const bowDist = Math.max(0, -line.side(bow));
     const bowAlong = line.along(bow) - line.len / 2;
@@ -654,6 +673,11 @@ export class CourseBot {
     if (!b) return;
     const results = sim.raceResults;
     const finished = !!(results && results.isFinished(b));
+    // 0. Contact escape (above everything, M4): in contact with / within
+    // ESCAPE_NEAR_M of another racing boat for ESCAPE_AFTER_S, steer away
+    // from her position until ESCAPE_CLEAR_M clear (or ESCAPE_MAX_S). Each
+    // bot steers away from the other's position, so the two go apart.
+    if (this.rules && !finished && this.escapeStep(sim, b)) return;
     // Penalty: the sim charged her (rules.js pending penalty): take the 360°
     // penalty turn with the same Q / E command a human uses, then sail on
     // from the heading the boat's autopilot resumes.
@@ -717,7 +741,10 @@ export class CourseBot {
     // 3. Keep clear.
     if (snaps.length) {
       const kc = this.keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly: recovering, ctx });
-      if (kc !== null) { plan = kc; this.layer = 'keep-clear'; }
+      // Orbiting a mark: keep clear by slowing down on the orbit (never by
+      // turning back round the mark the other way).
+      if (kc !== null && this.orbiting) { this._depower = true; this.layer = 'keep-clear'; this.leg = 'orbit-slow'; }
+      else if (kc !== null) { plan = kc; this.layer = 'keep-clear'; }
       plan = this.rule13Filter(b, me, snaps, s, wind, plan);
     }
     // 2. Walls.
@@ -753,6 +780,38 @@ export class CourseBot {
 
   // Another racing boat within PENALTY_CLEAR_M (hull to hull).
   // Also near a mark: the circle would touch it.
+  escapeStep(sim, b) {
+    let near = null, nearC = Infinity;
+    for (const o of this.otherBoats(sim, b)) {
+      const c = boatClearance(b, o);
+      if (c < nearC) { nearC = c; near = o; }
+    }
+    if (this.escape) {
+      const o = near;
+      if (!o || nearC > ESCAPE_CLEAR_M || this.escape.steps++ > ESCAPE_MAX_S * 30) { this.escape = null; this.contactSteps = 0; this.target = b.autopilot_heading_target; return false; }
+    } else {
+      this.contactSteps = nearC < ESCAPE_NEAR_M ? (this.contactSteps || 0) + 1 : 0;
+      if (this.contactSteps <= ESCAPE_AFTER_S * 30) return false;
+      this.escape = { steps: 0 };
+      this.escapes = (this.escapes || 0) + 1;
+    }
+    // Away from her position: the sailable TWA whose heading points most
+    // directly away from her.
+    const dx = b.x - near.x, dy = b.y - near.y;
+    const wind = this.windFrom(sim, b);
+    let best = 90, bestDot = -Infinity;
+    for (const t of [60, 90, 120, 150, -60, -90, -120, -150]) {
+      const h = headingForTwa(t, wind);
+      const dot = DMath.sin(h) * dx - DMath.cos(h) * dy;
+      if (dot > bestDot) { bestDot = dot; best = t; }
+    }
+    if (b.penalty_turn) this.penaltyActive = false;
+    this.releaseDepower(b);
+    this.layer = 'escape'; this.leg = 'escape'; this.aim = null;
+    this.set(best);
+    return true;
+  }
+
   boatAlongside(sim, b) {
     for (const o of this.otherBoats(sim, b)) if (boatClearance(b, o) < PENALTY_CLEAR_M) return true;
     // ... or a wall (the turn would pin her against it).
