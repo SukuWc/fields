@@ -160,3 +160,22 @@ test('wrong side of the windward mark: the bot rebuilds its approach below it an
   assert.ok(bot.roundBelow >= 1, 'rebuilt the approach from the wrong side');
   assert.ok(sim.course.progressFor(b).target >= 1, 'then rounded the mark');
 });
+
+test('scenario 28: bot decisions do not depend on the order the bots are processed in', () => {
+  const run = (reverse) => {
+    const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+    core.command({ type: 'devMode', on: true });
+    core.command({ type: 'restart', scenario: 28 });
+    core.tick({ dt: 1 / 30, held: [], present: false });
+    if (reverse) core.sim.raceBots.reverse();
+    const trace = [];
+    for (let i = 0; i < 30 * 120; i++) {
+      core.tick({ dt: 1 / 30, held: [], present: false });
+      if (i % 30 === 0) trace.push(core.sim.players.map((b) => `${b.x.toFixed(4)},${b.y.toFixed(4)},${b.hull_angle.toFixed(4)}`).join(' '));
+    }
+    return trace;
+  };
+  const a = run(false), b = run(true);
+  const d = a.findIndex((t, i) => t !== b[i]);
+  assert.equal(d, -1, `first difference at ${d} s: ${a[d]} vs ${b[d]}`);
+});
