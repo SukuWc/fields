@@ -100,8 +100,10 @@ export const ROUND_REENTER_M = 4;
 export const ROUND_BACK_M = 14;
 // Pre-start: a boat observed ahead in her lane: hold this much deeper and ease.
 export const HOLD_DEEPER_M = 5;
-// Penalty turn only once no other boat is this close (hull to hull, m).
-export const PENALTY_CLEAR_M = 3;
+// Penalty turn only once no other boat is this close (hull to hull, m) and
+// no mark is within PENALTY_MARK_CLEAR_M (the circle needs room).
+export const PENALTY_CLEAR_M = 8;
+export const PENALTY_MARK_CLEAR_M = 10;
 
 const DEG = 180 / Math.PI;
 
@@ -684,7 +686,7 @@ export class CourseBot {
     if (w !== null) { plan = w; this.layer = 'wall'; }
     // Penalty pending but not on a sailing angle to start the turn (e.g.
     // running dead downwind): come up to a broad reach first.
-    if (pendingPenaltyCount(b) > 0 && !penaltyStartOk(b.twa) && Math.abs(plan) > PENALTY_START_MAX_DEG) {
+    if (pendingPenaltyCount(b) > 0 && !penaltyStartOk(b.twa) && Math.abs(plan) > PENALTY_START_MAX_DEG && !this.nearMark(sim, b)) {
       plan = (plan >= 0 ? 1 : -1) * (PENALTY_START_MAX_DEG - 15);
       this.leg = 'penalty-setup';
     }
@@ -710,8 +712,17 @@ export class CourseBot {
   }
 
   // Another racing boat within PENALTY_CLEAR_M (hull to hull).
+  // Also near a mark: the circle would touch it.
   boatAlongside(sim, b) {
     for (const o of this.otherBoats(sim, b)) if (boatClearance(b, o) < PENALTY_CLEAR_M) return true;
+    return this.nearMark(sim, b);
+  }
+
+  nearMark(sim, b) {
+    for (const m of sim.marks || []) {
+      const a = anchorOf(m);
+      if (a && DMath.hypot(a.x - b.x, a.y - b.y) < PENALTY_MARK_CLEAR_M) return true;
+    }
     return false;
   }
 
