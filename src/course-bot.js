@@ -109,6 +109,11 @@ export const PENALTY_MARK_CLEAR_M = 10;
 // wind; two overlapped bots stalled side by side after the start).
 export const IRONS_MIN_TWA_DEG = 32;
 export const ROUND_EXIT_CLEAR_M = 12;
+// Orbit round a mark (see courseStep): within ORBIT_REGION_M of it, aim
+// ORBIT_LEAD_DEG ahead in the rounding direction.
+export const ORBIT_REGION_M = 16;
+export const ORBIT_LEAD_DEG = 60;
+export const ORBIT_UNWIND_DEG = 15;
 // Running down from a mark: boats beating up to / rounding it within
 // RUN_BERTH_ZONE_M of it get RUN_BERTH_M more clearance, seen 2 s earlier.
 export const RUN_BERTH_ZONE_M = 25;
@@ -932,7 +937,10 @@ export class CourseBot {
       // Rounding progress per mark: circling (rounding too long) or lost to
       // a penalty turn: rebuild the side waypoint from where she is now and
       // approach it close before rounding again.
-      if (this.rounding && (this.roundLost || (this.steps - this.roundStart) > ROUND_MAX_S * 30)) {
+      if (this.rounding && !this.roundLost && (this.steps - this.roundStart) > ROUND_MAX_S * 30
+        && DMath.hypot(p.x - tgt.at.x, p.y - tgt.at.y) < ORBIT_REGION_M) {
+        this.orbitWanted = true;
+      } else if (this.rounding && (this.roundLost || (this.steps - this.roundStart) > ROUND_MAX_S * 30)) {
         this.rounding = false;
         this.roundFrom = { x: p.x, y: p.y };
         this.roundRebuilds = (this.roundRebuilds || 0) + 1;
@@ -941,6 +949,54 @@ export class CourseBot {
       this.roundLost = false;
       // Rule 18: wider while a nearby boat is entitled to mark-room.
       const extra = this.rules ? markRoomOffset(b, this.otherBoats(sim, b), tgt.at) : 0;
+      // Orbit (course.js rounding rule): the mark counts once the bearing
+      // from the mark to her, integrated inside the zone in the rounding
+      // direction from the incoming ray, reaches roundedDeg. Inside the
+      // zone with the count not reached and either behind (swept < 0: wrong
+      // side) or a rounding that went on too long: go round the mark in the
+      // rounding direction only (pure pursuit of a point ORBIT_LEAD_DEG ahead
+      // on a circle round it), so the count only grows: from the wrong side
+      // that takes her back below the mark on the approach side first.
+      {
+        const prog = course.progressFor(b);
+        const tr = prog.trackers && prog.trackers.get(tgt.k);
+        const dM = DMath.hypot(p.x - tgt.at.x, p.y - tgt.at.y);
+        if (this.sweptK !== tgt.k) { this.sweptK = tgt.k; this.sweptMax = -Infinity; }
+        if (tr && tr.entered) this.sweptMax = Math.max(this.sweptMax, tr.swept);
+        // Going back round the wrong way (count unwinding) also starts it.
+        const unwinding = tr && tr.entered && tr.swept < this.sweptMax - ORBIT_UNWIND_DEG;
+        if (!tr || tr.rounded || dM > ORBIT_REGION_M) this.orbiting = false;
+        else if (tr.entered && (tr.swept < 0 || unwinding || this.orbitWanted)) this.orbiting = true;
+        this.orbitWanted = false;
+        if (this.orbiting) {
+          const sg = tgt.side === PORT ? 1 : -1;
+          const brg = DMath.atan2(p.y - tgt.at.y, p.x - tgt.at.x) + sg * ORBIT_LEAD_DEG / DEG;
+          const R = ROUND_OFFSET_M + extra;
+          this.rounding = false; this.roundFrom = null;
+          this.orbits = (this.orbits || 0) + 1;
+          const aim = { x: tgt.at.x + DMath.cos(brg) * R, y: tgt.at.y + DMath.sin(brg) * R };
+          const wind = this.windFrom(sim, b);
+          const beta = twaToward(p, aim, wind);
+          // Not sailable straight (head to wind / dead downwind): the tack whose
+          // heading goes round the mark in the rounding direction (never the
+          // other way round it).
+          if (Math.abs(beta) < UPWIND_VMG_DEG || Math.abs(beta) > DOWNWIND_VMG_DEG) {
+            const b0 = DMath.atan2(p.y - tgt.at.y, p.x - tgt.at.x);
+            const tx = -sg * DMath.sin(b0), ty = sg * DMath.cos(b0);
+            const mag = Math.abs(beta) < UPWIND_VMG_DEG ? UPWIND_VMG_DEG : DOWNWIND_VMG_DEG;
+            let best = null, bestDot = -Infinity;
+            for (const sn of [1, -1]) {
+              const h = headingForTwa(sn * mag, wind);
+              const dot = DMath.sin(h) * tx - DMath.cos(h) * ty;
+              if (dot > bestDot) { bestDot = dot; best = sn * mag; }
+            }
+            this.aim = aim; this.leg = 'round';
+            this.set(best);
+            return;
+          }
+          return this.sailTo(sim, b, aim, { rounding: true });
+        }
+      }
       this.markRoomExtra = extra;
       const side = sideWaypoint(tgt, ROUND_OFFSET_M + extra);
       const beyond = beyondWaypoint(tgt);

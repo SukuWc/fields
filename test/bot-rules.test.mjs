@@ -143,23 +143,40 @@ test('Rule 18.2: a starboard boat outside keeps clear of an inside boat entitled
   assert.equal(keepClearThreat(stbd, [snapshot(meeting('p', 130, 3))], WIND), null);
 });
 
-test('wrong side of the windward mark: the bot rebuilds its approach below it and rounds it', () => {
-  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
-  core.command({ type: 'devMode', on: true });
-  core.command({ type: 'restart', scenario: 26 });
-  const tick = () => core.tick({ dt: 1 / 30, held: [], present: false });
-  tick();
-  const sim = core.sim, b = sim.players[0], bot = sim.raceBots[0];
-  for (let i = 0; i < 30 * 60 && !(sim.course.progressFor(b).target === 0 && b.y > 0); i++) tick();
-  const at = nextCourseTarget(sim.course, b).at;
-  assert.equal(nextCourseTarget(sim.course, b).side, 1, 'port rounding');
-  // Put her 6 m to the left of the mark (the wrong side for a port rounding
-  // on an upwind leg), level with it, on starboard tack heading left.
-  b.physics_model.setTransform({ x: at.x - 6, y: at.y + 1 }, b.physics_model.getAngle());
-  for (let i = 0; i < 30 * 60 && sim.course.progressFor(b).target === 0; i++) tick();
-  assert.ok(bot.roundBelow >= 1, 'rebuilt the approach from the wrong side');
-  assert.ok(sim.course.progressFor(b).target >= 1, 'then rounded the mark');
+test('awkward starts near the windward mark: the bot only goes round the right way and the mark counts', () => {
+  const starts = [
+    ['wrong side, level with the mark', -6, 1, false],
+    ['above the mark, just past the midpoint ray the wrong way', -2, 8, false],
+    ['inside the zone on the right side, on the wrong tack', 7, -3, true],
+    ['wrong side, below the mark', -8, -4, false],
+  ];
+  for (const [name, dx, dy, flip] of starts) {
+    const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+    core.command({ type: 'devMode', on: true });
+    core.command({ type: 'restart', scenario: 26 });
+    const tick = () => core.tick({ dt: 1 / 30, held: [], present: false });
+    tick();
+    const sim = core.sim, b = sim.players[0];
+    for (let i = 0; i < 30 * 60 && !(sim.course.progressFor(b).target === 0 && b.y > 0); i++) tick();
+    const tgt = nextCourseTarget(sim.course, b);
+    assert.equal(tgt.side, 1, 'port rounding');
+    const at = tgt.at;
+    const ang = b.physics_model.getAngle();
+    b.physics_model.setTransform({ x: at.x + dx, y: at.y + dy }, flip ? -ang : ang);
+    tick();
+    const tr = () => sim.course.progressFor(b).trackers.get(0);
+    let worst = Infinity, last = tr() && tr().entered ? tr().swept : null, drop = 0;
+    let i = 0;
+    for (; i < 30 * 60 && sim.course.progressFor(b).target === 0; i++) {
+      tick();
+      const t = tr();
+      if (t && t.entered) { if (last !== null) drop = Math.max(drop, last - t.swept); last = Math.max(last ?? -Infinity, t.swept); worst = Math.min(worst, t.swept); }
+    }
+    assert.ok(sim.course.progressFor(b).target >= 1, `${name}: mark counted within 60 s`);
+    assert.ok(drop < 45, `${name}: never went back round the wrong way (unwound ${drop.toFixed(0)}°)`);
+  }
 });
+
 
 test('scenario 28: bot decisions do not depend on the order the bots are processed in', () => {
   const run = (reverse) => {
