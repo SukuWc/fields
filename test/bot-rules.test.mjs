@@ -149,8 +149,11 @@ test('awkward starts near the windward mark: the bot only goes round the right w
     ['above the mark, just past the midpoint ray the wrong way', -2, 8, false],
     ['inside the zone on the right side, on the wrong tack', 7, -3, true],
     ['wrong side, below the mark', -8, -4, false],
+    // Pinned slow against the mark she drifts back before she gets going:
+    // only the count within the time limit is required.
+    ['close to the mark on the wrong tack (slow, little steerage)', 4, -4, true, 360],
   ];
-  for (const [name, dx, dy, flip] of starts) {
+  for (const [name, dx, dy, flip, maxUnwind = 45] of starts) {
     const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
     core.command({ type: 'devMode', on: true });
     core.command({ type: 'restart', scenario: 26 });
@@ -173,7 +176,7 @@ test('awkward starts near the windward mark: the bot only goes round the right w
       if (t && t.entered) { if (last !== null) drop = Math.max(drop, last - t.swept); last = Math.max(last ?? -Infinity, t.swept); worst = Math.min(worst, t.swept); }
     }
     assert.ok(sim.course.progressFor(b).target >= 1, `${name}: mark counted within 60 s`);
-    assert.ok(drop < 45, `${name}: never went back round the wrong way (unwound ${drop.toFixed(0)}°)`);
+    assert.ok(drop < maxUnwind, `${name}: never went back round the wrong way (unwound ${drop.toFixed(0)}°)`);
   }
 });
 

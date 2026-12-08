@@ -114,6 +114,11 @@ export const ROUND_EXIT_CLEAR_M = 12;
 export const ORBIT_REGION_M = 16;
 export const ORBIT_LEAD_DEG = 60;
 export const ORBIT_UNWIND_DEG = 15;
+// Nearly stopped close to the mark: reach away first (until moving or ORBIT_KICK_MAX_S).
+export const ORBIT_SLOW_NEAR_M = 6;
+export const ORBIT_SLOW_MPS = 1.0;
+export const ORBIT_KICK_GO_MPS = 1.8;
+export const ORBIT_KICK_MAX_S = 6;
 // Running down from a mark: boats beating up to / rounding it within
 // RUN_BERTH_ZONE_M of it get RUN_BERTH_M more clearance, seen 2 s earlier.
 export const RUN_BERTH_ZONE_M = 25;
@@ -968,6 +973,26 @@ export class CourseBot {
         if (!tr || tr.rounded || dM > ORBIT_REGION_M) this.orbiting = false;
         else if (tr.entered && (tr.swept < 0 || unwinding || this.orbitWanted)) this.orbiting = true;
         this.orbitWanted = false;
+        // Close to the mark and nearly stopped (no steerage to go round it):
+        // first get moving on a beam reach away from it, then orbit.
+        if (tr && tr.entered && !tr.rounded) {
+          const v = this.speedOf(b);
+          if (!this.orbitKick && dM < ORBIT_SLOW_NEAR_M && v < ORBIT_SLOW_MPS) this.orbitKick = { until: this.steps + ORBIT_KICK_MAX_S * 30 };
+          if (this.orbitKick && (v > ORBIT_KICK_GO_MPS || this.steps > this.orbitKick.until || dM > ORBIT_REGION_M)) { this.orbitKick = null; this.orbiting = true; }
+          if (this.orbitKick) {
+            const wind = this.windFrom(sim, b);
+            let best = 90, bestDot = -Infinity;
+            for (const sn of [1, -1]) {
+              const h = headingForTwa(sn * 90, wind);
+              const dot = DMath.sin(h) * (p.x - tgt.at.x) - DMath.cos(h) * (p.y - tgt.at.y);
+              if (dot > bestDot) { bestDot = dot; best = sn * 90; }
+            }
+            this.rounding = false; this.roundFrom = null; this.leg = 'round-kick';
+            this.kicks = (this.kicks || 0) + 1;
+            this.set(best);
+            return;
+          }
+        } else this.orbitKick = null;
         if (this.orbiting) {
           const sg = tgt.side === PORT ? 1 : -1;
           const brg = DMath.atan2(p.y - tgt.at.y, p.x - tgt.at.x) + sg * ORBIT_LEAD_DEG / DEG;
