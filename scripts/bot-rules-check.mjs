@@ -12,6 +12,7 @@ import './../test/dom-stub.mjs';
 import { SimCore } from '../src/host.js';
 import { getMarkTouches } from '../src/mark-touch.js';
 import { getIncidents, pendingPenaltyCount } from '../src/rules.js';
+import { ROOM_CONFIG_BASE } from '../src/room-config.js';
 
 const SCENARIO = 28;
 const DT = 1 / 30;
@@ -23,13 +24,21 @@ function check(cond, message, strict = true) {
   if (!cond && strict) failed++;
 }
 
-function run(dev) {
+// webapp: the webapp's room defaults (ROOM_CONFIG_BASE: wind schedule and
+// gusts on) applied as a room config, the way the browser starts scenario 28;
+// the webapp draws a fresh wind seed per game, here a fixed one (seed, sd 0).
+function run(dev, { webapp = false, seed = 1 } = {}) {
   const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
-  core.command({ type: 'devMode', on: dev });
-  core.command({ type: 'restart', scenario: SCENARIO });
+  if (webapp) {
+    const r = core.command({ type: 'config', config: { ...ROOM_CONFIG_BASE, scenario: SCENARIO, dev_mode: false, wind_schedule_seed: [seed, 0] } });
+    if (r && r.error) throw new Error(r.error);
+  } else {
+    core.command({ type: 'devMode', on: dev });
+    core.command({ type: 'restart', scenario: SCENARIO });
+  }
   core.tick({ dt: DT, held: [], present: false });
   const sim = core.sim;
-  const label = dev ? 'dev (uniform wind)' : 'fluid wind';
+  const label = dev ? 'dev (uniform wind)' : webapp ? `webapp fluid (room defaults, wind seed ${seed})` : 'fluid wind';
   const strict = dev;
   const n = sim.players.length;
   check(n >= 2 && n <= 3, `${label}: scenario ${SCENARIO} has ${n} boats`);
@@ -82,6 +91,7 @@ function run(dev) {
   check(Object.keys(avoidKinds).length > 0, `${label}: the bots met and avoided each other`, strict);
 }
 
-run(true);
-if (process.env.BOT_RULES_DEV_ONLY !== '1') run(false);
+if (process.env.BOT_RULES_FLUID_ONLY !== '1' && process.env.BOT_RULES_WEBAPP_ONLY !== '1') run(true);
+if (process.env.BOT_RULES_DEV_ONLY !== '1' && process.env.BOT_RULES_WEBAPP_ONLY !== '1') run(false);
+if (process.env.BOT_RULES_DEV_ONLY !== '1' && process.env.BOT_RULES_FLUID_ONLY !== '1') run(false, { webapp: true, seed: Number(process.env.BOT_RULES_WEBAPP_SEED || 1) });
 process.exit(failed ? 1 : 0);

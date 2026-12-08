@@ -44,7 +44,7 @@ import { boatTrueWind } from './wind.js';
 import { BEST_VMG_UPWIND_DEG, BEST_VMG_DOWNWIND_DEG } from './boat-draw.js';
 import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
-import { pendingPenaltyCount, boatClearance } from './rules.js';
+import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M } from './rules.js';
 import { racingBoats } from './finish-ghost.js';
 import { snapshot, keepClearThreat, avoidAction, wouldTackInto, markRoomOffset, SLOW_WITHIN_S } from './bot-rules.js';
 
@@ -675,13 +675,14 @@ export class CourseBot {
     const wind = this.windFrom(sim, b);
     const others = this.rules ? this.otherBoats(sim, b) : [];
     const me = snapshot(b);
-    const snaps = others.map((o) => snapshot(o));
+    const ctx = this.markContext(sim, b);
+    const snaps = others.map((o) => snapshot(o, { room: this.roomFor(sim, o, ctx) }));
     const s = this.tackSign(b);
     const recovering = !!(this.recovery && this.steps < this.recovery.until);
 
     // 3. Keep clear.
     if (snaps.length) {
-      const kc = this.keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly: recovering });
+      const kc = this.keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly: recovering, ctx });
       if (kc !== null) { plan = kc; this.layer = 'keep-clear'; }
       plan = this.rule13Filter(b, me, snaps, s, wind, plan);
     }
@@ -723,6 +724,25 @@ export class CourseBot {
     return this.nearMark(sim, b);
   }
 
+  // The mark she is rounding next (if a mark), its index and her distance.
+  markContext(sim, b) {
+    const course = sim.course;
+    const ctx = { mark: null, dMe: Infinity, k: -1 };
+    if (!course || !course.progressFor) return ctx;
+    const tgt = nextCourseTarget(course, b);
+    if (tgt && tgt.kind === 'mark') { ctx.mark = tgt.at; ctx.k = tgt.k; ctx.dMe = DMath.hypot(b.x - tgt.at.x, b.y - tgt.at.y); }
+    return ctx;
+  }
+
+  // Rule 18.2 for avoidance: she keeps clear of o's rounding only if she is
+  // in the zone of the mark she is rounding, o is entitled to mark-room, has
+  // not rounded it yet (same next mark) and is nearer to it (inside).
+  roomFor(sim, o, ctx) {
+    if (!ctx || !ctx.mark || ctx.dMe > RULE18_ZONE_M || !isMarkRoomEntitled(o)) return false;
+    if (sim.course.progressFor(o).target !== ctx.k) return false;
+    return DMath.hypot(o.x - ctx.mark.x, o.y - ctx.mark.y) < ctx.dMe;
+  }
+
   nearMark(sim, b) {
     for (const m of sim.marks || []) {
       const a = anchorOf(m);
@@ -738,7 +758,7 @@ export class CourseBot {
 
   // Layer 3: keep clear of a boat she must keep clear of (Rules 10–13 by
   // rules.js on the predicted positions). Returns a TWA or null.
-  keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly = false } = {}) {
+  keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly = false, ctx = null } = {}) {
     const threat = keepClearThreat(me, snaps, wind);
     if (!threat) return null;
     if (urgentOnly && threat.t > URGENT_CONFLICT_S) return null;

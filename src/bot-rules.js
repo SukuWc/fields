@@ -210,6 +210,14 @@ export function sternPoint(o, behind = DUCK_BEHIND_M) {
 export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false, planTwa = null } = {}) {
   const o = threat.other;
   const rule = threat.rule;
+  // Rule 18.2 (outside, in the zone): head up / slow down / round wide (her
+  // rounding offset is widened by markRoomOffset), never tack: a tack here
+  // would break Rule 13 against her.
+  if (rule === 'Rule 18') {
+    const mag = planTwa === null ? (upwind ? 50 : 150) : Math.max(Math.abs(planTwa), 32);
+    const keepTack = planTwa === null || (planTwa >= 0 ? 1 : -1) !== s ? s * (upwind ? 50 : mag) : s * mag;
+    return { kind: 'avoid-18', twa: keepTack, aim: null, depower: true, tack: false };
+  }
   const p = { x: me.x, y: me.y };
   if (rule === 'Rule 11' || rule === 'Rule 12') {
     // Same tack: head up to windward of her, slow down if close.

@@ -95,7 +95,7 @@ test('Rule 18: no extra mark-room offset when nobody is entitled', () => {
 // the penalty pending, so the bot circled for ever). The bot starts a turn
 // only from a sailing angle, comes up to a broad reach first when running,
 // and the penalty clears.
-import { penaltyStartOk, PENALTY_START_MAX_DEG } from '../src/course-bot.js';
+import { penaltyStartOk, PENALTY_START_MAX_DEG, nextCourseTarget } from '../src/course-bot.js';
 import { SimCore } from '../src/host.js';
 import { chargePendingPenalty, pendingPenaltyCount } from '../src/rules.js';
 
@@ -141,4 +141,22 @@ test('Rule 18.2: a starboard boat outside keeps clear of an inside boat entitled
   assert.equal(act.kind, 'avoid-18');
   // Not entitled: Section A as before.
   assert.equal(keepClearThreat(stbd, [snapshot(meeting('p', 130, 3))], WIND), null);
+});
+
+test('wrong side of the windward mark: the bot rebuilds its approach below it and rounds it', () => {
+  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  core.command({ type: 'devMode', on: true });
+  core.command({ type: 'restart', scenario: 26 });
+  const tick = () => core.tick({ dt: 1 / 30, held: [], present: false });
+  tick();
+  const sim = core.sim, b = sim.players[0], bot = sim.raceBots[0];
+  for (let i = 0; i < 30 * 60 && !(sim.course.progressFor(b).target === 0 && b.y > 0); i++) tick();
+  const at = nextCourseTarget(sim.course, b).at;
+  assert.equal(nextCourseTarget(sim.course, b).side, 1, 'port rounding');
+  // Put her 6 m to the left of the mark (the wrong side for a port rounding
+  // on an upwind leg), level with it, on starboard tack heading left.
+  b.physics_model.setTransform({ x: at.x - 6, y: at.y + 1 }, b.physics_model.getAngle());
+  for (let i = 0; i < 30 * 60 && sim.course.progressFor(b).target === 0; i++) tick();
+  assert.ok(bot.roundBelow >= 1, 'rebuilt the approach from the wrong side');
+  assert.ok(sim.course.progressFor(b).target >= 1, 'then rounded the mark');
 });
