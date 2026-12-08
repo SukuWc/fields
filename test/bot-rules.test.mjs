@@ -90,3 +90,42 @@ test('Rule 18: no extra mark-room offset when nobody is entitled', () => {
   const me = boat('m', 0, 45, 50), other = boat('o', 3, 47, 50);
   assert.equal(markRoomOffset(me, [other], { x: 0, y: 55 }), 0);
 });
+
+// Penalty turns (scenario 28 trace: a 360° started from dead downwind left
+// the penalty pending, so the bot circled for ever). The bot starts a turn
+// only from a sailing angle, comes up to a broad reach first when running,
+// and the penalty clears.
+import { penaltyStartOk, PENALTY_START_MAX_DEG } from '../src/course-bot.js';
+import { SimCore } from '../src/host.js';
+import { chargePendingPenalty, pendingPenaltyCount } from '../src/rules.js';
+
+test('penaltyStartOk: not from dead downwind or head to wind', () => {
+  assert.equal(penaltyStartOk(179), false);
+  assert.equal(penaltyStartOk(-175), false);
+  assert.equal(penaltyStartOk(10), false);
+  assert.equal(penaltyStartOk(90), true);
+  assert.equal(penaltyStartOk(-50), true);
+});
+
+test('a penalised running bot sets up on a reach, turns once and clears the penalty', () => {
+  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  core.command({ type: 'devMode', on: true });
+  core.command({ type: 'restart', scenario: 26 });
+  core.tick({ dt: 1 / 30, held: [], present: false });
+  const sim = core.sim, b = sim.players[0], bot = sim.raceBots[0];
+  let i = 0;
+  // Sail until she runs downwind (after the windward mark).
+  for (; i < 30 * 200 && !(sim.course.progressFor(b).target >= 1 && Math.abs(b.twa) > 150); i++) core.tick({ dt: 1 / 30, held: [], present: false });
+  assert.ok(Math.abs(b.twa) > 150, `running (twa ${b.twa})`);
+  chargePendingPenalty(b, { time: sim.rulesTime });
+  let turns = 0, startedTwa = null, was = false;
+  for (let k = 0; k < 30 * 40 && pendingPenaltyCount(b) > 0; k++) {
+    core.tick({ dt: 1 / 30, held: [], present: false });
+    if (b.penalty_turn && !was) { turns++; if (startedTwa === null) startedTwa = b.twa; }
+    was = !!b.penalty_turn;
+  }
+  assert.equal(pendingPenaltyCount(b), 0, 'penalty cleared');
+  assert.equal(turns, 1, 'one turn');
+  assert.ok(Math.abs(startedTwa) <= PENALTY_START_MAX_DEG + 1, `turn started on a reach (twa ${startedTwa})`);
+  assert.equal(bot.stopped, false, 'bot still sailing');
+});
