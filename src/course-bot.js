@@ -381,7 +381,7 @@ export class CourseBot {
   // Steer toward an aim point with the leg logic (beat / reach / run).
   // rounding: inside the rounding phase, steer straight at the waypoint
   // (clamped to the sailable TWA range) and never tack / gybe on a layline.
-  sailTo(sim, b, aim, { rounding = false } = {}) {
+  sailTo(sim, b, aim, { rounding = false, sidePt = null, sideSign = 0 } = {}) {
     this.aim = { x: aim.x, y: aim.y };
     const p = { x: b.x, y: b.y };
     const wind = this.windFrom(sim, b);
@@ -400,6 +400,13 @@ export class CourseBot {
         // flipping with the sign of beta (which jitters around 0 and made
         // the boat tack back and forth on top of the mark, scenario 27).
         t = s * UPWIND_VMG_DEG;
+        // ... unless she is on the wrong side of the side waypoint (e.g.
+        // pushed there keeping clear): then the tack that heads back to the
+        // required side (port tack heads to +n, the right looking upwind).
+        if (sidePt && sideSign) {
+          const c = (p.x - sidePt.x) * f.nx + (p.y - sidePt.y) * f.ny;
+          if (sideSign * c < 0 && s !== sideSign && !b.tacking) t = sideSign * UPWIND_VMG_DEG;
+        }
       }
       this.set(t);
       return;
@@ -494,6 +501,12 @@ export class CourseBot {
       this.approachTack = approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
     }
     if (this.approaching && this.approachTack == null) this.approachTack = approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
+    // After the gun: if her approach track now misses the line (she was
+    // pushed off it keeping clear), switch to the tack that fetches it.
+    if (this.approaching && ttg <= 0 && this.approachTack
+      && Math.abs(approachCrossing(bowAlong, bowDist, this.approachTack)) > line.len / 2 - START_LINE_INSET_M) {
+      this.approachTack = approachTack(bowAlong, bowDist, line.len, this.approachTack);
+    }
     const s = this.approachTack || approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
 
     if (this.approaching) {
@@ -604,7 +617,8 @@ export class CourseBot {
     const s = this.tackSign(b);
     // Rule 13: a planned tack / gybe onto the other side that would put her
     // in another boat's path waits.
-    if (plan * s < 0 && !b.tacking) {
+    // (Tacks only: a gybe or a holding turn-back is not a tack.)
+    if (plan * s < 0 && !b.tacking && Math.abs(plan) < 90 && Math.abs(b.twa) < 90) {
       const h = headingForTwa(plan, wind);
       if (wouldTackInto(me, h, snaps)) {
         this.tackRefused++;
@@ -652,7 +666,7 @@ export class CourseBot {
       const beyond = beyondWaypoint(tgt);
       if (!this.rounding && DMath.hypot(side.x - p.x, side.y - p.y) <= ROUND_ENTER_M) this.rounding = true;
       if (this.rounding) {
-        return this.sailTo(sim, b, beyond, { rounding: true });
+        return this.sailTo(sim, b, beyond, { rounding: true, sidePt: side, sideSign: tgt.side === PORT ? 1 : -1 });
       }
       return this.sailTo(sim, b, side);
     }
@@ -746,7 +760,7 @@ export const BOT_RULES_LAYOUT = {
   bots: [
     { x: 16, y: -84, twa: 60, holdCenterM: 16, boxHalfM: 5 },
     { x: -16, y: -84, twa: -60, holdCenterM: -16, boxHalfM: 5 },
-    { x: 0, y: -98, twa: 60, holdCenterM: 0, boxHalfM: 5, holdMinM: 22, holdMaxM: 28, startDelayS: 2 },
+    { x: 0, y: -90, twa: 60, holdCenterM: 0, boxHalfM: 4, holdMinM: 14, holdMaxM: 20, startDelayS: 2 },
   ],
 };
 
