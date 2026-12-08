@@ -66,6 +66,8 @@ export const ROUND_EXIT_M = 2;
 export const WALL_MARGIN_M = 9;
 // Top / bottom walls (along the wind axis).
 export const END_WALL_MARGIN_M = 10;
+// M4: no keep-clear manoeuvre this close to a wall (the wall logic decides).
+export const AVOID_WALL_M = 5;
 
 const DEG = 180 / Math.PI;
 
@@ -630,9 +632,12 @@ export class CourseBot {
     }
     const threat = keepClearThreat(me, snaps, wind);
     if (!threat) { this.releaseDepower(b); return plan; }
+    // Close to a wall the wall comes first (no room to manoeuvre there).
+    const halfW = sim.map.width / 2 - 2, halfH = sim.map.height / 2 - 2;
+    if (Math.abs(b.x) > halfW - AVOID_WALL_M || Math.abs(b.y) > halfH - AVOID_WALL_M) { this.releaseDepower(b); return plan; }
     const upwind = Math.abs(b.twa) < 90;
     const act = avoidAction(me, threat, s, wind, {
-      upwind,
+      upwind, planTwa: plan,
       canTack: () => !wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps),
     });
     this.avoiding = { kind: act.kind, rule: threat.rule, other: threat.other.id, t: threat.t };
@@ -760,7 +765,7 @@ export const BOT_RULES_LAYOUT = {
   bots: [
     { x: 16, y: -84, twa: 60, holdCenterM: 16, boxHalfM: 5 },
     { x: -16, y: -84, twa: -60, holdCenterM: -16, boxHalfM: 5 },
-    { x: 0, y: -90, twa: 60, holdCenterM: 0, boxHalfM: 4, holdMinM: 14, holdMaxM: 20, startDelayS: 2 },
+    { x: 0, y: -82, twa: 60, holdCenterM: 0, boxHalfM: 4, holdMinM: 10, holdMaxM: 14, startDelayS: 2 },
   ],
 };
 

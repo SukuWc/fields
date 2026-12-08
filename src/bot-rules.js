@@ -20,9 +20,10 @@
 //     close-hauled); if that needs more than DUCK_MAX_TWA_DEG, tack instead
 //     when the tack is safe (wouldTackInto), else bear away to DUCK_MAX.
 //   Rule 10 / 13 downwind: steer behind her stern too, clamped to the gybe.
-//   Rule 11 (windward) / 12 (clear astern): head up (PINCH_TWA_DEG upwind,
-//     HEAD_UP_DOWNWIND_TWA_DEG downwind) toward a point to windward of her,
-//     and depower (ease the sails) if the conflict is under SLOW_WITHIN_S.
+//   Rule 11 (windward) / 12 (clear astern): upwind head up (PINCH_TWA_DEG)
+//     toward a point to windward of her and depower (ease the sails) if the
+//     conflict is under SLOW_WITHIN_S; reaching / running keep the course
+//     and depower (slow down).
 // Rule 13: wouldTackInto() predicts the boat on the other tack and refuses
 // a tack that puts her within AVOID_SAFE_M of another boat.
 // Rule 18: markRoomOffset() widens the rounding offset while a nearby boat
@@ -159,7 +160,7 @@ export function sternPoint(o, behind = DUCK_BEHIND_M) {
 // What to do about a threat: { twa, aim, depower, tack, kind }.
 // s: current tack (+1 port, −1 starboard); upwind: on a beat (|TWA| < 90).
 // canTack(): Rule 13 check for a tack onto the other side.
-export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false } = {}) {
+export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false, planTwa = null } = {}) {
   const o = threat.other;
   const rule = threat.rule;
   const p = { x: me.x, y: me.y };
@@ -167,6 +168,11 @@ export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () =
     // Same tack: head up to windward of her, slow down if close.
     const wx = DMath.cos(windFromDeg / DEG), wy = DMath.sin(windFromDeg / DEG);
     const aim = { x: o.x + wx * 8, y: o.y + wy * 8 };
+    // Reaching / running (or holding before the start): keep her course and
+    // slow down instead of heading up across the course into a wall.
+    if (!upwind && planTwa !== null) {
+      return { kind: rule === 'Rule 11' ? 'avoid-11' : 'avoid-12', twa: planTwa, aim, depower: true, tack: false };
+    }
     const mag = upwind ? PINCH_TWA_DEG : HEAD_UP_DOWNWIND_TWA_DEG;
     return { kind: rule === 'Rule 11' ? 'avoid-11' : 'avoid-12', twa: s * mag, aim, depower: threat.t <= SLOW_WITHIN_S, tack: false };
   }
