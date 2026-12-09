@@ -82,7 +82,7 @@ export const CROSS_CHOICE_HOLD_S = 3;
 export const CROSS_SOLO_RADIUS_M = 30;     // the choice only when no third boat is this close to either boat      // ... and tacks when the predicted conflict is this close      // the choice holds this long after the threat was last seen
 // Zone steering (zoneStep): on only in a crowd (at least ZONE_CROWD_N other
 // boats within CROSS_SOLO_RADIUS_M; one-on-one the crossing choice decides).
-export const ZONE_STEER = false;  // off: on in a crowd it did not beat the M4 baseline (boxes 1/1/2); zones are computed and drawn
+export const ZONE_STEER = false;  // off: Rule 10 only, bear away only, racing only still gave 5 infringements on fluid seeds 1-8 and a penalty in the boxes sweep
 export const ZONE_CROWD_N = 2;
 export const ZONE_TWA_STEP_DEG = 5;
 export const ZONE_MIN_TWA_DEG = 42;        // never pinch above this for a zone
@@ -1033,11 +1033,15 @@ export class CourseBot {
   // rule13Filter); null to keep the plan.
   zoneStep(b, me, snaps, s, wind, plan) {
     if (b.tacking || pendingPenaltyCount(b) > 0) return null;
+    // Racing only: before her start the holding / approach logic keeps clear.
+    const seq = this.driver.sim && this.driver.sim.startSequence;
+    if (seq && !seq.hasStarted(b)) return null;
     if ((plan >= 0 ? 1 : -1) !== s) return null;
     let near = 0;
     for (const q of snaps) if (DMath.hypot(q.x - me.x, q.y - me.y) < CROSS_SOLO_RADIUS_M) near++;
     if (near < ZONE_CROWD_N) return null;
-    const zs = this.zones.filter((z) => z.kind !== 'wall');
+    // Rule 10 only: port keeps clear of a starboard boat (on port herself).
+    const zs = this.zones.filter((z) => z.kind === 'row' && z.rule === 'Rule 10' && s > 0);
     if (!zs.length) return null;
     const v = Math.max(this.speedOf(b), 1.5);
     if (!zoneHit(me, headingForTwa(plan, wind), v, zs)) return null;
@@ -1045,7 +1049,7 @@ export class CourseBot {
     for (let dm = ZONE_TWA_STEP_DEG; dm <= ZONE_MAX_TWA_DEG - ZONE_MIN_TWA_DEG; dm += ZONE_TWA_STEP_DEG) {
       for (const m of [m0 + dm]) {   // bear away only (heading up into a crowd made it worse)
         if (m < ZONE_MIN_TWA_DEG || m > ZONE_MAX_TWA_DEG) continue;
-        if (!zoneHit(me, headingForTwa(s * m, wind), v, this.zones)) {
+        if (!zoneHit(me, headingForTwa(s * m, wind), v, zs) && !zoneHit(me, headingForTwa(s * m, wind), v, this.zones, { kinds: ['wall'] })) {
           this.zoneSteers = (this.zoneSteers || 0) + 1;
           return s * m;
         }

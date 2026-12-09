@@ -210,12 +210,12 @@ export function noGoZones(me, others, windFromDeg, { mark = null, map = null } =
   const meP = proxyAt({ ...me, w: 0 }, 0);
   for (const o of others) {
     const roomFor = !!(o.room && !me.room);
-    let k = roomFor ? { giveWay: 'me' } : keepClearAt(meP, proxyAt({ ...o, w: 0 }, 0), windFromDeg);
+    let k = roomFor ? { rule: 'Rule 18', giveWay: 'me' } : keepClearAt(meP, proxyAt({ ...o, w: 0 }, 0), windFromDeg);
     // Not near enough for rules.js to judge yet: port keeps clear of starboard.
-    if (!k && me.twa > 0 && o.twa < 0) k = { giveWay: 'me' };
+    if (!k && me.twa > 0 && o.twa < 0) k = { rule: 'Rule 10', giveWay: 'me' };
     if (!k || k.giveWay === 'other') continue;
     if (roomFor) room = true;
-    zones.push({ kind: 'row', other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: BOAT_LENGTH_M + safeMargin(me, o) });
+    zones.push({ kind: 'row', rule: k.rule || null, other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: BOAT_LENGTH_M + safeMargin(me, o) });
   }
   if (room && mark) zones.push({ kind: 'room', other: null, x: mark.x, y: mark.y, vx: 0, vy: 0, r: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M });
   if (map) zones.push({ kind: 'wall', halfW: map.width / 2 - WALL_ZONE_M, halfH: map.height / 2 - WALL_ZONE_M });
