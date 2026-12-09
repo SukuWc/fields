@@ -75,9 +75,6 @@ export const HOLD_GAP_DEPTH_M = 6;
 // Rule 13: after postponing a tack this long (s), bear away to pass behind
 // the boat in the way instead of waiting.
 export const TACK_WAIT_MAX_S = 3;
-export const ORBIT_BEAR_TWA_DEG = 75;     // orbiting, a boat to keep clear of: bear away out of the orbit to this TWA
-export const ORBIT_BEAR_MARK_M = 4;      // ... unless that heads within this of the mark
-export const PORT_TURN_NEAR_M = 10;      // after the start: no tack / gybe onto port with a starboard boat this close
 export const TACK_ABORT_PAST_DEG = 25;   // bear back out of a tack until this far past head to wind
 export const TACK_ABORT_DONE_DEG = 40;   // a tack is done this far onto the new side (close-hauled)
 export const TACK_ABORT_TWA_DEG = 45;    // back onto the old tack at this TWA
@@ -754,16 +751,7 @@ export class CourseBot {
       const kc = this.keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly: recovering, ctx });
       // Orbiting a mark: keep clear on her tack (bear away / head up), or by
       // slowing on the orbit if keeping clear would mean tacking back.
-      if (kc !== null && this.orbiting && (kc * s < 0 || Math.abs(kc) < ORBIT_BEAR_TWA_DEG)) {
-        // Keeping clear would mean tacking back or luffing up near head to
-        // wind (where she cannot get out of the way): drop out of the orbit
-        // by bearing away on her tack, unless that sails her at the mark;
-        // then slow on the orbit.
-        const bear = s * ORBIT_BEAR_TWA_DEG;
-        if (!this.headsAtMark(ctx, b, headingForTwa(bear, wind))) { plan = bear; this.leg = 'orbit-bear'; }
-        else this.leg = 'orbit-slow';
-        this._depower = true; this.layer = 'keep-clear';
-      }
+      if (kc !== null && this.orbiting && kc * s < 0) { this._depower = true; this.layer = 'keep-clear'; this.leg = 'orbit-slow'; }
       else if (kc !== null) { plan = kc; this.layer = 'keep-clear'; }
       plan = this.rule13Filter(b, me, snaps, s, wind, plan);
       plan = this.tackAbortStep(b, me, snaps, s, wind, plan);
@@ -936,10 +924,6 @@ export class CourseBot {
     const racing = !seq || seq.hasStarted(b);
     // (Before it, also tacks up from a broad reach, or every turn, made the
     // 'boxes' / mirrored sweep variants much worse: corners, mark touches.)
-    // (Refusing pre-start turns onto port into a starboard boat's path,
-    // except near a wall, broke dev and the base / delayed / boxes sweep
-    // variants: left out.)
-    const ontoPort = plan > 0 && s < 0;
     const turnBack = plan * s < 0 && !b.tacking && (racing || (Math.abs(plan) < 90 && Math.abs(b.twa) < 90));
     // Just backed out of a tack (tackAbortStep): stay on this tack a while.
     if (this.abortHold && this.steps < this.abortHold.until && this.abortHold.side === s && plan * s < 0
@@ -948,28 +932,12 @@ export class CourseBot {
       return s * Math.max(Math.abs(plan), TACK_ABORT_TWA_DEG);
     }
     if (!turnBack) { this.tackWait = 0; return plan; }
-    // After the start, onto port: no starboard boat close by either (a
-    // boat still rounding the mark next to her turns, so her predicted
-    // path misses the gybe's conflict).
-    const closeStbd = racing && ontoPort && snaps.some((o) => headingTwa(o.hull_angle, wind) < 0
-      && DMath.hypot(o.x - me.x, o.y - me.y) < PORT_TURN_NEAR_M);
-    if (!closeStbd && !wouldTackInto(me, headingForTwa(plan, wind), snaps)) { this.tackWait = 0; return plan; }
+    if (!wouldTackInto(me, headingForTwa(plan, wind), snaps)) { this.tackWait = 0; return plan; }
     this.tackRefused++;
     this.tackWait = (this.tackWait || 0) + 1;
     let out = s * Math.abs(plan);
     if (this.tackWait > TACK_WAIT_MAX_S * 30) out = s * Math.max(Math.abs(plan), UPWIND_VMG_DEG + 25);
     return out;
-  }
-
-  // Would heading h take her within ORBIT_BEAR_MARK_M of the mark ahead
-  // (within ORBIT_REGION_M)?
-  headsAtMark(ctx, b, h) {
-    if (!ctx || !ctx.mark) return false;
-    const rx = ctx.mark.x - b.x, ry = ctx.mark.y - b.y;
-    const fx = DMath.sin(h), fy = -DMath.cos(h);
-    const along = rx * fx + ry * fy;
-    if (along <= 0 || along > ORBIT_REGION_M) return false;
-    return Math.abs(rx * fy - ry * fx) < ORBIT_BEAR_MARK_M;
   }
 
   // Tack abort. A tack she started when the way looked clear can find a

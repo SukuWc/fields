@@ -249,16 +249,3 @@ test('Rule 13 check: a boat mid-tack is checked straight on along the new headin
   const stbd = snapshot(meeting('s', -50, 4, 3, at));
   assert.equal(wouldTackInto(me, h50, [stbd]), true, 'tack onto port in front of a starboard boat refused');
 });
-
-test('Rule 13 check after the start: no gybe onto port with a starboard boat close by (e.g. still rounding the mark)', async () => {
-  const { CourseBot } = await import('../src/course-bot.js');
-  const self = () => ({ steps: 100, tackRefused: 0, driver: { sim: null } });
-  // Running on starboard (TWA −150), planning to gybe onto port (+160).
-  const me = snapshot(boat('me', 0, 0, -150, 2));
-  // A starboard boat 6 m to the side, turning round the mark (heading away).
-  const stbd = { ...snapshot(boat('s', 6, 0, -80, 1.5)), w: 0.8 };
-  const out = CourseBot.prototype.rule13Filter.call(self(), { twa: -150, tacking: false }, me, [stbd], -1, WIND, 160);
-  assert.ok(out < 0, `stays on starboard (plan ${out})`);
-  // Nobody near: the gybe goes ahead.
-  assert.equal(CourseBot.prototype.rule13Filter.call(self(), { twa: -150, tacking: false }, me, [], -1, WIND, 160), 160);
-});
