@@ -76,10 +76,17 @@ export function runSituation(index, { mode = 'dev', seed = 1 } = {}) {
   const before = rows.filter((r) => r.t <= tClosest);
   const st0 = rows[Math.min(29, rows.length - 1)].st;
   const stbdTurn = before.reduce((m, r) => Math.max(m, Math.abs(wrap180(r.st - st0))), 0);
+  let gybed = false;
+  for (let k = 1; k < before.length; k++) if (before[k - 1].pt > 90 && before[k].pt < -90) gybed = true;
   const maxPortTwa = win.reduce((m, r) => Math.max(m, r.pt), 0);
-  // A tack counts when she is on starboard (TWA < −20°) by the closest approach
-  // (a tack after passing astern is her course, not the give-way action).
-  const tacked = before.some((r) => r.pt < -20);
+  // Only tacks before the closest approach count (a tack after passing
+  // astern is her course, not the give-way action).
+  // A sign flip of her TWA through head to wind is a tack; through dead
+  // downwind (bearing away past 90°) it is a gybe, which counts as ducking.
+  let tacked = false;
+  for (let k = 1; k < before.length; k++) {
+    if (before[k - 1].pt > 0 && before[k].pt <= 0 && Math.abs(before[k].pt) < 90 && Math.abs(before[k - 1].pt) < 90) tacked = true;
+  }
   const incAll = getIncidents();
   const inc = incAll;
   const incWin = inc.filter((x) => x.time <= tEnd + 0.5);
@@ -89,12 +96,12 @@ export function runSituation(index, { mode = 'dev', seed = 1 } = {}) {
   let did;
   if (tacked) did = 'tack';
   else if ((incWin.length || collWin) && maxPortTwa <= DUCK_TWA_DEG) did = 'held on';
-  else if (!passedAhead) did = maxPortTwa > DUCK_TWA_DEG ? 'duck' : 'astern';  // astern: she was already far enough behind to pass astern without turning
-  else did = 'cross';
+  else if (maxPortTwa > DUCK_TWA_DEG) did = gybed ? 'duck (gybe)' : 'duck';
+  else did = passedAhead ? 'cross' : 'astern';  // astern: she was already far enough behind to pass astern without turning
   const byRule = {};
   for (const x of incWin) { const r = String(x.finalRule || '?').replace(/^Rule /, '').replace(/ .*/, ''); byRule[r] = (byRule[r] || 0) + 1; }
   return {
-    index, key: S.key, mode, seed, expect: S.expect, did, matches: did === S.expect || (S.expect === 'duck' && did === 'astern'),
+    index, key: S.key, mode, seed, expect: S.expect, did, matches: did === S.expect || (S.expect === 'duck' && (did === 'astern' || did === 'duck (gybe)')),
     portId: port.boatId, stbdId: stbd.boatId, keptClear: incPortFault === 0 && collWin === 0,
     stbdTurnDeg: Math.round(stbdTurn * 10) / 10, minGapM: Math.round(rows[ci].gap * 10) / 10, tClosest: Math.round(tClosest * 10) / 10,
     maxPortTwa: Math.round(maxPortTwa), infringements: incWin.length, byRule, penalties: penaltyTimes.filter((x) => x <= tEnd + 0.5).length, collisions: collWin,

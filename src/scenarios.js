@@ -855,7 +855,7 @@ export function buildScenarios(sim) {
   for (const S of SITUATIONS) {
     scenarios[S.index] = makeScenario(
       'Computer players: ' + S.title,
-      'Two boats sailed by computer players on the beat to the windward mark (wind from +Y, no start sequence, boats already racing), one on port tack and one on starboard, set up to cross. ' + S.note + ' Each bot decides for itself, from its own state and what it sees of the other boat. The starboard boat holds her course; if the sim penalises a bot it takes its penalty turn. No keys are bound (you watch). Best in dev mode (uniform wind): set dev_mode = true in the room settings.'
+      'Two boats sailed by computer players on the beat to the windward mark (wind from +Y, no start sequence, boats already racing), one on port tack and one on starboard, set up to cross. ' + S.note + ' Each bot decides for itself, from its own state and what it sees of the other boat. If the sim penalises a bot it takes its penalty turn. No keys are bound (you watch). Best in dev mode (uniform wind): set dev_mode = true in the room settings.'
     );
     scenarios[S.index].frames[0] = () => {
       const r = setupBotSituation(sim, S);
