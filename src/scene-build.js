@@ -181,42 +181,74 @@ export function botAimGuides(boats, view) {
     for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       out.push({ type: 'guide', color, opacity: 0.95, x1: ax + ux * r, y1: ay + uy * r, x2: ax + ux * (r + BOT_AIM_TICK_M), y2: ay + uy * (r + BOT_AIM_TICK_M) });
     }
-    // Strategic aim while she steers for a tactical waypoint (aim): a small
-    // diamond there, faint.
-    if (Array.isArray(b.sa) && Number.isFinite(b.sa[0]) && Number.isFinite(b.sa[1])) {
+    // Strategic aim while she steers for a tactical waypoint (aim): a
+    // diamond there, fully visible.
+    const saOk = Array.isArray(b.sa) && Number.isFinite(b.sa[0]) && Number.isFinite(b.sa[1]);
+    if (saOk) {
       const sx = b.sa[0], sy = b.sa[1], q = BOT_AIM_RING_M;
       const pts = [[sx + q, sy], [sx, sy + q], [sx - q, sy], [sx, sy - q]];
       for (let k = 0; k < 4; k++) {
         const p0 = pts[k], p1 = pts[(k + 1) % 4];
-        out.push({ type: 'guide', color, opacity: 0.5, x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1] });
+        out.push({ type: 'guide', color, opacity: 0.95, x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1] });
       }
     }
-    // No-go zones: the circle now, faint where it will be, a line between.
+    // No-go zone: one capsule (oval) from the boat's position now to where
+    // she is ZONE_LOOK_S ahead, radius r: two side lines and a half circle
+    // round each end, dashed.
     if (Array.isArray(b.zn)) for (const z of b.zn) {
       if (!Array.isArray(z) || !z.every(Number.isFinite)) continue;
       const [zx, zy, zr, zx2, zy2] = z;
-      for (let k = 0; k < BOT_AIM_SEGMENTS; k++) {
-        const a0 = 2 * Math.PI * k / BOT_AIM_SEGMENTS, a1 = 2 * Math.PI * (k + 1) / BOT_AIM_SEGMENTS;
-        if (k % 2 === 0) out.push({ type: 'guide', color, opacity: 0.6, x1: zx + zr * Math.cos(a0), y1: zy + zr * Math.sin(a0), x2: zx + zr * Math.cos(a1), y2: zy + zr * Math.sin(a1) });
-        if (k % 2 === 0) out.push({ type: 'guide', color, opacity: 0.3, x1: zx2 + zr * Math.cos(a0), y1: zy2 + zr * Math.sin(a0), x2: zx2 + zr * Math.cos(a1), y2: zy2 + zr * Math.sin(a1) });
+      const ang = Math.atan2(zy2 - zy, zx2 - zx);
+      const pts = [];
+      const half = BOT_AIM_SEGMENTS / 2;
+      // Far end cap: from +90° to -90° of the direction (past b).
+      for (let k = 0; k <= half; k++) {
+        const a = ang + Math.PI / 2 - Math.PI * k / half;
+        pts.push([zx2 + zr * Math.cos(a), zy2 + zr * Math.sin(a)]);
       }
-      out.push({ type: 'guide', color, opacity: 0.3, x1: zx, y1: zy, x2: zx2, y2: zy2 });
+      // Near end cap: from -90° to -270° (past a, behind).
+      for (let k = 0; k <= half; k++) {
+        const a = ang - Math.PI / 2 - Math.PI * k / half;
+        pts.push([zx + zr * Math.cos(a), zy + zr * Math.sin(a)]);
+      }
+      pts.push(pts[0]);
+      // Dashed along the outline's arc length.
+      let along = 0;
+      for (let k = 0; k + 1 < pts.length; k++) {
+        const [x1, y1] = pts[k], [x2, y2] = pts[k + 1];
+        const seg = Math.hypot(x2 - x1, y2 - y1);
+        if (seg > 1e-9) {
+          const period = BOT_AIM_DASH_M + BOT_AIM_GAP_M;
+          for (let s0 = 0; s0 < seg;) {
+            const ph = (along + s0) % period;
+            if (ph < BOT_AIM_DASH_M) {
+              const e = Math.min(seg, s0 + (BOT_AIM_DASH_M - ph));
+              const t0 = s0 / seg, t1 = e / seg;
+              out.push({ type: 'guide', color, opacity: 0.6, x1: x1 + (x2 - x1) * t0, y1: y1 + (y2 - y1) * t0, x2: x1 + (x2 - x1) * t1, y2: y1 + (y2 - y1) * t1 });
+              s0 = e;
+            } else s0 += period - ph;
+          }
+        }
+        along += seg;
+      }
     }
     // Waypoint reason (e.g. 'duck', 'lee-bow') under the ring.
     if (typeof b.wpr === 'string' && b.wpr) out.push({ type: 'label', badge: true, x: ax, y: ay + r + 1.4, lines: [{ text: b.wpr, role: 'markno', id: 'botwp' + i }] });
-    // Dashed line from the boat to the ring.
-    if (Number.isFinite(b.x) && Number.isFinite(b.y)) {
-      const dx = ax - b.x, dy = ay - b.y;
+    const dash = (x1, y1, x2, y2, from, to, opacity) => {
+      const dx = x2 - x1, dy = y2 - y1;
       const len = Math.hypot(dx, dy);
-      const end = len - r;
-      if (end > 0.2) {
-        const ux = dx / len, uy = dy / len;
-        for (let s0 = 0; s0 < end; s0 += BOT_AIM_DASH_M + BOT_AIM_GAP_M) {
-          const e = Math.min(end, s0 + BOT_AIM_DASH_M);
-          out.push({ type: 'guide', color, opacity: 0.7, x1: b.x + ux * s0, y1: b.y + uy * s0, x2: b.x + ux * e, y2: b.y + uy * e });
-        }
+      const end = len - to;
+      if (!(end > from + 0.2)) return;
+      const ux = dx / len, uy = dy / len;
+      for (let s0 = from; s0 < end; s0 += BOT_AIM_DASH_M + BOT_AIM_GAP_M) {
+        const e = Math.min(end, s0 + BOT_AIM_DASH_M);
+        out.push({ type: 'guide', color, opacity, x1: x1 + ux * s0, y1: y1 + uy * s0, x2: x1 + ux * e, y2: y1 + uy * e });
       }
-    }
+    };
+    // Dashed line from the boat to the ring (the aim, or the tactical waypoint).
+    if (Number.isFinite(b.x) && Number.isFinite(b.y)) dash(b.x, b.y, ax, ay, 0, r, 0.7);
+    // With a tactical waypoint: a second line from it to the strategic aim.
+    if (saOk) dash(ax, ay, b.sa[0], b.sa[1], r, BOT_AIM_RING_M, 0.7);
   });
   return out;
 }

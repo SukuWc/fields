@@ -222,6 +222,27 @@ export function noGoZones(me, others, windFromDeg, { mark = null, map = null } =
   return zones;
 }
 
+// Distance from p to the segment a-b (the capsule's core).
+export function segmentDistance(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  let t = l2 > 1e-12 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return DMath.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
+}
+
+// The capsule of a boat zone (row / room): from where the boat is now to
+// where she is ZONE_LOOK_S ahead (along her velocity), radius r. { a, b, r }.
+export function zoneCapsule(z, look = ZONE_LOOK_S) {
+  return { a: { x: z.x, y: z.y }, b: { x: z.x + z.vx * look, y: z.y + z.vy * look }, r: z.r };
+}
+
+// Capsule zone check: her straight course (heading h, speed v) is a zone
+// entry when it comes within r of the capsule's core (distance to the
+// segment from the boat's position now to her position 8 s ahead), sampling
+// t = step..look (a zone she is already inside counts only while she gets
+// deeper into it). Conservative against the two circles: it covers both
+// and the space between them, whatever time the other boat is there.
 export function zoneHit(me, h, v, zones, { look = ZONE_LOOK_S, step = ZONE_STEP_S, kinds = null } = {}) {
   const ux = DMath.sin(h) * v, uy = -DMath.cos(h) * v;
   const n = Math.round(look / step);
@@ -236,10 +257,11 @@ export function zoneHit(me, h, v, zones, { look = ZONE_LOOK_S, step = ZONE_STEP_
       }
       continue;
     }
-    const d0 = DMath.hypot(me.x - z.x, me.y - z.y);
+    const cap = zoneCapsule(z, look);
+    const d0 = segmentDistance(me, cap.a, cap.b);
     for (let i = 1; i <= n; i++) {
       const t = i * step;
-      const d = DMath.hypot(me.x + ux * t - z.x - z.vx * t, me.y + uy * t - z.y - z.vy * t);
+      const d = segmentDistance({ x: me.x + ux * t, y: me.y + uy * t }, cap.a, cap.b);
       if (d < z.r && d < d0 - 1e-6) return { t, zone: z };
     }
   }

@@ -236,7 +236,8 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       const sa = typeof bot.strategicPoint === 'function' ? bot.strategicPoint() : null;
       const wp = typeof bot.tacticalPoint === 'function' ? bot.tacticalPoint() : null;
       // No-go zones (bot-rules.js noGoZones, walls left out): zn: [[x, y,
-      // r, x2, y2], ...], the circle now and where it is ZONE_LOOK_S ahead.
+      // r, x2, y2], ...]: one capsule from the boat now to where she is
+      // ZONE_LOOK_S ahead (x2, y2), radius r (scene-build.js draws its outline).
       const zl = Array.isArray(bot.zones) ? bot.zones.filter((z) => z.kind !== 'wall' && Number.isFinite(z.x) && Number.isFinite(z.r)) : [];
       if (zl.length) {
         const T = ZONE_LOOK_S, q = (v) => Math.round(v * 10) / 10;
