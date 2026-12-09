@@ -237,11 +237,12 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       const wp = typeof bot.tacticalPoint === 'function' ? bot.tacticalPoint() : null;
       // No-go zones (bot-rules.js noGoZones, walls left out): zn: [[x, y,
       // r, x2, y2], ...]: one capsule from the boat now to where she is
-      // ZONE_LOOK_S ahead (x2, y2), radius r (scene-build.js draws its outline).
+      // ZONE_LOOK_S ahead (x2, y2); tapered, radius r at the boat and r2
+      // ahead (scene-build.js draws its outline).
       const zl = Array.isArray(bot.zones) ? bot.zones.filter((z) => z.kind !== 'wall' && Number.isFinite(z.x) && Number.isFinite(z.r)) : [];
       if (zl.length) {
         const T = ZONE_LOOK_S, q = (v) => Math.round(v * 10) / 10;
-        s.boats[i].zn = zl.map((z) => [q(z.x), q(z.y), q(z.r), q(z.x + z.vx * T), q(z.y + z.vy * T)]);
+        s.boats[i].zn = zl.map((z) => [q(z.x), q(z.y), q(z.r), q(z.x + z.vx * T), q(z.y + z.vy * T), q(Number.isFinite(z.r2) ? z.r2 : z.r)]);
       }
       if (wp && sa && Number.isFinite(sa.x) && Number.isFinite(sa.y)) {
         s.boats[i].sa = [Math.round(sa.x * 10) / 10, Math.round(sa.y * 10) / 10];

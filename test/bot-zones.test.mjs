@@ -1,7 +1,7 @@
 // No-go zones (bot-rules.js noGoZones / zoneHit) and their debug draw.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { noGoZones, zoneHit, WALL_ZONE_M, segmentDistance } from '../src/bot-rules.js';
+import { noGoZones, zoneHit, WALL_ZONE_M, segmentDistance, capsuleOutside, zoneCapsule, ZONE_R_NOW_M, ZONE_R_AHEAD_M } from '../src/bot-rules.js';
 import { botAimGuides } from '../src/scene-build.js';
 
 test('a moving right-of-way zone blocks the heading into it, not the one away', () => {
@@ -74,4 +74,35 @@ test('aim lines: boat to waypoint, waypoint to strategic aim; diamond fully visi
   const up = none.filter((q) => q.y1 > 3), down = none.filter((q) => q.y1 < -3);
   assert.equal(up.length, 0);
   assert.equal(down.length, 0);
+});
+
+test('tapered row zone: 4 m at the boat, 6 m ahead, not speed dependent', () => {
+  assert.equal(ZONE_R_NOW_M, 4);
+  assert.equal(ZONE_R_AHEAD_M, 6);
+  // Heading (sin h, -cos h): north = PI.
+  // Zone at (0, 0) moving north at 2.5 m/s: segment (0, 0) -> (0, 20).
+  const zones = [{ kind: 'row', other: 'o', x: 0, y: 0, vx: 0, vy: 2.5, r: ZONE_R_NOW_M, r2: ZONE_R_AHEAD_M }];
+  // 5 m to the east of the far end, heading west: inside (radius 6 there).
+  assert.ok(capsuleOutside({ x: 5, y: 19 }, zoneCapsule(zones[0])) < 0);
+
+  // 5 m to the east of the boat end, heading west: outside (radius 4 there).
+  assert.ok(capsuleOutside({ x: 5, y: 1 }, zoneCapsule(zones[0])) > 0);
+
+  // Linear in between: 4.9 m east at the middle (radius 5) is inside, 5.1 m outside.
+  assert.ok(capsuleOutside({ x: 4.9, y: 10 }, zoneCapsule(zones[0])) < 0);
+  assert.ok(capsuleOutside({ x: 5.1, y: 10 }, zoneCapsule(zones[0])) > 0);
+});
+
+test('mark-room zone keeps one radius at both ends', () => {
+  const cap = zoneCapsule({ kind: 'room', x: 0, y: 0, vx: 0, vy: 0, r: 11 });
+  assert.equal(cap.rA, 11);
+  assert.equal(cap.rB, 11);
+});
+
+test('debug draw: tapered outline reaches 4 m at the boat end and 6 m ahead', () => {
+  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], zn: [[20, 0, 4, 40, 0, 6]] }], {}).filter((q) => q.type === 'guide');
+  const near = g.filter((q) => Math.abs(q.x1 - 20) < 0.3 && Math.abs(q.y1) > 3);
+  assert.ok(near.some((q) => Math.abs(Math.abs(q.y1) - 4) < 0.05), JSON.stringify(near));
+  const far = g.filter((q) => Math.abs(q.x1 - 40) < 0.3 && Math.abs(q.y1) > 3);
+  assert.ok(far.some((q) => Math.abs(Math.abs(q.y1) - 6) < 0.05), JSON.stringify(far));
 });

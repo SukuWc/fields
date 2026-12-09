@@ -204,6 +204,12 @@ export function keepClearThreat(me, others, windFromDeg, opts) {
 export const ZONE_LOOK_S = 8;
 export const ZONE_STEP_S = 0.5;
 export const WALL_ZONE_M = 4;
+// Right-of-way ('row') zones: a tapered capsule, radius ZONE_R_NOW_M at the
+// boat's position now, ZONE_R_AHEAD_M at her position ZONE_LOOK_S ahead,
+// linear in between. Fixed (not speed dependent). The mark-room zone keeps
+// BOAT_LENGTH_M + MARK_ROOM_EXTRA_M at both ends.
+export const ZONE_R_NOW_M = 4;
+export const ZONE_R_AHEAD_M = 6;
 export function noGoZones(me, others, windFromDeg, { mark = null, map = null } = {}) {
   const zones = [];
   let room = false;
@@ -215,26 +221,40 @@ export function noGoZones(me, others, windFromDeg, { mark = null, map = null } =
     if (!k && me.twa > 0 && o.twa < 0) k = { rule: 'Rule 10', giveWay: 'me' };
     if (!k || k.giveWay === 'other') continue;
     if (roomFor) room = true;
-    zones.push({ kind: 'row', rule: k.rule || null, other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: BOAT_LENGTH_M + safeMargin(me, o) });
+    zones.push({ kind: 'row', rule: k.rule || null, other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: ZONE_R_NOW_M, r2: ZONE_R_AHEAD_M });
   }
-  if (room && mark) zones.push({ kind: 'room', other: null, x: mark.x, y: mark.y, vx: 0, vy: 0, r: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M });
+  if (room && mark) zones.push({ kind: 'room', other: null, x: mark.x, y: mark.y, vx: 0, vy: 0, r: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M, r2: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M });
   if (map) zones.push({ kind: 'wall', halfW: map.width / 2 - WALL_ZONE_M, halfH: map.height / 2 - WALL_ZONE_M });
   return zones;
 }
 
 // Distance from p to the segment a-b (the capsule's core).
-export function segmentDistance(p, a, b) {
+export function segmentProjection(p, a, b) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const l2 = dx * dx + dy * dy;
   let t = l2 > 1e-12 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0;
   t = t < 0 ? 0 : t > 1 ? 1 : t;
-  return DMath.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
+  return { t, d: DMath.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t) };
+}
+
+export function segmentDistance(p, a, b) {
+  return segmentProjection(p, a, b).d;
+}
+
+// How far p is outside the tapered capsule (a, radius rA) to (b, radius
+// rB): distance to the segment minus the radius interpolated at the
+// projection (rA + t (rB - rA)); negative inside. The exact tangent-hull
+// sides are slightly inside this for a taper, so this is conservative.
+export function capsuleOutside(p, cap) {
+  const q = segmentProjection(p, cap.a, cap.b);
+  return q.d - (cap.rA + q.t * (cap.rB - cap.rA));
 }
 
 // The capsule of a boat zone (row / room): from where the boat is now to
 // where she is ZONE_LOOK_S ahead (along her velocity), radius r. { a, b, r }.
 export function zoneCapsule(z, look = ZONE_LOOK_S) {
-  return { a: { x: z.x, y: z.y }, b: { x: z.x + z.vx * look, y: z.y + z.vy * look }, r: z.r };
+  const r2 = Number.isFinite(z.r2) ? z.r2 : z.r;
+  return { a: { x: z.x, y: z.y }, b: { x: z.x + z.vx * look, y: z.y + z.vy * look }, rA: z.r, rB: r2 };
 }
 
 // Capsule zone check: her straight course (heading h, speed v) is a zone
@@ -258,11 +278,11 @@ export function zoneHit(me, h, v, zones, { look = ZONE_LOOK_S, step = ZONE_STEP_
       continue;
     }
     const cap = zoneCapsule(z, look);
-    const d0 = segmentDistance(me, cap.a, cap.b);
+    const d0 = capsuleOutside(me, cap);
     for (let i = 1; i <= n; i++) {
       const t = i * step;
-      const d = segmentDistance({ x: me.x + ux * t, y: me.y + uy * t }, cap.a, cap.b);
-      if (d < z.r && d < d0 - 1e-6) return { t, zone: z };
+      const d = capsuleOutside({ x: me.x + ux * t, y: me.y + uy * t }, cap);
+      if (d < 0 && d < d0 - 1e-6) return { t, zone: z };
     }
   }
   return null;

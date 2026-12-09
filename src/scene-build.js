@@ -192,27 +192,36 @@ export function botAimGuides(boats, view) {
         out.push({ type: 'guide', color, opacity: 0.95, x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1] });
       }
     }
-    // No-go zone: one capsule (oval) from the boat's position now to where
-    // she is ZONE_LOOK_S ahead, radius r: two side lines and a half circle
-    // round each end, dashed.
+    // No-go zone: one tapered capsule from the boat's position now (radius
+    // rA) to where she is ZONE_LOOK_S ahead (radius rB): the two side lines
+    // joining the end circles at their widest points across the axis, and
+    // the outer end arcs, dashed (the outline of the zone check).
     if (Array.isArray(b.zn)) for (const z of b.zn) {
-      if (!Array.isArray(z) || !z.every(Number.isFinite)) continue;
-      const [zx, zy, zr, zx2, zy2] = z;
-      const ang = Math.atan2(zy2 - zy, zx2 - zx);
+      if (!Array.isArray(z) || !z.slice(0, 5).every(Number.isFinite)) continue;
+      const [zx, zy, rA, zx2, zy2] = z;
+      const rB = Number.isFinite(z[5]) ? z[5] : rA;
+      const L = Math.hypot(zx2 - zx, zy2 - zy);
+      const ang = L > 1e-6 ? Math.atan2(zy2 - zy, zx2 - zx) : 0;
+      // The hit test (bot-rules.js capsuleOutside) measures the distance to
+      // the segment against the radius interpolated at the projection, so its
+      // sides join the end circles at their widest points across the axis
+      // (a slight corner there); draw exactly that outline (beta 0).
+      const beta = 0;
       const pts = [];
       const half = BOT_AIM_SEGMENTS / 2;
-      // Far end cap: from +90° to -90° of the direction (past b).
+      // Far end arc: from the upper tangent point round the far end.
+      const f0 = ang + Math.PI / 2 + beta, f1 = ang - Math.PI / 2 - beta;
       for (let k = 0; k <= half; k++) {
-        const a = ang + Math.PI / 2 - Math.PI * k / half;
-        pts.push([zx2 + zr * Math.cos(a), zy2 + zr * Math.sin(a)]);
+        const a = f0 + (f1 - f0) * k / half;
+        pts.push([zx2 + rB * Math.cos(a), zy2 + rB * Math.sin(a)]);
       }
-      // Near end cap: from -90° to -270° (past a, behind).
+      // Near end arc: from the lower tangent point round behind the boat.
+      const n0 = ang - Math.PI / 2 - beta, n1 = ang - 3 * Math.PI / 2 + beta;
       for (let k = 0; k <= half; k++) {
-        const a = ang - Math.PI / 2 - Math.PI * k / half;
-        pts.push([zx + zr * Math.cos(a), zy + zr * Math.sin(a)]);
+        const a = n0 + (n1 - n0) * k / half;
+        pts.push([zx + rA * Math.cos(a), zy + rA * Math.sin(a)]);
       }
       pts.push(pts[0]);
-      // Dashed along the outline's arc length.
       let along = 0;
       for (let k = 0; k + 1 < pts.length; k++) {
         const [x1, y1] = pts[k], [x2, y2] = pts[k + 1];
