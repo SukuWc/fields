@@ -211,7 +211,9 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
     s.boats[i].next_mark_dist_m = Number.isFinite(st.legM) ? st.legM : null;
     s.boats[i].to_finish_m = Number.isFinite(st.toFinishM) ? st.toFinishM : null;
   });
-  // Computer-player aim point (course-bot.js): aim: [x, y] (0.1 m) and bl:
+  // Computer-player aim point (course-bot.js): aim: [x, y] (0.1 m), sa / wpr
+  // (strategic aim and waypoint reason, only while a tactical waypoint is
+  // set) and bl:
   // leg / mode ('upwind' | 'reach' | 'downwind' | 'round') on boats sailed by
   // a CourseBot while it has an aim; absent for human boats, parked or
   // stopped bots. Drawn by the client when the Dev setting bot_aim_point is on.
@@ -227,6 +229,15 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       if (!bot) return;
       const a = bot.aimPoint();
       s.boats[i].aim = [Math.round(a.x * 10) / 10, Math.round(a.y * 10) / 10];
+      // Strategic aim / tactical waypoint split (course-bot.js): while a
+      // tactical waypoint is set, aim is that waypoint (what she steers for),
+      // sa the strategic aim and wpr the waypoint's reason (e.g. 'duck').
+      const sa = typeof bot.strategicPoint === 'function' ? bot.strategicPoint() : null;
+      const wp = typeof bot.tacticalPoint === 'function' ? bot.tacticalPoint() : null;
+      if (wp && sa && Number.isFinite(sa.x) && Number.isFinite(sa.y)) {
+        s.boats[i].sa = [Math.round(sa.x * 10) / 10, Math.round(sa.y * 10) / 10];
+        if (wp.reason) s.boats[i].wpr = String(wp.reason);
+      }
       if (bot.leg) s.boats[i].bl = bot.leg;
     });
   }

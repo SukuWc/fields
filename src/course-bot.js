@@ -391,14 +391,37 @@ export class CourseBot {
     this.tacks = 0;
     this.gybes = 0;
     this.reason = null;      // why the last tack / gybe happened (tests, tutorial later)
-    this.aim = null;         // current aim point { x, y } (scene state: boats[i].aim), null when parked / stopped
+    // Steering targets. strategicAim: where the course logic wants to go
+    // (mark, layline, start target); written through this.aim (a write
+    // clears the tactical waypoint). tactical: an optional deviation from it
+    // { at: {x, y} | null, reason, other } set by the keep-clear layer for
+    // this step (duck point, lee-bow set-up, avoidance aim). The bot steers
+    // for the tactical waypoint while it is set, else the strategic aim.
+    this.strategicAim = null;  // scene state: boats[i].aim
+    this.tactical = null;      // scene state: boats[i].wp / wpr
   }
 
   // The point the bot is steering for now, or null (parked after the
   // finish, stopped by the user, no course target).
   aimPoint() {
-    if (this.stopped || !this.aim) return null;
-    return this.aim;
+    if (this.stopped) return null;
+    return this.steerAim();
+  }
+
+  get aim() { return this.strategicAim; }
+  set aim(v) { this.strategicAim = v; this.tactical = null; }
+
+  // The point she is steering for: the tactical waypoint while one is set
+  // (its point may be null: keeping clear on a heading, not a point), else
+  // the strategic aim.
+  steerAim() { return this.tactical ? this.tactical.at : this.strategicAim; }
+
+  // Debug draw: the strategic aim and the tactical waypoint, or null.
+  strategicPoint() { return this.stopped ? null : this.strategicAim; }
+  tacticalPoint() { return (this.stopped || !this.tactical || !this.tactical.at) ? null : this.tactical; }
+
+  setTactical(at, reason, other = null) {
+    this.tactical = { at: at ? { x: at.x, y: at.y } : null, reason, other };
   }
 
   boat() {
@@ -916,7 +939,7 @@ export class CourseBot {
     const act = avoidAction(me, threat, s, wind, { upwind, planTwa: plan, canTack, choice });
     this.avoiding = { kind: act.kind, rule: threat.rule, other: threat.other.id, t: threat.t };
     this.avoidCount++;
-    this.aim = act.aim;
+    this.setTactical(act.aim, act.kind, threat.other.id);
     this.leg = act.kind;
     if (act.tack) { this.tacks++; this.reason = 'keep clear'; }
     if (act.depower) this._depower = true;
@@ -1087,21 +1110,22 @@ export class CourseBot {
     // Progress toward the aim point, sampled once a second (not while
     // holding before the start: the holding aim moves on purpose).
     if (!this.progress) this.progress = [];
-    if (this.aim && this.startPhase !== 'hold' && this.steps % 30 === 0) {
-      const d = DMath.hypot(this.aim.x - b.x, this.aim.y - b.y);
-      this.progress.push({ d, x: this.aim.x, y: this.aim.y, v: this.speedOf(b) });
+    const aim = this.steerAim();
+    if (aim && this.startPhase !== 'hold' && this.steps % 30 === 0) {
+      const d = DMath.hypot(aim.x - b.x, aim.y - b.y);
+      this.progress.push({ d, x: aim.x, y: aim.y, v: this.speedOf(b) });
       const n = STUCK_WINDOW_S;
       if (this.progress.length > n) this.progress.shift();
       if (this.progress.length === n) {
         const p0 = this.progress[0];
-        const sameAim = DMath.hypot(p0.x - this.aim.x, p0.y - this.aim.y) < 5;
+        const sameAim = DMath.hypot(p0.x - aim.x, p0.y - aim.y) < 5;
         // Slow as well: a boat sailing fast but not closing (e.g. beating
         // past a layline) is the course logic's business, not stuck.
         let vSum = 0;
         for (const q of this.progress) vSum += q.v;
         if (sameAim && p0.d - d < STUCK_PROGRESS_M && d > 6 && vSum / n < STUCK_SLOW_MEAN_MPS) stuck = true;
       }
-    } else if (!this.aim || this.startPhase === 'hold') this.progress = [];
+    } else if (!aim || this.startPhase === 'hold') this.progress = [];
     if (!stuck) return null;
     // Beam reach toward the middle (positive TWA heads +n).
     let twa = (c > 0 ? -1 : 1) * 90;

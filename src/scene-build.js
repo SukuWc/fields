@@ -181,6 +181,16 @@ export function botAimGuides(boats, view) {
     for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       out.push({ type: 'guide', color, opacity: 0.95, x1: ax + ux * r, y1: ay + uy * r, x2: ax + ux * (r + BOT_AIM_TICK_M), y2: ay + uy * (r + BOT_AIM_TICK_M) });
     }
+    // Strategic aim while she steers for a tactical waypoint (aim): a small
+    // diamond there, faint.
+    if (Array.isArray(b.sa) && Number.isFinite(b.sa[0]) && Number.isFinite(b.sa[1])) {
+      const sx = b.sa[0], sy = b.sa[1], q = BOT_AIM_RING_M;
+      const pts = [[sx + q, sy], [sx, sy + q], [sx - q, sy], [sx, sy - q]];
+      for (let k = 0; k < 4; k++) {
+        const p0 = pts[k], p1 = pts[(k + 1) % 4];
+        out.push({ type: 'guide', color, opacity: 0.5, x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1] });
+      }
+    }
     // Dashed line from the boat to the ring.
     if (Number.isFinite(b.x) && Number.isFinite(b.y)) {
       const dx = ax - b.x, dy = ay - b.y;

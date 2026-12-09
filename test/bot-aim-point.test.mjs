@@ -97,4 +97,26 @@ check('Dev TOML text shows bot_aim_point = true', /(^|\n)bot_aim_point = true/.t
   check('buildGuides includes the overlay only when on', g1.length > g0.length, `${g1.length} vs ${g0.length}`);
 }
 
+// --- strategic aim / tactical waypoint split ---
+{
+  const c = core(26);
+  FRAME(c);
+  const bot = c.sim.raceBots[0];
+  const sa = bot.strategicPoint();
+  check('strategic aim set by the course logic', sa && Number.isFinite(sa.x), JSON.stringify(sa));
+  bot.setTactical({ x: sa.x + 7, y: sa.y - 3 }, 'duck', 'x');
+  check('tactical waypoint: steers for it', bot.aimPoint().x === sa.x + 7 && bot.steerAim().y === sa.y - 3);
+  check('tactical waypoint: strategic aim kept', bot.strategicPoint() === sa);
+  for (let k = 0; k < 3; k++) c.tick({ dt: 1 / 30, held: [], present: false });
+  // The course logic rewrote the aim, which clears the waypoint.
+  check('a new strategic aim clears the waypoint', !bot.tactical || bot.tactical.reason !== 'duck', JSON.stringify(bot.tactical));
+  bot.setTactical(null, 'avoid-10-bear', 'x');
+  check('heading-only keep clear: no aim point', bot.aimPoint() === null && bot.tacticalPoint() === null);
+  bot.aim = { x: 1, y: 2 };
+  check('aim write: strategic, waypoint cleared', bot.tactical === null && bot.aimPoint().x === 1);
+  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], sa: [0, 20], wpr: 'duck' }], {});
+  const dia = g.filter((q) => Math.hypot(q.x1, q.y1 - 20) < 1.61 && Math.hypot(q.x2, q.y2 - 20) < 1.61);
+  check('strategic aim diamond drawn while a waypoint is set', dia.length === 4, String(dia.length));
+}
+
 process.exitCode = failed ? 1 : 0;
