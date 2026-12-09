@@ -81,7 +81,9 @@ function run(dev, { webapp = false, seed = 1 } = {}) {
   const turns = sim.raceBots.reduce((s, b) => s + b.penalties, 0);
   const refused = sim.raceBots.reduce((s, b) => s + b.tackRefused, 0);
   const incidents = getIncidents().length;
-  console.log(`  ${label}: infringements (contact incidents) ${incidents}, penalties charged ${penaltiesCharged}, penalty turns ${turns}, collisions ${collisions} (${collisionTicks} ticks), min centre gap ${minGap.toFixed(1)} m`);
+  const byRule = {};
+  for (const inc of getIncidents()) { const r = String(inc.finalRule || inc.rule || '?').replace(/^Rule /, '').replace(/ .*/, ''); byRule[r] = (byRule[r] || 0) + 1; }
+  console.log(`  ${label}: infringements (contact incidents) ${incidents} ${JSON.stringify(byRule)}, penalties charged ${penaltiesCharged}, penalty turns ${turns}, collisions ${collisions} (${collisionTicks} ticks), min centre gap ${minGap.toFixed(1)} m`);
   console.log(`  ${label}: avoidance episodes ${JSON.stringify(avoidKinds)}, Rule 13 tack refusals (steps) ${refused}, mark touches ${getMarkTouches().length}, OCS ticks ${ocsTicks}`);
   console.log(`  ${label}: finishes ${boats.map((b) => (finishedAt.has(b) ? `${b.boatId}@${finishedAt.get(b).toFixed(1)}s` : `${b.boatId}:DNF`)).join(', ')}`);
   check(finishedAt.size === boats.length, `${label}: every bot finishes (${finishedAt.size}/${boats.length})`, strict);
