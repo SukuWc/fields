@@ -46,7 +46,7 @@ import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
 import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M } from './rules.js';
 import { racingBoats } from './finish-ghost.js';
-import { snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG } from './bot-rules.js';
+import { snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, noGoZones, zoneHit, ZONE_LOOK_S, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG } from './bot-rules.js';
 import { BOAT_LENGTH_M } from './rules.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
@@ -80,6 +80,13 @@ export const CROSS_LEE_BOW_LEAD_S = 1;     // port reaches the crossing this muc
 export const CROSS_LAYLINE_NEAR_DEG = 8;   // ... or within this of the starboard layline to the mark: tack
 export const CROSS_CHOICE_HOLD_S = 3;
 export const CROSS_SOLO_RADIUS_M = 30;     // the choice only when no third boat is this close to either boat      // ... and tacks when the predicted conflict is this close      // the choice holds this long after the threat was last seen
+// Zone steering (zoneStep): on only in a crowd (at least ZONE_CROWD_N other
+// boats within CROSS_SOLO_RADIUS_M; one-on-one the crossing choice decides).
+export const ZONE_STEER = false;  // off: on in a crowd it did not beat the M4 baseline (boxes 1/1/2); zones are computed and drawn
+export const ZONE_CROWD_N = 2;
+export const ZONE_TWA_STEP_DEG = 5;
+export const ZONE_MIN_TWA_DEG = 42;        // never pinch above this for a zone
+export const ZONE_MAX_TWA_DEG = 170;
 // Tactical waypoint of an upwind port / starboard choice (kcWaypoint):
 export const WP_DUCK_MAX_S = 12;           // a duck waypoint expires after this at the latest
 export const WP_LEE_BOW_MAX_S = 10;        // ... a lee-bow one after this
@@ -406,6 +413,7 @@ export class CourseBot {
     // for the tactical waypoint while it is set, else the strategic aim.
     this.strategicAim = null;  // scene state: boats[i].aim
     this.tactical = null;      // scene state: boats[i].wp / wpr
+    this.zones = [];           // no-go zones (bot-rules.js noGoZones), scene state: boats[i].zn
   }
 
   // The point the bot is steering for now, or null (parked after the
@@ -782,12 +790,18 @@ export class CourseBot {
 
     // Tactical waypoint of an earlier crossing choice: expire it or show it.
     if (this.kcWaypoint) this.waypointUpdate(b, me, snaps, s, wind);
+    // No-go zones (debug draw: boats[i].zn; zoneStep).
+    this.zones = this.rules ? noGoZones(me, snaps, wind, { mark: ctx.mark, map: sim.map }) : [];
     // 3. Keep clear.
     if (snaps.length) {
       const kc = this.keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly: recovering, ctx });
       if (kc === null && this.kcWaypoint) {
         const t = this.waypointSteer(b, me, snaps, s, wind, plan);
         if (t !== null) { plan = t; this.layer = 'waypoint'; this.leg = this.kcWaypoint.reason; }
+      }
+      if (kc === null && ZONE_STEER && !this.orbiting) {
+        const z = this.zoneStep(b, me, snaps, s, wind, plan);
+        if (z !== null) { plan = z; this.layer = 'zone'; this.leg = 'zone'; }
       }
       // Orbiting a mark: keep clear on her tack (bear away / head up), or by
       // slowing on the orbit if keeping clear would mean tacking back.
@@ -1009,6 +1023,35 @@ export class CourseBot {
     this.crossChoices = this.crossChoices || {};
     this.crossChoices[kind] = (this.crossChoices[kind] || 0) + 1;
     return kind;
+  }
+
+  // Heading selection against the no-go zones, in a crowd only: when the
+  // planned heading (toward the waypoint or the strategic aim) runs into a
+  // right-of-way boat's or the mark-room zone within ZONE_LOOK_S, the
+  // nearest TWA on the same tack (ZONE_MIN_TWA_DEG..ZONE_MAX_TWA_DEG) that
+  // stays out of them all and off the walls. Never a tack (those stay with
+  // rule13Filter); null to keep the plan.
+  zoneStep(b, me, snaps, s, wind, plan) {
+    if (b.tacking || pendingPenaltyCount(b) > 0) return null;
+    if ((plan >= 0 ? 1 : -1) !== s) return null;
+    let near = 0;
+    for (const q of snaps) if (DMath.hypot(q.x - me.x, q.y - me.y) < CROSS_SOLO_RADIUS_M) near++;
+    if (near < ZONE_CROWD_N) return null;
+    const zs = this.zones.filter((z) => z.kind !== 'wall');
+    if (!zs.length) return null;
+    const v = Math.max(this.speedOf(b), 1.5);
+    if (!zoneHit(me, headingForTwa(plan, wind), v, zs)) return null;
+    const m0 = Math.abs(plan);
+    for (let dm = ZONE_TWA_STEP_DEG; dm <= ZONE_MAX_TWA_DEG - ZONE_MIN_TWA_DEG; dm += ZONE_TWA_STEP_DEG) {
+      for (const m of [m0 + dm]) {   // bear away only (heading up into a crowd made it worse)
+        if (m < ZONE_MIN_TWA_DEG || m > ZONE_MAX_TWA_DEG) continue;
+        if (!zoneHit(me, headingForTwa(s * m, wind), v, this.zones)) {
+          this.zoneSteers = (this.zoneSteers || 0) + 1;
+          return s * m;
+        }
+      }
+    }
+    return null;
   }
 
   // The crossing choice as a tactical waypoint with a reason and an expiry

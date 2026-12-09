@@ -70,6 +70,7 @@
 //          { id, kind, stroke, r | v (local vertices), com? } (moving bodies);
 //          b: the boat id on a boat hull (finish ghost outlines)
 import { lineState, startGuideState } from './start.js';
+import { ZONE_LOOK_S } from './bot-rules.js';
 import { courseStatics, courseGuideState } from './course.js';
 import { finishLineState, finishGuideState, finishPlaceState } from './finish.js';
 import {
@@ -234,6 +235,13 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       // sa the strategic aim and wpr the waypoint's reason (e.g. 'duck').
       const sa = typeof bot.strategicPoint === 'function' ? bot.strategicPoint() : null;
       const wp = typeof bot.tacticalPoint === 'function' ? bot.tacticalPoint() : null;
+      // No-go zones (bot-rules.js noGoZones, walls left out): zn: [[x, y,
+      // r, x2, y2], ...], the circle now and where it is ZONE_LOOK_S ahead.
+      const zl = Array.isArray(bot.zones) ? bot.zones.filter((z) => z.kind !== 'wall' && Number.isFinite(z.x) && Number.isFinite(z.r)) : [];
+      if (zl.length) {
+        const T = ZONE_LOOK_S, q = (v) => Math.round(v * 10) / 10;
+        s.boats[i].zn = zl.map((z) => [q(z.x), q(z.y), q(z.r), q(z.x + z.vx * T), q(z.y + z.vy * T)]);
+      }
       if (wp && sa && Number.isFinite(sa.x) && Number.isFinite(sa.y)) {
         s.boats[i].sa = [Math.round(sa.x * 10) / 10, Math.round(sa.y * 10) / 10];
         if (wp.reason) s.boats[i].wpr = String(wp.reason);

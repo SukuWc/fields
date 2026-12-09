@@ -190,6 +190,62 @@ export function keepClearThreat(me, others, windFromDeg, opts) {
   return best;
 }
 
+// Dynamic no-go zones (course-bot.js zoneStep, debug draw):
+//   row:  each boat she must keep clear of now (Rules 10–13 on the current
+//         headings; further apart, a starboard boat when she is on port), a circle of radius BOAT_LENGTH_M + safeMargin (closing
+//         speed included) moving with her velocity;
+//   room: the mark she is rounding while a boat entitled to mark-room
+//         (Rule 18.2) is near it and she is not: a circle around the mark,
+//         BOAT_LENGTH_M + MARK_ROOM_EXTRA_M; that boat is a row zone too;
+//   wall: the map edge, WALL_ZONE_M inside it.
+// zoneHit() tells whether a straight course on heading h at speed v enters
+// one within ZONE_LOOK_S (a zone she is already inside counts only while
+// she gets deeper into it).
+export const ZONE_LOOK_S = 8;
+export const ZONE_STEP_S = 0.5;
+export const WALL_ZONE_M = 4;
+export function noGoZones(me, others, windFromDeg, { mark = null, map = null } = {}) {
+  const zones = [];
+  let room = false;
+  const meP = proxyAt({ ...me, w: 0 }, 0);
+  for (const o of others) {
+    const roomFor = !!(o.room && !me.room);
+    let k = roomFor ? { giveWay: 'me' } : keepClearAt(meP, proxyAt({ ...o, w: 0 }, 0), windFromDeg);
+    // Not near enough for rules.js to judge yet: port keeps clear of starboard.
+    if (!k && me.twa > 0 && o.twa < 0) k = { giveWay: 'me' };
+    if (!k || k.giveWay === 'other') continue;
+    if (roomFor) room = true;
+    zones.push({ kind: 'row', other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: BOAT_LENGTH_M + safeMargin(me, o) });
+  }
+  if (room && mark) zones.push({ kind: 'room', other: null, x: mark.x, y: mark.y, vx: 0, vy: 0, r: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M });
+  if (map) zones.push({ kind: 'wall', halfW: map.width / 2 - WALL_ZONE_M, halfH: map.height / 2 - WALL_ZONE_M });
+  return zones;
+}
+
+export function zoneHit(me, h, v, zones, { look = ZONE_LOOK_S, step = ZONE_STEP_S, kinds = null } = {}) {
+  const ux = DMath.sin(h) * v, uy = -DMath.cos(h) * v;
+  const n = Math.round(look / step);
+  for (const z of zones) {
+    if (kinds && !kinds.includes(z.kind)) continue;
+    if (z.kind === 'wall') {
+      const out0 = Math.max(Math.abs(me.x) - z.halfW, Math.abs(me.y) - z.halfH);
+      for (let i = 1; i <= n; i++) {
+        const t = i * step, x = me.x + ux * t, y = me.y + uy * t;
+        const out = Math.max(Math.abs(x) - z.halfW, Math.abs(y) - z.halfH);
+        if (out > 0 && out > out0) return { t, zone: z };
+      }
+      continue;
+    }
+    const d0 = DMath.hypot(me.x - z.x, me.y - z.y);
+    for (let i = 1; i <= n; i++) {
+      const t = i * step;
+      const d = DMath.hypot(me.x + ux * t - z.x - z.vx * t, me.y + uy * t - z.y - z.vy * t);
+      if (d < z.r && d < d0 - 1e-6) return { t, zone: z };
+    }
+  }
+  return null;
+}
+
 // Rule 13: would a tack / gybe onto heading h bring her within the safe
 // clearance of another boat in the next TACK_CHECK_S?
 export function wouldTackInto(me, h, others, opts = {}) {

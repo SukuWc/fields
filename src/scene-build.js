@@ -191,6 +191,17 @@ export function botAimGuides(boats, view) {
         out.push({ type: 'guide', color, opacity: 0.5, x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1] });
       }
     }
+    // No-go zones: the circle now, faint where it will be, a line between.
+    if (Array.isArray(b.zn)) for (const z of b.zn) {
+      if (!Array.isArray(z) || !z.every(Number.isFinite)) continue;
+      const [zx, zy, zr, zx2, zy2] = z;
+      for (let k = 0; k < BOT_AIM_SEGMENTS; k++) {
+        const a0 = 2 * Math.PI * k / BOT_AIM_SEGMENTS, a1 = 2 * Math.PI * (k + 1) / BOT_AIM_SEGMENTS;
+        if (k % 2 === 0) out.push({ type: 'guide', color, opacity: 0.6, x1: zx + zr * Math.cos(a0), y1: zy + zr * Math.sin(a0), x2: zx + zr * Math.cos(a1), y2: zy + zr * Math.sin(a1) });
+        if (k % 2 === 0) out.push({ type: 'guide', color, opacity: 0.3, x1: zx2 + zr * Math.cos(a0), y1: zy2 + zr * Math.sin(a0), x2: zx2 + zr * Math.cos(a1), y2: zy2 + zr * Math.sin(a1) });
+      }
+      out.push({ type: 'guide', color, opacity: 0.3, x1: zx, y1: zy, x2: zx2, y2: zy2 });
+    }
     // Waypoint reason (e.g. 'duck', 'lee-bow') under the ring.
     if (typeof b.wpr === 'string' && b.wpr) out.push({ type: 'label', badge: true, x: ax, y: ay + r + 1.4, lines: [{ text: b.wpr, role: 'markno', id: 'botwp' + i }] });
     // Dashed line from the boat to the ring.
