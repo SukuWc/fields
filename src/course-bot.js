@@ -78,7 +78,7 @@ export const TACK_WAIT_MAX_S = 3;
 export const CROSS_LEE_BOW_LEAD_S = 1;     // port reaches the crossing this much before starboard: tack onto her lee bow
 export const CROSS_LAYLINE_NEAR_DEG = 8;   // ... or within this of the starboard layline to the mark: tack
 export const CROSS_CHOICE_HOLD_S = 3;
-export const CROSS_TACK_WITHIN_S = 3;      // ... and tacks when the predicted conflict is this close      // the choice holds this long after the threat was last seen
+export const CROSS_SOLO_RADIUS_M = 30;     // the choice only when no third boat is this close to either boat      // ... and tacks when the predicted conflict is this close      // the choice holds this long after the threat was last seen
 export const TACK_ABORT_PAST_DEG = 25;   // bear back out of a tack until this far past head to wind
 export const TACK_ABORT_DONE_DEG = 40;   // a tack is done this far onto the new side (close-hauled)
 export const TACK_ABORT_TWA_DEG = 45;    // back onto the old tack at this TWA
@@ -905,19 +905,13 @@ export class CourseBot {
       return this.twaAlongLine(line, this.holdDir, START_GYBE_TWA_DEG, wind);
     }
     const canTack = () => !wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps);
-    let choice = this.crossChoice(b, me, threat, s, wind, ctx, canTack);
+    const choice = this.crossChoice(b, me, threat, s, wind, ctx, canTack, snaps);
     // A duck she chose upwind stays an upwind duck while she bears away
     // past 90° (else the off-wind branch bore her away to 175° and gybed).
-    // A lee-bow tack waits until the crossing is CROSS_TACK_WITHIN_S away
-    // (tacking early left her well below the starboard boat and below the
-    // layline); she holds her course until then.
-    // If the tack stops being safe while she waits, she ducks from then on.
-    if (choice === 'tack' && threat.t > CROSS_TACK_WITHIN_S && !canTack()) { this.kcChoice.kind = 'duck'; choice = 'duck'; }
-    if (choice === 'tack' && threat.t > CROSS_TACK_WITHIN_S && !(this.kcChoice && this.kcChoice.fetch)) {
-      this.avoiding = { kind: 'hold-to-tack', rule: threat.rule, other: threat.other.id, t: threat.t };
-      this.leg = 'hold-to-tack';
-      return null;
-    }
+    // (A lee-bow tack that waited until the conflict was 3 s away, holding
+    // her course, fell back to a duck too late whenever the tack had become
+    // unsafe by then: scenario 28 fluid seeds 2 and 3. She tacks as soon as
+    // she chooses to.)
     const upwind = Math.abs(b.twa) < 90 || choice === 'duck';
     const act = avoidAction(me, threat, s, wind, { upwind, planTwa: plan, canTack, choice });
     this.avoiding = { kind: act.kind, rule: threat.rule, other: threat.other.id, t: threat.t };
@@ -941,12 +935,21 @@ export class CourseBot {
   // (Crossing ahead with a safe margin raises no threat at all.) The choice
   // is kept for the encounter (CROSS_CHOICE_HOLD_S after she last saw the
   // threat) so it does not flip. Returns 'tack' | 'duck' | null.
-  crossChoice(b, me, threat, s, wind, ctx, canTack) {
+  crossChoice(b, me, threat, s, wind, ctx, canTack, snaps = []) {
     const o = threat.other;
     if (threat.rule !== 'Rule 10' || s <= 0 || headingTwa(o.hull_angle, wind) >= 0) return null;
     // Racing only: before her start the holding / approach logic keeps clear.
     const seq = this.driver.sim && this.driver.sim.startSequence;
     if (seq && !seq.hasStarted(b)) return null;
+    // One-on-one only: with a third boat within CROSS_SOLO_RADIUS_M of her
+    // (or of the starboard boat) she keeps clear with the plain M4 logic,
+    // re-judged every step against every boat, and drops any held choice.
+    // (Holding a lee-bow tack or a duck for one boat made her react late
+    // to the others in the three-bot race.)
+    for (const q of snaps) {
+      if (q.id === o.id) continue;
+      if (DMath.hypot(q.x - me.x, q.y - me.y) < CROSS_SOLO_RADIUS_M || DMath.hypot(q.x - o.x, q.y - o.y) < CROSS_SOLO_RADIUS_M) { this.kcChoice = null; return null; }
+    }
     const c = this.kcChoice;
     if (c && c.other === o.id && this.steps <= c.until) {
       c.until = this.steps + CROSS_CHOICE_HOLD_S * 30;

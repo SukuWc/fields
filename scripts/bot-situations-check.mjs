@@ -75,8 +75,11 @@ export function runSituation(index, { mode = 'dev', seed = 1 } = {}) {
   const tEnd = tClosest + WINDOW_AFTER_CLOSEST_S;
   const win = rows.filter((r) => r.t <= tEnd);
   const before = rows.filter((r) => r.t <= tClosest);
+  // Starboard's course change up to the crossing (when she reaches the
+  // crossing point, + 2 s), not her own mark rounding after it.
+  const tCross = Math.min(tClosest, S.stbdSec + 2);
   const st0 = rows[Math.min(29, rows.length - 1)].st;
-  const stbdTurn = before.reduce((m, r) => Math.max(m, Math.abs(wrap180(r.st - st0))), 0);
+  const stbdTurn = rows.filter((r) => r.t <= tCross).reduce((m, r) => Math.max(m, Math.abs(wrap180(r.st - st0))), 0);
   let gybed = false;
   for (let k = 1; k < before.length; k++) if (before[k - 1].pt > 90 && before[k].pt < -90) gybed = true;
   const maxPortTwa = win.reduce((m, r) => Math.max(m, r.pt), 0);
