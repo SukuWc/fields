@@ -27,7 +27,7 @@ import {
   RaceResults,
 } from './finish.js';
 import { setupTestRace, TEST_RACE_LAYOUT } from './race-bot.js';
-import { setupBotCourse, setupBotStart } from './course-bot.js';
+import { setupBotCourse, setupBotStart, setupBotRules } from './course-bot.js';
 import { setupBoundaryTest } from './boundary-scenario.js';
 import { chargePendingPenalty, PENALTY_MANEUVER_WINDOW_S } from './rules.js';
 import {
@@ -821,6 +821,29 @@ export function buildScenarios(sim) {
     nameMarks(sim.course, sim.startSequence);
   };
   scenarios[27].frames[1] = () => {
+    sim.emit({ type: 'view', follow: true });
+    sim.emit({ type: 'view', zoom: 70 });
+  };
+
+  // Several rules-aware computer players (course-bot.js + bot-rules.js, M4):
+  // scenario 27's course and start with three bots in staggered pre-start
+  // boxes, so they cross port / starboard on the beat and meet at the mark.
+  // Spectator only.
+  scenarios[28] = makeScenario(
+    "Computer players: three rules-aware bots race each other",
+    "Three boats sailed by computer players, with the wind from +Y and scenario 27's compressed start sequence and course (windward mark 1 to port, then downwind through the finish line). The bots hold in separate pre-start boxes, start one after another, and keep clear of each other under the racing rules: every step each bot predicts the boats near it a few seconds ahead and asks the rules engine who must keep clear when they get close. A port-tack bot ducks behind a starboard boat or tacks early (Rule 10), a windward or clear-astern bot heads up and slows down (Rules 11 and 12), a bot does not tack into another boat's path (Rule 13), and an outside bot gives mark-room at the windward mark (Rule 18). The right-of-way bot holds its course. If the sim penalises a bot, it takes its penalty turn and sails on. No keys are bound (you watch). Best in dev mode (uniform wind): set dev_mode = true in the room settings."
+  );
+  scenarios[28].frames[0] = () => {
+    const r = setupBotRules(sim);
+    sim.players.push(...r.boats);
+    sim.marks.push(...r.marks);
+    sim.startSequence = r.seq;
+    sim.course = r.course;
+    sim.raceResults = r.results;
+    sim.raceBots = r.bots;
+    nameMarks(sim.course, sim.startSequence);
+  };
+  scenarios[28].frames[1] = () => {
     sim.emit({ type: 'view', follow: true });
     sim.emit({ type: 'view', zoom: 70 });
   };

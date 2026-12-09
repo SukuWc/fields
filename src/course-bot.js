@@ -44,6 +44,9 @@ import { boatTrueWind } from './wind.js';
 import { BEST_VMG_UPWIND_DEG, BEST_VMG_DOWNWIND_DEG } from './boat-draw.js';
 import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
+import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M } from './rules.js';
+import { racingBoats } from './finish-ghost.js';
+import { snapshot, keepClearThreat, avoidAction, wouldTackInto, markRoomOffset, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S } from './bot-rules.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
 export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
@@ -63,6 +66,73 @@ export const ROUND_EXIT_M = 2;
 export const WALL_MARGIN_M = 9;
 // Top / bottom walls (along the wind axis).
 export const END_WALL_MARGIN_M = 10;
+// M4: no keep-clear manoeuvre this close to a wall (the wall logic decides).
+export const AVOID_WALL_M = 5;
+// M4 pre-start gap: turn back early when another boat is this close ahead
+// along the line (m) and within this depth difference (m).
+export const HOLD_GAP_M = 12;
+export const HOLD_GAP_DEPTH_M = 6;
+// Rule 13: after postponing a tack this long (s), bear away to pass behind
+// the boat in the way instead of waiting.
+export const TACK_WAIT_MAX_S = 3;
+export const TACK_ABORT_PAST_DEG = 25;   // bear back out of a tack until this far past head to wind
+export const TACK_ABORT_DONE_DEG = 40;   // a tack is done this far onto the new side (close-hauled)
+export const TACK_ABORT_TWA_DEG = 45;    // back onto the old tack at this TWA
+export const TACK_ABORT_HOLD_S = 4;      // then hold that tack this long
+// Layer 2 (walls): look this far ahead (s) along the planned course and turn
+// away when it comes within WALL_GUARD_M of a side wall; a blocked wall tack
+// bears away along the wall (WALL_ALONG_TWA_DEG).
+export const WALL_LOOK_S = 3;
+export const WALL_GUARD_M = 5;
+export const WALL_ALONG_TWA_DEG = 175;
+// Layer 1 (stuck): no STUCK_PROGRESS_M of progress toward the aim in
+// STUCK_WINDOW_S, or slower than STUCK_MPS within STUCK_WALL_M of a wall for
+// STUCK_SLOW_S; recovery is a beam reach for RECOVERY_S.
+export const STUCK_WINDOW_S = 12;
+export const STUCK_SLOW_MEAN_MPS = 1.2;
+export const STUCK_PROGRESS_M = 2;
+export const STUCK_MPS = 0.6;
+export const STUCK_WALL_M = 8;
+export const STUCK_SLOW_S = 2;
+export const RECOVERY_S = 3.5;
+// Keep-clear during a recovery only for a conflict this close (s).
+export const URGENT_CONFLICT_S = 1.5;
+// Rounding a mark for longer than this (s), or losing it to a penalty turn:
+// rebuild the rounding waypoints from where she is.
+export const ROUND_MAX_S = 20;
+export const ROUND_REENTER_M = 4;
+export const ROUND_BACK_M = 14;
+// Pre-start: a boat observed ahead in her lane: hold this much deeper and ease.
+export const HOLD_DEEPER_M = 5;
+// Penalty turn only once no other boat is this close (hull to hull, m) and
+// no mark is within PENALTY_MARK_CLEAR_M (the circle needs room).
+export const PENALTY_CLEAR_M = 8;
+export const PENALTY_MARK_CLEAR_M = 10;
+export const ESCAPE_NEAR_M = 1.0;
+export const ESCAPE_AFTER_S = 1.0;
+export const ESCAPE_CLEAR_M = 3.0;
+export const ESCAPE_MAX_S = 5;
+export const PENALTY_WALL_CLEAR_M = 12;   // no turn this close to a wall
+export const PENALTY_TURN_STUCK_S = 15;    // penalty cleared but the turn stuck this long: end it
+// No luffing into irons: keeping clear, rules-aware bots never steer closer
+// than this to the wind (a stalled boat has no steerage and stays head to
+// wind; two overlapped bots stalled side by side after the start).
+export const IRONS_MIN_TWA_DEG = 32;
+export const ROUND_EXIT_CLEAR_M = 12;
+// Orbit round a mark (see courseStep): within ORBIT_REGION_M of it, aim
+// ORBIT_LEAD_DEG ahead in the rounding direction.
+export const ORBIT_REGION_M = 16;
+export const ORBIT_LEAD_DEG = 60;
+export const ORBIT_UNWIND_DEG = 15;
+// Nearly stopped close to the mark: reach away first (until moving or ORBIT_KICK_MAX_S).
+export const ORBIT_SLOW_NEAR_M = 6;
+export const ORBIT_SLOW_MPS = 1.0;
+export const ORBIT_KICK_GO_MPS = 1.8;
+export const ORBIT_KICK_MAX_S = 6;
+// Running down from a mark: boats beating up to / rounding it within
+// RUN_BERTH_ZONE_M of it get RUN_BERTH_M more clearance, seen 2 s earlier.
+export const RUN_BERTH_ZONE_M = 25;
+export const RUN_BERTH_M = 0;  // off: 3 m broke the boxes-6-m-closer sweep variant, 2 m gave a dev DNF
 
 const DEG = 180 / Math.PI;
 
@@ -210,6 +280,7 @@ export const START_REF_WIND_MPS = 4.5;        // reference wind for START_APPROA
 export const START_TURN_UP_S = 0.0;           // allowance for the turn up from the holding reach
 export const START_LINE_INSET_M = 4;          // crossing kept this far inside the line ends
 export const START_LATERAL_PER_M = 1.19;      // close-hauled 50°: metres along the line per metre toward it
+export const START_MISSED_DEPTH_M = 6;         // missed the line after the gun: back to this far below its middle
 export const START_RETURN_TWA_DEG = 150;      // OCS: bear away back below the line
 export const START_GYBE_TWA_DEG = 120;        // holding turn-back: bear away / gybe at this TWA on the new side
 export const START_APPROACH_MAX_TWA_DEG = 100;  // start the timed approach only from a settled reach (not mid holding gybe)
@@ -291,8 +362,24 @@ export function approachTack(alongFromMid, bowDistM, lineLen, currentTack = 1, {
 
 export class CourseBot {
   // opts: { sim }
+  // M3 start options (scenario 28 staggers several bots): holdCenterM (box
+  // middle along the line from its middle, + = committee end), boxHalfM,
+  // holdMinM / holdMaxM (box depth below the line), startDelayS (extra
+  // wanted delay after the gun). rules: M4 keep-clear brain (default on).
   constructor(boat, opts = {}) {
     this.boatId = boat.boatId;
+    this.holdCenterM = opts.holdCenterM || 0;
+    this.boxHalfM = opts.boxHalfM || START_BOX_HALF_M;
+    this.holdMinM = opts.holdMinM || START_HOLD_MIN_M;
+    this.holdMaxM = opts.holdMaxM || START_HOLD_MAX_M;
+    this.startDelayS = opts.startDelayS || 0;
+    this.rules = opts.rules !== false;
+    this.avoiding = null;    // M4: current avoidance { kind, rule, other } or null
+    this.avoidCount = 0;     // steps spent avoiding
+    this.penalties = 0;      // penalty turns started
+    this.penaltyActive = false;
+    this.depoweredByBot = false;
+    this.tackRefused = 0;    // Rule 13: planned tacks postponed
     this.driver = new BotDriver(opts.sim, boat.boatId);
     this.stopped = false;
     this.target = null;      // last aht sent
@@ -315,6 +402,7 @@ export class CourseBot {
   }
 
   set(twa) {
+    if (this._planning) { this._plan = twa; return; }
     this.target = wrap180(-twa);
     this.driver.setHeadingTarget(this.target);
   }
@@ -361,7 +449,7 @@ export class CourseBot {
   // Steer toward an aim point with the leg logic (beat / reach / run).
   // rounding: inside the rounding phase, steer straight at the waypoint
   // (clamped to the sailable TWA range) and never tack / gybe on a layline.
-  sailTo(sim, b, aim, { rounding = false } = {}) {
+  sailTo(sim, b, aim, { rounding = false, sidePt = null, sideSign = 0 } = {}) {
     this.aim = { x: aim.x, y: aim.y };
     const p = { x: b.x, y: b.y };
     const wind = this.windFrom(sim, b);
@@ -380,6 +468,13 @@ export class CourseBot {
         // flipping with the sign of beta (which jitters around 0 and made
         // the boat tack back and forth on top of the mark, scenario 27).
         t = s * UPWIND_VMG_DEG;
+        // ... unless she is on the wrong side of the side waypoint (e.g.
+        // pushed there keeping clear): then the tack that heads back to the
+        // required side (port tack heads to +n, the right looking upwind).
+        if (sidePt && sideSign) {
+          const c = (p.x - sidePt.x) * f.nx + (p.y - sidePt.y) * f.ny;
+          if (sideSign * c < 0 && s !== sideSign && !b.tacking) t = sideSign * UPWIND_VMG_DEG;
+        }
       }
       this.set(t);
       return;
@@ -446,7 +541,7 @@ export class CourseBot {
     const p = { x: b.x, y: b.y };
     const status = seq.statusOf(b);
     const below = -line.side(p);                  // > 0 pre-start side
-    const alongMid = line.along(p) - line.len / 2;
+    const alongMid = line.along(p) - line.len / 2 - this.holdCenterM;
 
     if (status === 'ocs') {
       // OCS: bear away back below the line (whole hull on the pre-start side).
@@ -456,6 +551,24 @@ export class CourseBot {
       this.aim = { x: p.x - line.nx * 10, y: p.y - line.ny * 10 };
       this.set(s * START_RETURN_TWA_DEG);
       return;
+    }
+
+    // After the gun, not started and on the course side of the line (she
+    // went up past a line end, e.g. pushed out keeping clear): sail back to
+    // a point START_MISSED_DEPTH_M below the middle of the line, then start.
+    if (status === 'notStarted' && seq.clock > 0 && (below < -1 || this.missedLine)) {
+      this.missedLine = below < START_MISSED_DEPTH_M - 1;
+      if (this.missedLine) {
+        this.startPhase = 'return';
+        this.missedLines = (this.missedLines || 0) + 1;
+        // Outside a line end: straight back down outside it (not across the
+        // end mark); between the ends: to below the middle.
+        const rel = line.along(p) - line.len / 2;
+        const u = Math.abs(rel) > line.len / 2 - 2 ? Math.sign(rel) * (line.len / 2 + 4) : 0;
+        this.sailTo(sim, b, this.linePoint(line, u, START_MISSED_DEPTH_M));
+        this.leg = 'start-missed';
+        return;
+      }
     }
 
     const { bow } = boatStartGeometry(b);
@@ -469,11 +582,17 @@ export class CourseBot {
     // turning up to close-hauled, so its bow distance grows for a moment).
     // Not while she is in a holding gybe (head pointing away from the line).
     const settledReach = !this.holdGybe && Math.abs(b.twa) <= START_APPROACH_MAX_TWA_DEG;
-    if (!this.approaching && (settledReach || ttg <= 0) && shouldStartApproach(ttg, ttl)) {
+    if (!this.approaching && (settledReach || ttg <= 0) && shouldStartApproach(ttg, ttl, START_TARGET_AFTER_GUN_S + this.startDelayS)) {
       this.approaching = true;
       this.approachTack = approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
     }
     if (this.approaching && this.approachTack == null) this.approachTack = approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
+    // After the gun: if her approach track now misses the line (she was
+    // pushed off it keeping clear), switch to the tack that fetches it.
+    if (this.approaching && ttg <= 0 && this.approachTack
+      && Math.abs(approachCrossing(bowAlong, bowDist, this.approachTack)) > line.len / 2 - START_LINE_INSET_M) {
+      this.approachTack = approachTack(bowAlong, bowDist, line.len, this.approachTack);
+    }
     const s = this.approachTack || approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
 
     if (this.approaching) {
@@ -488,8 +607,17 @@ export class CourseBot {
     // Holding in the pre-start box.
     this.startPhase = 'hold';
     this.leg = 'start-hold';
-    const h = holdDecision(this.holdDir, alongMid, below);
-    if (h.dir !== (this.holdDir || 1) && !this.holdGybe) {
+    const h = holdDecision(this.holdDir, alongMid, below, { halfM: this.boxHalfM, minM: this.holdMinM, maxM: this.holdMaxM });
+    // Keeping a gap (M4, several boats): from what she observes only. If
+    // another boat is ahead of her in the direction she is reaching (within
+    // HOLD_GAP_M along the line and HOLD_GAP_DEPTH_M of her depth), she eases
+    // her sails and bears away to hold up to HOLD_DEEPER_M deeper.
+    // (No turn-back toward the others: she holds deeper and eases instead.)
+    const gapAhead = this.rules && this.holdGapAhead(sim, b, line, h.dir);
+    if (gapAhead) { this._depower = true; if (below < this.holdMaxM + HOLD_DEEPER_M) h.twa = START_HOLD_DROP_TWA_DEG; }
+    // Too deep below the line: turn back by tacking (toward the line), not
+    // by gybing (which drops her further toward the bottom wall).
+    if (h.dir !== (this.holdDir || 1) && !this.holdGybe && below <= this.holdMaxM) {
       // Turn back by bearing away and gybing (through dead downwind), which
       // drops her a little further below the line; a tack would carry her
       // toward it.
@@ -499,8 +627,8 @@ export class CourseBot {
     // Side walls: turn back before them.
     const halfW = sim.map.width / 2 - 2;
     if (Math.abs(p.x) > halfW - START_BOX_WALL_M && Math.sign(p.x) === Math.sign(line.tx) * h.dir) this.holdDir = -h.dir;
-    const holdU = this.holdDir * START_BOX_HALF_M;
-    const holdBelow = Math.min(Math.max(below, START_HOLD_MIN_M), START_HOLD_MAX_M);
+    const holdU = this.holdCenterM + this.holdDir * this.boxHalfM;
+    const holdBelow = Math.min(Math.max(below, this.holdMinM), this.holdMaxM);
     this.aim = this.linePoint(line, holdU, holdBelow);
     if (this.holdGybe) {
       // Done once she sails on the new side within the holding angles.
@@ -509,6 +637,18 @@ export class CourseBot {
     }
     const mag = this.holdGybe ? START_GYBE_TWA_DEG : h.twa;
     this.set(this.twaAlongLine(line, this.holdDir, mag, wind));
+  }
+
+  // Another observed racing boat ahead along the line in direction dir
+  // (+1 toward the committee end), close enough to need a turn-back.
+  holdGapAhead(sim, b, line, dir) {
+    const myU = line.along(b), myD = -line.side(b);
+    for (const o of this.otherBoats(sim, b)) {
+      const du = (line.along(o) - myU) * dir;
+      const dd = Math.abs(-line.side(o) - myD);
+      if (du > 0 && du < HOLD_GAP_M && dd < HOLD_GAP_DEPTH_M) return true;
+    }
+    return false;
   }
 
   // Point u metres from the line middle along the line (+ = committee end),
@@ -521,29 +661,551 @@ export class CourseBot {
     };
   }
 
+  // One decision per step, in a fixed priority order (M4). Each layer may
+  // replace the TWA the lower layers chose; the highest that acts wins:
+  //   1. recover if stuck (recoveryStep)
+  //   2. avoid walls (wallStep; a wall tack is never postponed under Rule 13)
+  //   3. keep clear: only when this bot is the keep-clear boat and a
+  //      conflict is predicted (keepClearStep, bot-rules.js); during a
+  //      recovery only for an urgent conflict
+  //   4. follow the course or the start (courseStep)
+  // A Rule 13 check sits between 3 and 2: a planned tack into another
+  // boat's path waits (capped, then she bears away to pass behind).
+  // Each bot decides alone, from its own state, the course, the start timer
+  // and the other boats' observable position / velocity / turn rate. There
+  // is no shared clock or plan between bots.
   step() {
-    if (this.stopped || this.checkUser()) return;
+    if (this.stopped) return;
     const sim = this.driver.sim;
     const b = this.boat();
-    const course = sim.course;
+    if (!b) return;
     const results = sim.raceResults;
-    if (results && results.isFinished(b)) { this.aim = null; return this.parkStep(sim, b); }
+    const finished = !!(results && results.isFinished(b));
+    // 0. Contact escape (above everything, M4): in contact with / within
+    // ESCAPE_NEAR_M of another racing boat for ESCAPE_AFTER_S, steer away
+    // from her position until ESCAPE_CLEAR_M clear (or ESCAPE_MAX_S). Each
+    // bot steers away from the other's position, so the two go apart.
+    if (this.rules && !finished && this.escapeStep(sim, b)) return;
+    // Penalty: the sim charged her (rules.js pending penalty): take the 360°
+    // penalty turn with the same Q / E command a human uses, then sail on
+    // from the heading the boat's autopilot resumes.
+    if (this.penaltyActive) {
+      if (b.penalty_turn) {
+        // Stuck in the turn (pinned head to wind, e.g. against a wall) with
+        // the penalty already cleared: stop turning and sail on (a heading
+        // set ends the turn, as for a human).
+        this.penaltyTurnSteps = (this.penaltyTurnSteps || 0) + 1;
+        if (pendingPenaltyCount(b) === 0 && this.penaltyTurnSteps > PENALTY_TURN_STUCK_S * 30 && this.speedOf(b) < STUCK_MPS * 2) {
+          this.penaltyTurnSteps = 0;
+          this.penaltyActive = false;
+          this.penaltyAborts = (this.penaltyAborts || 0) + 1;
+          this.target = null;
+        } else { this.leg = 'penalty'; return; }
+      } else {
+        this.penaltyTurnSteps = 0;
+        this.penaltyActive = false;
+        this.target = b.autopilot_heading_target;
+      }
+    }
+    if (this.penaltyActive) {
+      this.penaltyActive = false;
+      this.target = b.autopilot_heading_target;
+    } else if (!finished && this.target !== null && pendingPenaltyCount(b) > 0 && !b.penalty_turn && !this.checkUser()
+      && !this.boatAlongside(sim, b) && penaltyStartOk(b.twa)) {
+      // (Not while another boat is alongside: she sails clear first, so the
+      // turn does not hit her again.)
+      this.releaseDepower(b);
+      this.driver.penaltyTurn(this.tackSign(b) > 0 ? 'cw' : 'ccw');
+      this.penaltyActive = true;
+      this.penalties++;
+      this.leg = 'penalty';
+      return;
+    }
+    if (this.checkUser()) return;
+    if (finished) { this.aim = null; this.releaseDepower(b); return this.parkStep(sim, b); }
+    this.steps = (this.steps || 0) + 1;
+    this._depower = false;
+
+    // 4. Course / start (planned, not sent).
+    this._planning = true;
+    this._plan = null;
+    try {
+      this.courseStep(sim, b);
+    } finally {
+      this._planning = false;
+    }
+    let plan = this._plan;
+    this.layer = 'course';
+    this.avoiding = null;
+    if (plan === null) return;
+    const wind = this.windFrom(sim, b);
+    const others = this.rules ? this.otherBoats(sim, b) : [];
+    const me = snapshot(b);
+    const ctx = this.markContext(sim, b);
+    const snaps = others.map((o) => snapshot(o, { room: this.roomFor(sim, o, ctx) }));
+    const s = this.tackSign(b);
+    const recovering = !!(this.recovery && this.steps < this.recovery.until);
+
+    // 3. Keep clear.
+    if (snaps.length) {
+      const kc = this.keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly: recovering, ctx });
+      // Orbiting a mark: keep clear on her tack (bear away / head up), or by
+      // slowing on the orbit if keeping clear would mean tacking back.
+      if (kc !== null && this.orbiting && kc * s < 0) { this._depower = true; this.layer = 'keep-clear'; this.leg = 'orbit-slow'; }
+      else if (kc !== null) { plan = kc; this.layer = 'keep-clear'; }
+      plan = this.rule13Filter(b, me, snaps, s, wind, plan);
+      plan = this.tackAbortStep(b, me, snaps, s, wind, plan);
+    }
+    // 2. Walls.
+    const w = this.wallStep(sim, b, me, snaps, s, wind, plan);
+    if (w !== null) { plan = w; this.layer = 'wall'; }
+    // Penalty pending but not on a sailing angle to start the turn (e.g.
+    // running dead downwind): come up to a broad reach first.
+    if (pendingPenaltyCount(b) > 0 && !penaltyStartOk(b.twa) && Math.abs(plan) > PENALTY_START_MAX_DEG && !this.nearMark(sim, b)) {
+      plan = (plan >= 0 ? 1 : -1) * (PENALTY_START_MAX_DEG - 15);
+      this.leg = 'penalty-setup';
+    }
+    // 1. Stuck recovery.
+    const r = this.recoveryStep(sim, b, s, wind);
+    if (r !== null) { plan = r; this.layer = 'recover'; this.leg = 'recover'; }
+
+    if (this.rules && this.layer === 'keep-clear' && Math.abs(plan) < IRONS_MIN_TWA_DEG) plan = (plan >= 0 ? 1 : -1) * IRONS_MIN_TWA_DEG;
+    if (this._depower && !b.depowered) { this.driver.apply({ type: 'depower', boatId: this.boatId }); this.depoweredByBot = true; }
+    else if (!this._depower) this.releaseDepower(b);
+    this.set(plan);
+  }
+
+  // Other racing boats (not finish / penalty ghosts).
+  otherBoats(sim, b) {
+    const out = [];
+    for (const o of racingBoats(sim.players || [])) if (o !== b && Number.isFinite(o.x)) out.push(o);
+    return out;
+  }
+
+  releaseDepower(b) {
+    if (this.depoweredByBot && b.depowered) this.driver.apply({ type: 'depower', boatId: this.boatId });
+    this.depoweredByBot = false;
+  }
+
+  // Another racing boat within PENALTY_CLEAR_M (hull to hull).
+  // Also near a mark: the circle would touch it.
+  escapeStep(sim, b) {
+    let near = null, nearC = Infinity;
+    for (const o of this.otherBoats(sim, b)) {
+      const c = boatClearance(b, o);
+      if (c < nearC) { nearC = c; near = o; }
+    }
+    if (this.escape) {
+      const o = near;
+      if (!o || nearC > ESCAPE_CLEAR_M || this.escape.steps++ > ESCAPE_MAX_S * 30) { this.escape = null; this.contactSteps = 0; this.target = b.autopilot_heading_target; return false; }
+    } else {
+      this.contactSteps = nearC < ESCAPE_NEAR_M ? (this.contactSteps || 0) + 1 : 0;
+      if (this.contactSteps <= ESCAPE_AFTER_S * 30) return false;
+      this.escape = { steps: 0 };
+      this.escapes = (this.escapes || 0) + 1;
+    }
+    // Away from her position: the sailable TWA whose heading points most
+    // directly away from her.
+    const dx = b.x - near.x, dy = b.y - near.y;
+    const wind = this.windFrom(sim, b);
+    let best = 90, bestDot = -Infinity;
+    for (const t of [60, 90, 120, 150, -60, -90, -120, -150]) {
+      const h = headingForTwa(t, wind);
+      const dot = DMath.sin(h) * dx - DMath.cos(h) * dy;
+      if (dot > bestDot) { bestDot = dot; best = t; }
+    }
+    if (b.penalty_turn) this.penaltyActive = false;
+    this.releaseDepower(b);
+    this.layer = 'escape'; this.leg = 'escape'; this.aim = null;
+    this.set(best);
+    return true;
+  }
+
+  boatAlongside(sim, b) {
+    for (const o of this.otherBoats(sim, b)) if (boatClearance(b, o) < PENALTY_CLEAR_M) return true;
+    // ... or a wall (the turn would pin her against it).
+    if (sim.map) {
+      const halfW = sim.map.width / 2, halfH = sim.map.height / 2;
+      if (halfW - Math.abs(b.x) < PENALTY_WALL_CLEAR_M || halfH - Math.abs(b.y) < PENALTY_WALL_CLEAR_M) return true;
+    }
+    return this.nearMark(sim, b);
+  }
+
+  runBerthThreat(sim, b, me, snaps, wind) {
+    if (!RUN_BERTH_M || Math.abs(b.twa) <= 100 || !sim.course) return null;
+    const myT = sim.course.progressFor(b).target;
+    if (myT < 1) return null;
+    const r = sim.course.rounding(myT - 1);
+    if (!r || r.gate || !r.at) return null;
+    const m = r.at;
+    if (DMath.hypot(b.x - m.x, b.y - m.y) > RUN_BERTH_ZONE_M) return null;
+    const others = this.otherBoats(sim, b);
+    const near = snaps.filter((o, i) => sim.course.progressFor(others[i]).target === myT - 1
+      && Math.abs(others[i].twa) < 100 && DMath.hypot(o.x - m.x, o.y - m.y) < RUN_BERTH_ZONE_M);
+    if (!near.length) return null;
+    return keepClearThreat(me, near, wind, { safe: AVOID_SAFE_M + RUN_BERTH_M, horizon: AVOID_HORIZON_S + 2 });
+  }
+
+  // The mark she is rounding next (if a mark), its index and her distance.
+  markContext(sim, b) {
+    const course = sim.course;
+    const ctx = { mark: null, dMe: Infinity, k: -1 };
+    if (!course || !course.progressFor) return ctx;
+    const tgt = nextCourseTarget(course, b);
+    if (tgt && tgt.kind === 'mark') { ctx.mark = tgt.at; ctx.k = tgt.k; ctx.dMe = DMath.hypot(b.x - tgt.at.x, b.y - tgt.at.y); }
+    return ctx;
+  }
+
+  // Rule 18.2 for avoidance: she keeps clear of o's rounding only if she is
+  // in the zone of the mark she is rounding, o is entitled to mark-room, has
+  // not rounded it yet (same next mark) and is nearer to it (inside).
+  roomFor(sim, o, ctx) {
+    if (!ctx || !ctx.mark || ctx.dMe > RULE18_ZONE_M || !isMarkRoomEntitled(o)) return false;
+    if (sim.course.progressFor(o).target !== ctx.k) return false;
+    return DMath.hypot(o.x - ctx.mark.x, o.y - ctx.mark.y) < ctx.dMe;
+  }
+
+  nearMark(sim, b) {
+    for (const m of sim.marks || []) {
+      const a = anchorOf(m);
+      if (a && DMath.hypot(a.x - b.x, a.y - b.y) < PENALTY_MARK_CLEAR_M) return true;
+    }
+    return false;
+  }
+
+  speedOf(b) {
+    const v = b.physics_model && b.physics_model.getLinearVelocity ? b.physics_model.getLinearVelocity() : { x: 0, y: 0 };
+    return DMath.hypot(v.x, v.y);
+  }
+
+  // Layer 3: keep clear of a boat she must keep clear of (Rules 10–13 by
+  // rules.js on the predicted positions). Returns a TWA or null.
+  keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly = false, ctx = null } = {}) {
+    let threat = keepClearThreat(me, snaps, wind);
+    // Running down from the mark she has just rounded: a wider, earlier
+    // berth for boats she sees beating up to it / rounding it (within
+    // RUN_BERTH_ZONE_M of it, not yet past it).
+    const rb = this.runBerthThreat(sim, b, me, snaps, wind);
+    if (rb && (!threat || rb.t < threat.t)) { threat = rb; this.runBerths = (this.runBerths || 0) + 1; }
+    if (!threat) return null;
+    if (urgentOnly && threat.t > URGENT_CONFLICT_S) return null;
+    // Holding before the start: keep clear by turning back (bear away and
+    // gybe) inside her own box, not by ducking on across into the next one.
+    if (this.startPhase === 'hold' && sim.startSequence) {
+      const line = sim.startSequence.line;
+      if (!this.holdGybe) { this.holdDir = -(this.holdDir || 1); this.holdGybe = true; }
+      this.avoiding = { kind: 'avoid-hold', rule: threat.rule, other: threat.other.id, t: threat.t };
+      this.avoidCount++;
+      this.leg = 'avoid-hold';
+      if (threat.t <= SLOW_WITHIN_S) this._depower = true;
+      return this.twaAlongLine(line, this.holdDir, START_GYBE_TWA_DEG, wind);
+    }
+    const upwind = Math.abs(b.twa) < 90;
+    const act = avoidAction(me, threat, s, wind, {
+      upwind, planTwa: plan,
+      canTack: () => !wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps),
+    });
+    this.avoiding = { kind: act.kind, rule: threat.rule, other: threat.other.id, t: threat.t };
+    this.avoidCount++;
+    this.aim = act.aim;
+    this.leg = act.kind;
+    if (act.tack) { this.tacks++; this.reason = 'keep clear'; }
+    if (act.depower) this._depower = true;
+    return act.twa;
+  }
+
+  // Rule 13: a planned tack (upwind, onto the other side) that would put
+  // her in another boat's path waits; after TACK_WAIT_MAX_S she bears away
+  // to pass behind the boat in the way. Returns the TWA.
+  rule13Filter(b, me, snaps, s, wind, plan) {
+    // After her start: any tack or gybe she plans (course, rounding, orbit);
+    // before it (holding turn-backs in her box): upwind tacks only.
+    const seq = this.driver.sim && this.driver.sim.startSequence;
+    const racing = !seq || seq.hasStarted(b);
+    // (Before it, also tacks up from a broad reach, or every turn, made the
+    // 'boxes' / mirrored sweep variants much worse: corners, mark touches.)
+    const turnBack = plan * s < 0 && !b.tacking && (racing || (Math.abs(plan) < 90 && Math.abs(b.twa) < 90));
+    // Just backed out of a tack (tackAbortStep): stay on this tack a while.
+    if (this.abortHold && this.steps < this.abortHold.until && this.abortHold.side === s && plan * s < 0
+      && !(this.driver.sim && this.nearMark(this.driver.sim, b))) {
+      this.tackRefused++;
+      return s * Math.max(Math.abs(plan), TACK_ABORT_TWA_DEG);
+    }
+    if (!turnBack) { this.tackWait = 0; return plan; }
+    if (!wouldTackInto(me, headingForTwa(plan, wind), snaps)) { this.tackWait = 0; return plan; }
+    this.tackRefused++;
+    this.tackWait = (this.tackWait || 0) + 1;
+    let out = s * Math.abs(plan);
+    if (this.tackWait > TACK_WAIT_MAX_S * 30) out = s * Math.max(Math.abs(plan), UPWIND_VMG_DEG + 25);
+    return out;
+  }
+
+  // Tack abort. A tack she started when the way looked clear can find a
+  // boat in the way a moment later (a gust, a boat speeding up). Until she
+  // is TACK_ABORT_PAST_DEG past head to wind she bears back onto the tack
+  // she came from (keeping or regaining her rights there) instead of
+  // completing the tack in front of her; then holds that tack for
+  // TACK_ABORT_HOLD_S (abortHold) so she does not turn straight back.
+  // Her own state only: her turn, her tack, what she sees of the others.
+  tackAbortStep(b, me, snaps, s, wind, plan) {
+    const twa = Math.abs(b.twa);
+    // Track her own tack: from the step she turns up for the other side.
+    if (this.turnFrom === undefined) this.turnFrom = null;
+    if (this.turnFrom === null) {
+      if (plan * s < 0 && twa < 90 && Math.abs(plan) < 90) this.turnFrom = s;
+    } else if (s !== this.turnFrom ? twa >= TACK_ABORT_DONE_DEG : plan * s >= 0) {
+      this.turnFrom = null;
+    }
+    if (this.turnFrom === null || s === this.turnFrom || twa > TACK_ABORT_PAST_DEG) return plan;
+    // Not by a mark: backing out of a rounding tack sails her into it.
+    if (this.driver.sim && this.nearMark(this.driver.sim, b)) return plan;
+    // Past head to wind on the new tack: would finishing it put her in a
+    // boat's way?
+    const onto = headingForTwa(s * UPWIND_VMG_DEG, wind);
+    // A boat on the other tack in her way on the new one (she would be
+    // the keep-clear boat), and going back runs into nobody she would not
+    // meet anyway (e.g. not a keep-clear tack away from the boat she was
+    // avoiding).
+    const back = headingForTwa(-s * TACK_ABORT_TWA_DEG, wind);
+    let inWay = false;
+    for (const o of snaps) {
+      const newC = wouldTackInto(me, onto, [o]);
+      const backC = wouldTackInto(me, back, [o]);
+      if (backC && !newC) return plan;
+      if (newC && headingTwa(o.hull_angle, wind) * s < 0) inWay = true;
+    }
+    if (!inWay) return plan;
+    this.tackAborts = (this.tackAborts || 0) + 1;
+    this.abortHold = { side: this.turnFrom, until: this.steps + TACK_ABORT_HOLD_S * 30 };
+    this.turnFrom = null;
+    this.layer = 'keep-clear'; this.leg = 'tack-abort';
+    this._depower = true;
+    return -s * TACK_ABORT_TWA_DEG;
+  }
+
+  // Layer 2: walls. If the planned course would bring her within
+  // WALL_GUARD_M of a side wall within WALL_LOOK_S, turn away: upwind tack
+  // (never postponed; if the tack is blocked by a boat, bear away along the
+  // wall instead), downwind gybe. Bottom wall: reach along it, climbing.
+  // Returns a TWA or null.
+  wallStep(sim, b, me, snaps, s, wind, plan) {
+    const f = windFrame(wind);
+    const halfW = sim.map.width / 2 - 2, halfH = sim.map.height / 2 - 2;
+    const h = headingForTwa(plan, wind);
+    const dx = DMath.sin(h), dy = -DMath.cos(h);
+    const v = Math.max(this.speedOf(b), 1.5);
+    const c = b.x * f.nx + b.y * f.ny, a = b.x * f.ux + b.y * f.uy;
+    const c3 = c + (dx * f.nx + dy * f.ny) * v * WALL_LOOK_S;
+    const a3 = a + (dx * f.ux + dy * f.uy) * v * WALL_LOOK_S;
+    const ps = plan >= 0 ? 1 : -1;          // planned side (+1 port heads +n)
+    if (Math.abs(c3) > halfW - WALL_GUARD_M && Math.sign(c3) === ps && Math.abs(c3) > Math.abs(c) - 1e-9) {
+      if (Math.abs(plan) < 90) {
+        const onto = -ps * UPWIND_VMG_DEG;
+        if (!b.tacking && snaps.length && wouldTackInto(me, headingForTwa(onto, wind), snaps)) return ps * WALL_ALONG_TWA_DEG;
+        if (ps === s) { this.tacks++; this.reason = 'side wall'; }
+        return onto;
+      }
+      if (ps === s) { this.gybes++; this.reason = 'side wall'; }
+      return -ps * DOWNWIND_VMG_DEG;
+    }
+    if (a3 < -(halfH - WALL_GUARD_M) && a3 < a && Math.abs(plan) > 90) return ps * START_HOLD_CLIMB_TWA_DEG;
+    return null;
+  }
+
+  // Layer 1: stuck detector and recovery. Stuck: no progress (≥
+  // STUCK_PROGRESS_M) toward her aim point in STUCK_WINDOW_S, or slower
+  // than STUCK_MPS within STUCK_WALL_M of a wall for STUCK_SLOW_S. Recovery:
+  // a beam reach away from the nearest wall (or on her tack) for
+  // RECOVERY_S. Returns a TWA or null.
+  recoveryStep(sim, b, s, wind) {
+    if (this.recovery && this.steps < this.recovery.until) return this.recovery.twa;
+    if (this.recovery) { this.recovery = null; this.progress = []; this.slowSteps = 0; }
+    const f = windFrame(wind);
+    const halfW = sim.map.width / 2 - 2, halfH = sim.map.height / 2 - 2;
+    const c = b.x * f.nx + b.y * f.ny, a = b.x * f.ux + b.y * f.uy;
+    const wallDist = Math.min(halfW - Math.abs(c), halfH - Math.abs(a));
+    this.slowSteps = (wallDist < STUCK_WALL_M && this.speedOf(b) < STUCK_MPS) ? (this.slowSteps || 0) + 1 : 0;
+    let stuck = this.slowSteps > STUCK_SLOW_S * 30;
+    // Progress toward the aim point, sampled once a second (not while
+    // holding before the start: the holding aim moves on purpose).
+    if (!this.progress) this.progress = [];
+    if (this.aim && this.startPhase !== 'hold' && this.steps % 30 === 0) {
+      const d = DMath.hypot(this.aim.x - b.x, this.aim.y - b.y);
+      this.progress.push({ d, x: this.aim.x, y: this.aim.y, v: this.speedOf(b) });
+      const n = STUCK_WINDOW_S;
+      if (this.progress.length > n) this.progress.shift();
+      if (this.progress.length === n) {
+        const p0 = this.progress[0];
+        const sameAim = DMath.hypot(p0.x - this.aim.x, p0.y - this.aim.y) < 5;
+        // Slow as well: a boat sailing fast but not closing (e.g. beating
+        // past a layline) is the course logic's business, not stuck.
+        let vSum = 0;
+        for (const q of this.progress) vSum += q.v;
+        if (sameAim && p0.d - d < STUCK_PROGRESS_M && d > 6 && vSum / n < STUCK_SLOW_MEAN_MPS) stuck = true;
+      }
+    } else if (!this.aim || this.startPhase === 'hold') this.progress = [];
+    if (!stuck) return null;
+    // Beam reach toward the middle (positive TWA heads +n).
+    let twa = (c > 0 ? -1 : 1) * 90;
+    if (halfW - Math.abs(c) < STUCK_WALL_M) twa = (c > 0 ? -1 : 1) * 90;
+    else if (halfH + a < STUCK_WALL_M) twa = s * START_HOLD_CLIMB_TWA_DEG;     // bottom wall: climb off
+    else if (halfH - a < STUCK_WALL_M) twa = s * START_HOLD_DROP_TWA_DEG;      // top wall: drop off
+    this.recovery = { until: this.steps + RECOVERY_S * 30, twa };
+    this.recoveries = (this.recoveries || 0) + 1;
+    this.rounding = false;
+    this.roundLost = this.roundLost || false;
+    return twa;
+  }
+
+  // Course (M1) / start (M3) decision for this step (set() is planned).
+  courseStep(sim, b) {
+    const course = sim.course;
     const seq = sim.startSequence;
     if (seq && !seq.hasStarted(b)) return this.startStep(sim, b, seq);
     const tgt = nextCourseTarget(course, b);
     if (!tgt) { this.aim = null; return; }
     const p = { x: b.x, y: b.y };
 
+    // Just rounded a mark (course progress counts it): while within
+    // ROUND_EXIT_CLEAR_M of it, leave it on the rounding side toward the next
+    // target (exit point ROUND_EXIT_CLEAR_M along the new leg, ROUND_OFFSET_M
+    // out), so she does not swing back across its midpoint ray and un-round
+    // it (she then went round again for ever).
+    {
+      const k0 = course.progressFor(b).target - 1;
+      const pr = k0 >= 0 ? course.rounding(k0) : null;
+      if (pr && !pr.gate && pr.side && pr.at && DMath.hypot(p.x - pr.at.x, p.y - pr.at.y) < ROUND_EXIT_CLEAR_M) {
+        let nx = tgt.at.x - pr.at.x, ny = tgt.at.y - pr.at.y; const nl = DMath.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+        const sg = pr.side === PORT ? 1 : -1;
+        const exit = { x: pr.at.x + nx * ROUND_EXIT_CLEAR_M + sg * ny * ROUND_OFFSET_M, y: pr.at.y + ny * ROUND_EXIT_CLEAR_M - sg * nx * ROUND_OFFSET_M };
+        this.rounding = false;
+        return this.sailTo(sim, b, exit);
+      }
+    }
     // Mark rounding: approach the side waypoint; close to it, carry on to
     // the waypoint beyond the mark (past the midpoint ray) so the mark is
     // left on the required side and counted as rounded.
     if (tgt.kind === 'mark') {
-      if (this.roundK !== tgt.k) { this.roundK = tgt.k; this.rounding = false; }
-      const side = sideWaypoint(tgt);
+      if (this.roundK !== tgt.k) { this.roundK = tgt.k; this.rounding = false; this.roundFrom = null; this.roundLost = false; }
+      // Rounding progress per mark: circling (rounding too long) or lost to
+      // a penalty turn: rebuild the side waypoint from where she is now and
+      // approach it close before rounding again.
+      if (this.rounding && !this.roundLost && (this.steps - this.roundStart) > ROUND_MAX_S * 30
+        && DMath.hypot(p.x - tgt.at.x, p.y - tgt.at.y) < ORBIT_REGION_M) {
+        this.orbitWanted = true;
+      } else if (this.rounding && (this.roundLost || (this.steps - this.roundStart) > ROUND_MAX_S * 30)) {
+        this.rounding = false;
+        this.roundFrom = { x: p.x, y: p.y };
+        this.roundRebuilds = (this.roundRebuilds || 0) + 1;
+      }
+      if (!this.rounding && this.roundLost && !this.penaltyActive) { this.roundFrom = { x: p.x, y: p.y }; }
+      this.roundLost = false;
+      // Rule 18: wider while a nearby boat is entitled to mark-room.
+      const extra = this.rules ? markRoomOffset(b, this.otherBoats(sim, b), tgt.at) : 0;
+      // Orbit (course.js rounding rule): the mark counts once the bearing
+      // from the mark to her, integrated inside the zone in the rounding
+      // direction from the incoming ray, reaches roundedDeg. Inside the
+      // zone with the count not reached and either behind (swept < 0: wrong
+      // side) or a rounding that went on too long: go round the mark in the
+      // rounding direction only (pure pursuit of a point ORBIT_LEAD_DEG ahead
+      // on a circle round it), so the count only grows: from the wrong side
+      // that takes her back below the mark on the approach side first.
+      {
+        const prog = course.progressFor(b);
+        const tr = prog.trackers && prog.trackers.get(tgt.k);
+        const dM = DMath.hypot(p.x - tgt.at.x, p.y - tgt.at.y);
+        if (this.sweptK !== tgt.k) { this.sweptK = tgt.k; this.sweptMax = -Infinity; }
+        if (tr && tr.entered) this.sweptMax = Math.max(this.sweptMax, tr.swept);
+        // Going back round the wrong way (count unwinding) also starts it.
+        const unwinding = tr && tr.entered && tr.swept < this.sweptMax - ORBIT_UNWIND_DEG;
+        if (!tr || tr.rounded || dM > ORBIT_REGION_M) this.orbiting = false;
+        else if (tr.entered && (tr.swept < 0 || unwinding || this.orbitWanted)) this.orbiting = true;
+        this.orbitWanted = false;
+        // Close to the mark and nearly stopped (no steerage to go round it):
+        // first get moving on a beam reach away from it, then orbit.
+        if (tr && tr.entered && !tr.rounded) {
+          const v = this.speedOf(b);
+          if (!this.orbitKick && dM < ORBIT_SLOW_NEAR_M && v < ORBIT_SLOW_MPS) this.orbitKick = { until: this.steps + ORBIT_KICK_MAX_S * 30 };
+          if (this.orbitKick && (v > ORBIT_KICK_GO_MPS || this.steps > this.orbitKick.until || dM > ORBIT_REGION_M)) { this.orbitKick = null; this.orbiting = true; }
+          if (this.orbitKick) {
+            const wind = this.windFrom(sim, b);
+            let best = 90, bestDot = -Infinity;
+            for (const sn of [1, -1]) {
+              const h = headingForTwa(sn * 90, wind);
+              const dot = DMath.sin(h) * (p.x - tgt.at.x) - DMath.cos(h) * (p.y - tgt.at.y);
+              if (dot > bestDot) { bestDot = dot; best = sn * 90; }
+            }
+            this.rounding = false; this.roundFrom = null; this.leg = 'round-kick';
+            this.kicks = (this.kicks || 0) + 1;
+            this.set(best);
+            return;
+          }
+        } else this.orbitKick = null;
+        if (this.orbiting) {
+          const sg = tgt.side === PORT ? 1 : -1;
+          const brg = DMath.atan2(p.y - tgt.at.y, p.x - tgt.at.x) + sg * ORBIT_LEAD_DEG / DEG;
+          const R = ROUND_OFFSET_M + extra;
+          this.rounding = false; this.roundFrom = null;
+          this.orbits = (this.orbits || 0) + 1;
+          const aim = { x: tgt.at.x + DMath.cos(brg) * R, y: tgt.at.y + DMath.sin(brg) * R };
+          const wind = this.windFrom(sim, b);
+          const beta = twaToward(p, aim, wind);
+          // Not sailable straight (head to wind / dead downwind): the tack whose
+          // heading goes round the mark in the rounding direction (never the
+          // other way round it).
+          if (Math.abs(beta) < UPWIND_VMG_DEG || Math.abs(beta) > DOWNWIND_VMG_DEG) {
+            const b0 = DMath.atan2(p.y - tgt.at.y, p.x - tgt.at.x);
+            const tx = -sg * DMath.sin(b0), ty = sg * DMath.cos(b0);
+            const mag = Math.abs(beta) < UPWIND_VMG_DEG ? UPWIND_VMG_DEG : DOWNWIND_VMG_DEG;
+            let best = null, bestDot = -Infinity;
+            for (const sn of [1, -1]) {
+              const h = headingForTwa(sn * mag, wind);
+              const dot = DMath.sin(h) * tx - DMath.cos(h) * ty;
+              if (dot > bestDot) { bestDot = dot; best = sn * mag; }
+            }
+            this.aim = aim; this.leg = 'round';
+            this.set(best);
+            return;
+          }
+          return this.sailTo(sim, b, aim, { rounding: true });
+        }
+      }
+      this.markRoomExtra = extra;
+      const side = sideWaypoint(tgt, ROUND_OFFSET_M + extra);
       const beyond = beyondWaypoint(tgt);
-      if (!this.rounding && DMath.hypot(side.x - p.x, side.y - p.y) <= ROUND_ENTER_M) this.rounding = true;
+      // Rebuilt rounding: first back to an approach point ROUND_BACK_M before
+      // the side waypoint on the incoming leg, then a normal rounding.
+      if (this.roundFrom && !this.rounding) {
+        const prev = tgt.prev || tgt.at;
+        const lx = prev.x - tgt.at.x, ly = prev.y - tgt.at.y, ll = DMath.hypot(lx, ly) || 1;
+        // ... and ROUND_OFFSET_M further out from the mark, so the trip back
+        // does not run through it.
+        const ox = side.x - tgt.at.x, oy = side.y - tgt.at.y, ol = DMath.hypot(ox, oy) || 1;
+        const back = { x: side.x + lx / ll * ROUND_BACK_M + ox / ol * ROUND_OFFSET_M, y: side.y + ly / ll * ROUND_BACK_M + oy / ol * ROUND_OFFSET_M };
+        if (DMath.hypot(back.x - p.x, back.y - p.y) <= ROUND_REENTER_M) this.roundFrom = null;
+        else return this.sailTo(sim, b, back);
+      }
+      const enter = ROUND_ENTER_M;
+      // Wrong side of the mark and not well below it (e.g. pushed across
+      // keeping clear): rebuild the approach (back point below the side
+      // waypoint), so she goes round below the mark instead of crossing the
+      // midpoint ray the wrong way (which un-rounds it; she then circled
+      // the beyond waypoint for ever).
+      if (!this.rounding && tgt.side) {
+        const prev = tgt.prev || tgt.at;
+        let ux = tgt.at.x - prev.x, uy = tgt.at.y - prev.y; const ul = DMath.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
+        const sg = tgt.side === PORT ? 1 : -1;
+        const c = ((p.x - tgt.at.x) * uy - (p.y - tgt.at.y) * ux) * sg;
+        const along = (p.x - tgt.at.x) * ux + (p.y - tgt.at.y) * uy;
+        if (c < 0 && along > -ROUND_OFFSET_M && DMath.hypot(p.x - tgt.at.x, p.y - tgt.at.y) < 2 * enter && !this.roundFrom) {
+          this.roundBelow = (this.roundBelow || 0) + 1;
+          this.roundFrom = { x: p.x, y: p.y };
+          return this.courseStep(sim, b);
+        }
+      }
+      if (!this.rounding && DMath.hypot(side.x - p.x, side.y - p.y) <= enter) { this.rounding = true; this.roundStart = this.steps; }
       if (this.rounding) {
-        return this.sailTo(sim, b, beyond, { rounding: true });
+        return this.sailTo(sim, b, beyond, { rounding: true, sidePt: side, sideSign: tgt.side === PORT ? 1 : -1 });
       }
       return this.sailTo(sim, b, side);
     }
@@ -557,6 +1219,20 @@ export class CourseBot {
     if (b.autopilot_enabled && Math.abs(b.autopilot_heading_target) > 0.5) this.set(0);
     this.leg = 'finished';
   }
+}
+
+// A penalty turn starts only from a sailing angle between PENALTY_START_MIN
+// and PENALTY_START_MAX TWA: from dead downwind (or head to wind) the
+// circle's gybe (tack) falls on its start and end, the sim's tack + gybe
+// count misses it and the penalty is not cleared, so she would circle for
+// ever (scenario 28 trace: 360° turns from TWA ≈ 179 left the penalty
+// pending). Otherwise she sails on and the course logic brings her onto a
+// beat or a broad reach first (penaltySetupTwa).
+export const PENALTY_START_MIN_DEG = 35;
+export const PENALTY_START_MAX_DEG = 140;
+export function penaltyStartOk(twa) {
+  const a = Math.abs(twa);
+  return Number.isFinite(a) && a >= PENALTY_START_MIN_DEG && a <= PENALTY_START_MAX_DEG;
 }
 
 // Scenario 26 layout (100 × 200 m, wind from +Y): windward mark (0, 55) to
@@ -624,4 +1300,53 @@ export function setupBotStart(sim, L = BOT_START_LAYOUT) {
   const course = new Course([r.marks[0]], { start: line.mid, startSequence: seq, laps: 1, finish });
   const results = new RaceResults(course);
   return { ...r, marks: [...r.marks, sp, rc], course, results, line, seq, startMarks: [sp, rc] };
+}
+
+// Scenario 28 layout (M4, rules-aware bots): scenario 27's course and start,
+// with three bots in staggered pre-start boxes so they meet. Bot A holds near
+// the committee end and starts on starboard, bot B near the pin end and
+// starts on port: they cross on the first beat (Rule 10). Bot C holds deeper
+// in the middle and starts later: she sails up behind them (Rule 12) and they
+// meet again at the windward mark (Rule 18) and on the run.
+export const BOT_RULES_LAYOUT = {
+  ...BOT_START_LAYOUT,
+  // Starting preferences only (box middle along the line, hold depth); each
+  // bot turns back at its own box ends or early when it sees a boat ahead,
+  // and keeps clear with its own avoidance (bot-rules.js).
+  bots: [
+    { x: 14, y: -80, twa: 85, holdCenterM: 14, boxHalfM: 8, holdMinM: 8, holdMaxM: 12 },
+    { x: -14, y: -80, twa: -85, holdCenterM: -14, boxHalfM: 8, holdMinM: 8, holdMaxM: 12 },
+    { x: 0, y: -90, twa: 85, holdCenterM: 0, boxHalfM: 10, holdMinM: 17, holdMaxM: 22, startDelayS: 2 },
+  ],
+};
+
+// Build scenario 28: the scenario 27 course and start sequence with several
+// CourseBots (one per layout.bots entry).
+export function setupBotRules(sim, L = BOT_RULES_LAYOUT) {
+  const map = sim.map;
+  const wind = map.wind_direction ?? 90;
+  const boats = L.bots.map((p) => new Boat(map, p.x, p.y, headingForTwa(p.twa, wind)));
+  const mass = markMassForBoat(boats[0].physics_model);
+  const windward = new Mark(map, L.windward.x, L.windward.y, { mass });
+  const fp = new Mark(map, L.finishPin.x, L.finishPin.y, { mass });
+  const fb = new Mark(map, L.finishBoat.x, L.finishBoat.y, { mass });
+  const sp = new Mark(map, L.startPin.x, L.startPin.y, { mass });
+  const rc = new Mark(map, L.startCommittee.x, L.startCommittee.y, { mass });
+  const finish = new FinishLine(fb, fp, L.windward);
+  const line = new StartLine(rc, sp, L.windward);
+  const seq = new StartSequence(line, { timings: L.timings, lead: L.lead });
+  const course = new Course([windward], { start: line.mid, startSequence: seq, laps: 1, finish });
+  const results = new RaceResults(course);
+  const bots = boats.map((boat, i) => new CourseBot(boat, { sim, ...L.bots[i] }));
+  return { boats, marks: [windward, fp, fb, sp, rc], course, results, line, seq, bots };
+}
+
+// Signed TWA (+ = port) of heading h (rad), wind from windFromDeg: the
+// inverse of headingForTwa.
+export function headingTwa(h, windFromDeg) {
+  const c = DMath.atan2(-DMath.cos(h), DMath.sin(h)) * DEG;
+  let d = (windFromDeg - c) % 360;
+  if (d > 180) d -= 360;
+  if (d <= -180) d += 360;
+  return d;
 }
