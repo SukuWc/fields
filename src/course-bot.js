@@ -46,7 +46,8 @@ import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
 import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M } from './rules.js';
 import { racingBoats } from './finish-ghost.js';
-import { snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S } from './bot-rules.js';
+import { snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG } from './bot-rules.js';
+import { BOAT_LENGTH_M } from './rules.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
 export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
@@ -79,6 +80,12 @@ export const CROSS_LEE_BOW_LEAD_S = 1;     // port reaches the crossing this muc
 export const CROSS_LAYLINE_NEAR_DEG = 8;   // ... or within this of the starboard layline to the mark: tack
 export const CROSS_CHOICE_HOLD_S = 3;
 export const CROSS_SOLO_RADIUS_M = 30;     // the choice only when no third boat is this close to either boat      // ... and tacks when the predicted conflict is this close      // the choice holds this long after the threat was last seen
+// Tactical waypoint of an upwind port / starboard choice (kcWaypoint):
+export const WP_DUCK_MAX_S = 12;           // a duck waypoint expires after this at the latest
+export const WP_LEE_BOW_MAX_S = 10;        // ... a lee-bow one after this
+export const WP_REACHED_M = 2.5;           // waypoint reached within this
+export const WP_LEE_BOW_AHEAD_M = BOAT_LENGTH_M + AVOID_SAFE_M;  // lee-bow set-up point: this far ahead of her bow
+export const WP_LEE_BOW_LEE_M = BOAT_LENGTH_M;                   // ... and this far to leeward of her track
 export const TACK_ABORT_PAST_DEG = 25;   // bear back out of a tack until this far past head to wind
 export const TACK_ABORT_DONE_DEG = 40;   // a tack is done this far onto the new side (close-hauled)
 export const TACK_ABORT_TWA_DEG = 45;    // back onto the old tack at this TWA
@@ -773,9 +780,15 @@ export class CourseBot {
     const s = this.tackSign(b);
     const recovering = !!(this.recovery && this.steps < this.recovery.until);
 
+    // Tactical waypoint of an earlier crossing choice: expire it or show it.
+    if (this.kcWaypoint) this.waypointUpdate(b, me, snaps, s, wind);
     // 3. Keep clear.
     if (snaps.length) {
       const kc = this.keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly: recovering, ctx });
+      if (kc === null && this.kcWaypoint) {
+        const t = this.waypointSteer(b, me, snaps, s, wind, plan);
+        if (t !== null) { plan = t; this.layer = 'waypoint'; this.leg = this.kcWaypoint.reason; }
+      }
       // Orbiting a mark: keep clear on her tack (bear away / head up), or by
       // slowing on the orbit if keeping clear would mean tacking back.
       if (kc !== null && this.orbiting && kc * s < 0) { this._depower = true; this.layer = 'keep-clear'; this.leg = 'orbit-slow'; }
@@ -940,6 +953,9 @@ export class CourseBot {
     this.avoiding = { kind: act.kind, rule: threat.rule, other: threat.other.id, t: threat.t };
     this.avoidCount++;
     this.setTactical(act.aim, act.kind, threat.other.id);
+    if (choice) this.setCrossWaypoint(choice, me, threat.other, s, wind);
+    const wp = this.kcWaypoint;
+    if (wp && wp.other === threat.other.id) this.setTactical(this.waypointPoint(wp, threat.other, wind) || act.aim, wp.reason, wp.other);
     this.leg = act.kind;
     if (act.tack) { this.tacks++; this.reason = 'keep clear'; }
     if (act.depower) this._depower = true;
@@ -971,7 +987,7 @@ export class CourseBot {
     // to the others in the three-bot race.)
     for (const q of snaps) {
       if (q.id === o.id) continue;
-      if (DMath.hypot(q.x - me.x, q.y - me.y) < CROSS_SOLO_RADIUS_M || DMath.hypot(q.x - o.x, q.y - o.y) < CROSS_SOLO_RADIUS_M) { this.kcChoice = null; return null; }
+      if (DMath.hypot(q.x - me.x, q.y - me.y) < CROSS_SOLO_RADIUS_M || DMath.hypot(q.x - o.x, q.y - o.y) < CROSS_SOLO_RADIUS_M) { this.kcChoice = null; this.kcWaypoint = null; return null; }
     }
     const c = this.kcChoice;
     if (c && c.other === o.id && this.steps <= c.until) {
@@ -993,6 +1009,97 @@ export class CourseBot {
     this.crossChoices = this.crossChoices || {};
     this.crossChoices[kind] = (this.crossChoices[kind] || 0) + 1;
     return kind;
+  }
+
+  // The crossing choice as a tactical waypoint with a reason and an expiry
+  // (kcWaypoint { reason: 'duck' | 'lee-bow', other, side, tackTo, until }):
+  //   duck:    just astern of the starboard boat (sternPoint, DUCK_BEHIND_M
+  //            behind her stern), moving with her; she bears away for it and
+  //            keeps doing so after the threat clears until she has passed
+  //            astern of her (crossed her track behind her stern) or reached it;
+  //   lee-bow: the set-up point on her lee bow (WP_LEE_BOW_AHEAD_M ahead of
+  //            her bow, WP_LEE_BOW_LEE_M to leeward); after the tack she holds
+  //            the new tack (no tack back) until she is clear ahead of her.
+  // Both expire when the other boat is gone or has tacked, a third boat
+  // comes within CROSS_SOLO_RADIUS_M, or at their time limit. Then she sails
+  // for the strategic aim again. Tacks stay under rule13Filter.
+  setCrossWaypoint(kind, me, o, s, wind) {
+    const reason = kind === 'tack' ? 'lee-bow' : 'duck';
+    const prev = this.kcWaypoint;
+    if (prev && prev.other === o.id && prev.reason === reason) return;
+    const fx = DMath.sin(o.hull_angle), fy = -DMath.cos(o.hull_angle);
+    const side = ((me.x - o.x) * fy - (me.y - o.y) * fx) >= 0 ? 1 : -1;
+    const maxS = reason === 'duck' ? WP_DUCK_MAX_S : WP_LEE_BOW_MAX_S;
+    this.kcWaypoint = { reason, other: o.id, side, tackTo: -s, until: this.steps + maxS * 30 };
+    this.waypoints = this.waypoints || {};
+    this.waypoints[reason] = (this.waypoints[reason] || 0) + 1;
+  }
+
+  waypointPoint(wp, o, wind) {
+    if (!o) return null;
+    if (wp.reason === 'duck') return sternPoint(o);
+    const fx = DMath.sin(o.hull_angle), fy = -DMath.cos(o.hull_angle);
+    const wx = DMath.cos(wind / DEG), wy = DMath.sin(wind / DEG);   // toward the wind
+    const ahead = BOAT_LENGTH_M / 2 + WP_LEE_BOW_AHEAD_M;
+    return { x: o.x + fx * ahead - wx * WP_LEE_BOW_LEE_M, y: o.y + fy * ahead - wy * WP_LEE_BOW_LEE_M };
+  }
+
+  // Expire the waypoint (counted in waypointEnds[why]) or show it.
+  waypointUpdate(b, me, snaps, s, wind) {
+    const wp = this.kcWaypoint;
+    const o = snaps.find((q) => q.id === wp.other) || null;
+    let why = null;
+    if (!o) why = 'gone';
+    else if (this.steps > wp.until) why = 'timeout';
+    else if (headingTwa(o.hull_angle, wind) >= 0) why = 'gone';     // she tacked onto port
+    else {
+      for (const q of snaps) {
+        if (q.id === o.id) continue;
+        if (DMath.hypot(q.x - me.x, q.y - me.y) < CROSS_SOLO_RADIUS_M || DMath.hypot(q.x - o.x, q.y - o.y) < CROSS_SOLO_RADIUS_M) { why = 'crowd'; break; }
+      }
+    }
+    if (!why) {
+      const fx = DMath.sin(o.hull_angle), fy = -DMath.cos(o.hull_angle);
+      const rx = me.x - o.x, ry = me.y - o.y;
+      const along = rx * fx + ry * fy;
+      const side = (rx * fy - ry * fx) >= 0 ? 1 : -1;
+      const pt = this.waypointPoint(wp, o, wind);
+      if (wp.reason === 'duck') {
+        if (side !== wp.side && along < 0) why = 'passed';
+        else if (DMath.hypot(pt.x - me.x, pt.y - me.y) < WP_REACHED_M) why = 'reached';
+      } else {
+        // (tackSign follows the tack she is turning onto: wait for her TWA.)
+        const tacked = !b.tacking && (b.twa >= 0 ? 1 : -1) === wp.tackTo && Math.abs(b.twa) >= 30;
+        if (tacked && along > BOAT_LENGTH_M / 2 + WP_LEE_BOW_AHEAD_M) why = 'passed';
+        else if (DMath.hypot(pt.x - me.x, pt.y - me.y) < WP_REACHED_M) why = 'reached';
+      }
+      if (!why) { this.setTactical(pt, wp.reason, wp.other); return; }
+    }
+    this.kcWaypoint = null;
+    this.waypointEnds = this.waypointEnds || {};
+    this.waypointEnds[why] = (this.waypointEnds[why] || 0) + 1;
+  }
+
+  // Steering for a live waypoint once the keep-clear layer sees no threat:
+  // duck: on her tack, bear away for the duck point (between close-hauled
+  // and DUCK_MAX_TWA_DEG), at least as far as the course plan; lee-bow: hold
+  // the new tack, close-hauled at most, instead of tacking back. Else null.
+  waypointSteer(b, me, snaps, s, wind, plan) {
+    const wp = this.kcWaypoint;
+    const o = snaps.find((q) => q.id === wp.other);
+    if (!o) return null;
+    if (wp.reason === 'duck') {
+      if (s === wp.tackTo || Math.abs(b.twa) >= 120 || b.tacking) return null;
+      const pt = this.waypointPoint(wp, o, wind);
+      const beta = twaTowardPt({ x: me.x, y: me.y }, pt, wind);
+      let mag = s * beta > 0 ? Math.abs(beta) : DUCK_MAX_TWA_DEG;
+      mag = Math.min(Math.max(mag, UPWIND_VMG_DEG), DUCK_MAX_TWA_DEG);
+      const pm = (plan >= 0 ? 1 : -1) === s ? Math.abs(plan) : 0;
+      return s * Math.max(mag, pm);
+    }
+    if (b.tacking || s !== wp.tackTo) return null;
+    if ((plan >= 0 ? 1 : -1) !== s) return s * UPWIND_VMG_DEG;
+    return null;
   }
 
   // Rule 13: a planned tack (upwind, onto the other side) that would put

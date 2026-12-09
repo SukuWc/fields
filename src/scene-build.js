@@ -191,6 +191,8 @@ export function botAimGuides(boats, view) {
         out.push({ type: 'guide', color, opacity: 0.5, x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1] });
       }
     }
+    // Waypoint reason (e.g. 'duck', 'lee-bow') under the ring.
+    if (typeof b.wpr === 'string' && b.wpr) out.push({ type: 'label', badge: true, x: ax, y: ay + r + 1.4, lines: [{ text: b.wpr, role: 'markno', id: 'botwp' + i }] });
     // Dashed line from the boat to the ring.
     if (Number.isFinite(b.x) && Number.isFinite(b.y)) {
       const dx = ax - b.x, dy = ay - b.y;

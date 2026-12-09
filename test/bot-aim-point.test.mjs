@@ -117,6 +117,8 @@ check('Dev TOML text shows bot_aim_point = true', /(^|\n)bot_aim_point = true/.t
   const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], sa: [0, 20], wpr: 'duck' }], {});
   const dia = g.filter((q) => Math.hypot(q.x1, q.y1 - 20) < 1.61 && Math.hypot(q.x2, q.y2 - 20) < 1.61);
   check('strategic aim diamond drawn while a waypoint is set', dia.length === 4, String(dia.length));
+  const lab = g.filter((q) => q.type === 'label');
+  check('waypoint reason label drawn', lab.length === 1 && lab[0].lines[0].text === 'duck', JSON.stringify(lab));
 }
 
 process.exitCode = failed ? 1 : 0;
