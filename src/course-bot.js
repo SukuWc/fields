@@ -942,6 +942,9 @@ export class CourseBot {
   crossChoice(b, me, threat, s, wind, ctx, canTack) {
     const o = threat.other;
     if (threat.rule !== 'Rule 10' || s <= 0 || headingTwa(o.hull_angle, wind) >= 0) return null;
+    // Racing only: before her start the holding / approach logic keeps clear.
+    const seq = this.driver.sim && this.driver.sim.startSequence;
+    if (seq && !seq.hasStarted(b)) return null;
     const c = this.kcChoice;
     if (c && c.other === o.id && this.steps <= c.until) {
       c.until = this.steps + CROSS_CHOICE_HOLD_S * 30;

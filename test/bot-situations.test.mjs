@@ -3,8 +3,7 @@
 // per scenario. Safety is asserted for every situation (the port boat keeps
 // clear: no infringement, penalty or collision at the crossing, the starboard
 // boat holds her course). The give-way choice (cross / tack / duck) is asserted
-// only where the bots already make the expected one; the others are recorded
-// in KNOWN_CHOICE_GAPS as repro beds, not asserted.
+// for every situation (KNOWN_CHOICE_GAPS lists any that are only reported).
 import './dom-stub.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,10 +11,10 @@ import { SITUATIONS, situationByIndex, situationBoats } from '../src/bot-situati
 import { buildScenarios } from '../src/scenarios.js';
 import { runSituation, STBD_HOLD_DEG } from '../scripts/bot-situations-check.mjs';
 
-// Scenarios whose port boat ducks where tacking onto starboard's lee bow is
-// expected (the bot only tacks when ducking would need more than 110° of
-// bear-away, bot-rules.js avoidAction): reported, not asserted.
-const KNOWN_CHOICE_GAPS = new Set([30, 33, 35]);
+// Every situation's give-way choice is asserted (course-bot.js crossChoice:
+// tack onto the lee bow when just short of crossing or near the starboard
+// layline, else duck). Add an index here to report a choice without asserting it.
+const KNOWN_CHOICE_GAPS = new Set([]);
 
 test('situations 29+ are appended after scenario 28 and have a title and description', () => {
   const sc = buildScenarios({ players: [], marks: [], map: {}, emit() {}, command() {} });
@@ -54,4 +53,14 @@ test('situations are deterministic and do not depend on which slot the boats are
   assert.deepEqual(strip(a), strip(b));
   assert.equal(c.did, a.did);
   assert.equal(c.keptClear, a.keptClear);
+});
+
+test('crossingLead: seconds by which a boat reaches the track crossing first', async () => {
+  const { crossingLead } = await import('../src/bot-rules.js');
+  // me from (−10, 0) going +x at 2 m/s, o from (0, −10) going +y at 2 m/s: both reach (0, 0) in 5 s.
+  assert.equal(crossingLead({ x: -10, y: 0, vx: 2, vy: 0 }, { x: 0, y: -10, vx: 0, vy: 2 }), 0);
+  // o 4 m further back: she arrives 2 s later, so me leads by 2 s.
+  assert.equal(crossingLead({ x: -10, y: 0, vx: 2, vy: 0 }, { x: 0, y: -14, vx: 0, vy: 2 }), 2);
+  // Tracks diverging (crossing behind me): null.
+  assert.equal(crossingLead({ x: 10, y: 0, vx: 2, vy: 0 }, { x: 0, y: -10, vx: 0, vy: 2 }), null);
 });
