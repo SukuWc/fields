@@ -45,7 +45,8 @@ export const PINCH_TWA_DEG = 36;        // windward / astern, upwind: head up
 export const HEAD_UP_DOWNWIND_TWA_DEG = 120;
 export const DOWNWIND_CROSS_DEG = 35;  // same tack off the wind: she crosses ahead
 export const SLOW_WITHIN_S = 2.5;       // depower when the conflict is this close
-export const TACK_CHECK_S = 5;          // Rule 13 look-ahead for a planned tack
+export const TACK_CHECK_S = 7;          // Rule 13 look-ahead for a planned tack / gybe
+export const TACK_SLOW_FACTOR = 0.5;    // ... also checked at this fraction of her speed (a tack slows her)
 export const MARK_ROOM_EXTRA_M = 7;
 export const LUFF_TWA_DEG = 20;          // luff (slow) when she cannot duck
 export const CLOSING_MARGIN_S = 0.2;    // extra margin per m/s of closing speed
@@ -171,7 +172,14 @@ export function keepClearThreat(me, others, windFromDeg, opts) {
   for (const o of others) {
     const c = predictConflict(me, o, opts);
     if (!c) continue;
-    let k = keepClearAt(c.me, c.other, windFromDeg);
+    // Who keeps clear is judged on each boat's tack as it is now (straight
+    // on, her current heading), not on the turning prediction: a boat
+    // luffing or bearing away (gusts, autopilot) was predicted across the
+    // wind onto the other tack, so a starboard boat judged herself the
+    // port (keep-clear) boat and turned, and a port boat judged herself the
+    // starboard (right-of-way) boat and held on. A boat actually tacking
+    // carries rules.js's tacking flag either way.
+    let k = keepClearAt(proxyAt({ ...me, w: 0 }, c.t), proxyAt({ ...o, w: 0 }, c.t), windFromDeg);
     // Rule 18.2: an inside boat entitled to mark-room (and I am not): keep
     // clear of her rounding path whatever Section A says.
     if (o.room && !me.room) k = { rule: 'Rule 18', giveWay: 'me' };
@@ -185,8 +193,12 @@ export function keepClearThreat(me, others, windFromDeg, opts) {
 // clearance of another boat in the next TACK_CHECK_S?
 export function wouldTackInto(me, h, others, opts = {}) {
   const turned = turnedSnapshot(me, h);
+  // A tack / gybe costs speed: also with her slowed down on the new heading,
+  // so a boat coming from astern / to leeward on the other tack is seen.
+  const slow = { ...turned, vx: turned.vx * TACK_SLOW_FACTOR, vy: turned.vy * TACK_SLOW_FACTOR };
   for (const o of others) {
     if (predictConflict(turned, o, { horizon: TACK_CHECK_S, safe: AVOID_SAFE_M + 1, ...opts })) return true;
+    if (predictConflict(slow, o, { horizon: TACK_CHECK_S, safe: AVOID_SAFE_M + 1, ...opts })) return true;
   }
   return false;
 }

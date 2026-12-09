@@ -741,9 +741,9 @@ export class CourseBot {
     // 3. Keep clear.
     if (snaps.length) {
       const kc = this.keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly: recovering, ctx });
-      // Orbiting a mark: keep clear by slowing down on the orbit (never by
-      // turning back round the mark the other way).
-      if (kc !== null && this.orbiting) { this._depower = true; this.layer = 'keep-clear'; this.leg = 'orbit-slow'; }
+      // Orbiting a mark: keep clear on her tack (bear away / head up), or by
+      // slowing on the orbit if keeping clear would mean tacking back.
+      if (kc !== null && this.orbiting && kc * s < 0) { this._depower = true; this.layer = 'keep-clear'; this.leg = 'orbit-slow'; }
       else if (kc !== null) { plan = kc; this.layer = 'keep-clear'; }
       plan = this.rule13Filter(b, me, snaps, s, wind, plan);
     }
@@ -909,7 +909,12 @@ export class CourseBot {
   // her in another boat's path waits; after TACK_WAIT_MAX_S she bears away
   // to pass behind the boat in the way. Returns the TWA.
   rule13Filter(b, me, snaps, s, wind, plan) {
-    if (!(plan * s < 0 && !b.tacking && Math.abs(plan) < 90 && Math.abs(b.twa) < 90)) { this.tackWait = 0; return plan; }
+    // After her start: any tack or gybe she plans (course, rounding, orbit);
+    // before it (holding turn-backs in her box): upwind tacks only.
+    const seq = this.driver.sim && this.driver.sim.startSequence;
+    const racing = !seq || seq.hasStarted(b);
+    const turnBack = plan * s < 0 && !b.tacking && (racing || (Math.abs(plan) < 90 && Math.abs(b.twa) < 90));
+    if (!turnBack) { this.tackWait = 0; return plan; }
     if (!wouldTackInto(me, headingForTwa(plan, wind), snaps)) { this.tackWait = 0; return plan; }
     this.tackRefused++;
     this.tackWait = (this.tackWait || 0) + 1;
