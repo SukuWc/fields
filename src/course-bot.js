@@ -905,12 +905,14 @@ export class CourseBot {
       return this.twaAlongLine(line, this.holdDir, START_GYBE_TWA_DEG, wind);
     }
     const canTack = () => !wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps);
-    const choice = this.crossChoice(b, me, threat, s, wind, ctx, canTack);
+    let choice = this.crossChoice(b, me, threat, s, wind, ctx, canTack);
     // A duck she chose upwind stays an upwind duck while she bears away
     // past 90° (else the off-wind branch bore her away to 175° and gybed).
     // A lee-bow tack waits until the crossing is CROSS_TACK_WITHIN_S away
     // (tacking early left her well below the starboard boat and below the
     // layline); she holds her course until then.
+    // If the tack stops being safe while she waits, she ducks from then on.
+    if (choice === 'tack' && threat.t > CROSS_TACK_WITHIN_S && !canTack()) { this.kcChoice.kind = 'duck'; choice = 'duck'; }
     if (choice === 'tack' && threat.t > CROSS_TACK_WITHIN_S && !(this.kcChoice && this.kcChoice.fetch)) {
       this.avoiding = { kind: 'hold-to-tack', rule: threat.rule, other: threat.other.id, t: threat.t };
       this.leg = 'hold-to-tack';

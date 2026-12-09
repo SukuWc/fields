@@ -241,8 +241,8 @@ export function crossingLead(me, o) {
 
 // choice ('tack' | 'duck' | null): the give-way choice the caller made for
 // an upwind Rule 10 crossing (course-bot.js crossChoice). 'tack' tacks when
-// canTack(); 'duck' never tacks: it bears away at most DUCK_MAX_TWA_DEG and
-// slows down if that is not enough.
+// canTack(); 'duck' bears away at most DUCK_MAX_TWA_DEG, and tacks (if safe)
+// or slows down when that is not enough.
 export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false, planTwa = null, choice = null } = {}) {
   const o = threat.other;
   const rule = threat.rule;
@@ -281,7 +281,8 @@ export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () =
   const aim = sternPoint(o);
   let beta = twaToward(p, aim, windFromDeg);
   if (upwind && choice === 'tack' && canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
-  const tackOk = choice === 'duck' ? () => false : canTack;
+  // (A duck still tacks when ducking would need more than DUCK_MAX_TWA_DEG.)
+  const tackOk = canTack;
   if (upwind) {
     // Her stern is to windward of close-hauled (e.g. a boat running down
     // past her): she cannot duck it. Tack if that is safe, else luff head to
