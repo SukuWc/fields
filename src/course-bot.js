@@ -75,6 +75,10 @@ export const HOLD_GAP_DEPTH_M = 6;
 // Rule 13: after postponing a tack this long (s), bear away to pass behind
 // the boat in the way instead of waiting.
 export const TACK_WAIT_MAX_S = 3;
+export const TACK_ABORT_PAST_DEG = 25;   // bear back out of a tack until this far past head to wind
+export const TACK_ABORT_DONE_DEG = 40;   // a tack is done this far onto the new side (close-hauled)
+export const TACK_ABORT_TWA_DEG = 45;    // back onto the old tack at this TWA
+export const TACK_ABORT_HOLD_S = 4;      // then hold that tack this long
 // Layer 2 (walls): look this far ahead (s) along the planned course and turn
 // away when it comes within WALL_GUARD_M of a side wall; a blocked wall tack
 // bears away along the wall (WALL_ALONG_TWA_DEG).
@@ -750,6 +754,7 @@ export class CourseBot {
       if (kc !== null && this.orbiting && kc * s < 0) { this._depower = true; this.layer = 'keep-clear'; this.leg = 'orbit-slow'; }
       else if (kc !== null) { plan = kc; this.layer = 'keep-clear'; }
       plan = this.rule13Filter(b, me, snaps, s, wind, plan);
+      plan = this.tackAbortStep(b, me, snaps, s, wind, plan);
     }
     // 2. Walls.
     const w = this.wallStep(sim, b, me, snaps, s, wind, plan);
@@ -917,7 +922,15 @@ export class CourseBot {
     // before it (holding turn-backs in her box): upwind tacks only.
     const seq = this.driver.sim && this.driver.sim.startSequence;
     const racing = !seq || seq.hasStarted(b);
+    // (Before it, also tacks up from a broad reach, or every turn, made the
+    // 'boxes' / mirrored sweep variants much worse: corners, mark touches.)
     const turnBack = plan * s < 0 && !b.tacking && (racing || (Math.abs(plan) < 90 && Math.abs(b.twa) < 90));
+    // Just backed out of a tack (tackAbortStep): stay on this tack a while.
+    if (this.abortHold && this.steps < this.abortHold.until && this.abortHold.side === s && plan * s < 0
+      && !(this.driver.sim && this.nearMark(this.driver.sim, b))) {
+      this.tackRefused++;
+      return s * Math.max(Math.abs(plan), TACK_ABORT_TWA_DEG);
+    }
     if (!turnBack) { this.tackWait = 0; return plan; }
     if (!wouldTackInto(me, headingForTwa(plan, wind), snaps)) { this.tackWait = 0; return plan; }
     this.tackRefused++;
@@ -925,6 +938,49 @@ export class CourseBot {
     let out = s * Math.abs(plan);
     if (this.tackWait > TACK_WAIT_MAX_S * 30) out = s * Math.max(Math.abs(plan), UPWIND_VMG_DEG + 25);
     return out;
+  }
+
+  // Tack abort. A tack she started when the way looked clear can find a
+  // boat in the way a moment later (a gust, a boat speeding up). Until she
+  // is TACK_ABORT_PAST_DEG past head to wind she bears back onto the tack
+  // she came from (keeping or regaining her rights there) instead of
+  // completing the tack in front of her; then holds that tack for
+  // TACK_ABORT_HOLD_S (abortHold) so she does not turn straight back.
+  // Her own state only: her turn, her tack, what she sees of the others.
+  tackAbortStep(b, me, snaps, s, wind, plan) {
+    const twa = Math.abs(b.twa);
+    // Track her own tack: from the step she turns up for the other side.
+    if (this.turnFrom === undefined) this.turnFrom = null;
+    if (this.turnFrom === null) {
+      if (plan * s < 0 && twa < 90 && Math.abs(plan) < 90) this.turnFrom = s;
+    } else if (s !== this.turnFrom ? twa >= TACK_ABORT_DONE_DEG : plan * s >= 0) {
+      this.turnFrom = null;
+    }
+    if (this.turnFrom === null || s === this.turnFrom || twa > TACK_ABORT_PAST_DEG) return plan;
+    // Not by a mark: backing out of a rounding tack sails her into it.
+    if (this.driver.sim && this.nearMark(this.driver.sim, b)) return plan;
+    // Past head to wind on the new tack: would finishing it put her in a
+    // boat's way?
+    const onto = headingForTwa(s * UPWIND_VMG_DEG, wind);
+    // A boat on the other tack in her way on the new one (she would be
+    // the keep-clear boat), and going back runs into nobody she would not
+    // meet anyway (e.g. not a keep-clear tack away from the boat she was
+    // avoiding).
+    const back = headingForTwa(-s * TACK_ABORT_TWA_DEG, wind);
+    let inWay = false;
+    for (const o of snaps) {
+      const newC = wouldTackInto(me, onto, [o]);
+      const backC = wouldTackInto(me, back, [o]);
+      if (backC && !newC) return plan;
+      if (newC && headingTwa(o.hull_angle, wind) * s < 0) inWay = true;
+    }
+    if (!inWay) return plan;
+    this.tackAborts = (this.tackAborts || 0) + 1;
+    this.abortHold = { side: this.turnFrom, until: this.steps + TACK_ABORT_HOLD_S * 30 };
+    this.turnFrom = null;
+    this.layer = 'keep-clear'; this.leg = 'tack-abort';
+    this._depower = true;
+    return -s * TACK_ABORT_TWA_DEG;
   }
 
   // Layer 2: walls. If the planned course would bring her within
@@ -1283,4 +1339,14 @@ export function setupBotRules(sim, L = BOT_RULES_LAYOUT) {
   const results = new RaceResults(course);
   const bots = boats.map((boat, i) => new CourseBot(boat, { sim, ...L.bots[i] }));
   return { boats, marks: [windward, fp, fb, sp, rc], course, results, line, seq, bots };
+}
+
+// Signed TWA (+ = port) of heading h (rad), wind from windFromDeg: the
+// inverse of headingForTwa.
+export function headingTwa(h, windFromDeg) {
+  const c = DMath.atan2(-DMath.cos(h), DMath.sin(h)) * DEG;
+  let d = (windFromDeg - c) % 360;
+  if (d > 180) d -= 360;
+  if (d <= -180) d += 360;
+  return d;
 }

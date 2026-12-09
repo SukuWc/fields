@@ -212,3 +212,40 @@ test('Rule 10 crossing: a luffing / bearing-away starboard boat still holds righ
     assert.ok(t && t.rule === 'Rule 10', `port keeps clear under Rule 10 (turn rate ${w})`);
   }
 });
+
+test('tack abort: just past head to wind, a starboard boat now in the way -> bear back onto the old tack and hold it', async () => {
+  const { CourseBot } = await import('../src/course-bot.js');
+  // She has just come through head to wind onto port (TWA +10), tacking
+  // from starboard; a starboard boat would cross her port close-hauled
+  // course in 4 s.
+  const h50 = headingForTwa(50, WIND);
+  const at = { x: Math.sin(h50) * 2 * 4, y: -Math.cos(h50) * 2 * 4 };
+  const me = snapshot({ ...boat('me', 0, 0, 10, 2), tacking: true, tackingOnto: 'port' });
+  const stbd = snapshot(meeting('s', -50, 4, 2, at));
+  const self = { turnFrom: -1, steps: 100, tackRefused: 0, driver: { sim: null } };
+  const out = CourseBot.prototype.tackAbortStep.call(self, { twa: 10 }, me, [stbd], 1, WIND, 50);
+  assert.ok(out < 0, `bears back onto starboard (plan ${out})`);
+  assert.equal(self.leg, 'tack-abort');
+  assert.ok(self.abortHold && self.abortHold.side === -1, 'holds starboard');
+  // Back on starboard, a plan to tack again is held off while abortHold lasts.
+  const me2 = snapshot(boat('me', 0, 0, -45, 1.5));
+  const held = CourseBot.prototype.rule13Filter.call(self, { twa: -45, tacking: false }, me2, [], -1, WIND, 50);
+  assert.ok(held < 0, `no straight tack back (plan ${held})`);
+  // No boat in the way: the tack goes on.
+  const free = { turnFrom: -1, steps: 100, tackRefused: 0, driver: { sim: null } };
+  assert.equal(CourseBot.prototype.tackAbortStep.call(free, { twa: 10 }, me, [], 1, WIND, 50), 50);
+});
+
+test('headingTwa inverts headingForTwa', async () => {
+  const { headingTwa } = await import('../src/course-bot.js');
+  for (const a of [-150, -50, -5, 10, 45, 120, 179]) assert.ok(Math.abs(headingTwa(headingForTwa(a, WIND), WIND) - a) < 1e-6, String(a));
+});
+
+test('Rule 13 check: a boat mid-tack is checked straight on along the new heading, with a closing-speed margin', () => {
+  // Turning fast (w) mid-tack: the check must not predict her turning on.
+  const h50 = headingForTwa(50, WIND);
+  const at = { x: Math.sin(h50) * 2 * 4, y: -Math.cos(h50) * 2 * 4 };
+  const me = { ...snapshot(boat('me', 0, 0, -5, 2)), w: -1.0 };
+  const stbd = snapshot(meeting('s', -50, 4, 3, at));
+  assert.equal(wouldTackInto(me, h50, [stbd]), true, 'tack onto port in front of a starboard boat refused');
+});

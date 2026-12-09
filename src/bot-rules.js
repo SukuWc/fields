@@ -46,7 +46,8 @@ export const HEAD_UP_DOWNWIND_TWA_DEG = 120;
 export const DOWNWIND_CROSS_DEG = 35;  // same tack off the wind: she crosses ahead
 export const SLOW_WITHIN_S = 2.5;       // depower when the conflict is this close
 export const TACK_CHECK_S = 7;          // Rule 13 look-ahead for a planned tack / gybe
-export const TACK_SLOW_FACTOR = 0.5;    // ... also checked at this fraction of her speed (a tack slows her)
+export const TACK_SLOW_FACTOR = 0.5;
+export const TACK_EXTRA_SAFE_M = 1;     // ... with this much more clearance than keeping clear wants    // ... also checked at this fraction of her speed (a tack slows her)
 export const MARK_ROOM_EXTRA_M = 7;
 export const LUFF_TWA_DEG = 20;          // luff (slow) when she cannot duck
 export const CLOSING_MARGIN_S = 0.2;    // extra margin per m/s of closing speed
@@ -192,13 +193,19 @@ export function keepClearThreat(me, others, windFromDeg, opts) {
 // Rule 13: would a tack / gybe onto heading h bring her within the safe
 // clearance of another boat in the next TACK_CHECK_S?
 export function wouldTackInto(me, h, others, opts = {}) {
-  const turned = turnedSnapshot(me, h);
+  // Straight on along h once round (w 0): a boat checked mid-tack carries
+  // her turn rate, which would be predicted on past the new heading.
+  const turned = { ...turnedSnapshot(me, h), w: 0 };
   // A tack / gybe costs speed: also with her slowed down on the new heading,
   // so a boat coming from astern / to leeward on the other tack is seen.
   const slow = { ...turned, vx: turned.vx * TACK_SLOW_FACTOR, vy: turned.vy * TACK_SLOW_FACTOR };
   for (const o of others) {
-    if (predictConflict(turned, o, { horizon: TACK_CHECK_S, safe: AVOID_SAFE_M + 1, ...opts })) return true;
-    if (predictConflict(slow, o, { horizon: TACK_CHECK_S, safe: AVOID_SAFE_M + 1, ...opts })) return true;
+    // The margin grows with the closing speed (safeMargin), as for keeping
+    // clear: a fixed margin let a tack through that keep-clear then judged
+    // a conflict a moment later (fast boat in a gust).
+    const safe = opts.safe !== undefined ? opts.safe : safeMargin(turned, o, AVOID_SAFE_M + TACK_EXTRA_SAFE_M);
+    if (predictConflict(turned, o, { horizon: TACK_CHECK_S, ...opts, safe })) return true;
+    if (predictConflict(slow, o, { horizon: TACK_CHECK_S, ...opts, safe })) return true;
   }
   return false;
 }
