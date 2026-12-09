@@ -557,7 +557,11 @@ export class CourseBot {
       if (this.missedLine) {
         this.startPhase = 'return';
         this.missedLines = (this.missedLines || 0) + 1;
-        this.sailTo(sim, b, this.linePoint(line, 0, START_MISSED_DEPTH_M));
+        // Outside a line end: straight back down outside it (not across the
+        // end mark); between the ends: to below the middle.
+        const rel = line.along(p) - line.len / 2;
+        const u = Math.abs(rel) > line.len / 2 - 2 ? Math.sign(rel) * (line.len / 2 + 4) : 0;
+        this.sailTo(sim, b, this.linePoint(line, u, START_MISSED_DEPTH_M));
         this.leg = 'start-missed';
         return;
       }

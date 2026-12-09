@@ -199,3 +199,16 @@ test('scenario 28: bot decisions do not depend on the order the bots are process
   const d = a.findIndex((t, i) => t !== b[i]);
   assert.equal(d, -1, `first difference at ${d} s: ${a[d]} vs ${b[d]}`);
 });
+
+test('Rule 10 crossing: a luffing / bearing-away starboard boat still holds right of way; the port boat keeps clear', () => {
+  // Starboard boat heading up in a gust (turn rate toward the wind) and the
+  // port boat bearing away: the turning prediction would carry both across
+  // the wind; who keeps clear must still be judged on their tacks now.
+  for (const w of [-0.8, -0.4, 0.4, 0.8]) {
+    const stbd = snapshot(meeting('s', -50, 3), { w });
+    const port = snapshot(meeting('p', 50, 3));
+    assert.equal(keepClearThreat(stbd, [port], WIND), null, `starboard holds (turn rate ${w})`);
+    const t = keepClearThreat(port, [stbd], WIND);
+    assert.ok(t && t.rule === 'Rule 10', `port keeps clear under Rule 10 (turn rate ${w})`);
+  }
+});
