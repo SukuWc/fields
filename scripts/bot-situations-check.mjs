@@ -19,6 +19,7 @@ import { SITUATIONS, situationByIndex } from '../src/bot-situations.js';
 const DT = 1 / 30;
 export const RUN_S = 60;
 const WINDOW_AFTER_CLOSEST_S = 8;
+export const CLOSEST_SEARCH_S = 20;
 export const DUCK_TWA_DEG = 55;      // port bore away beyond this: she ducked
 export const STBD_HOLD_DEG = 15;     // starboard keeps her course to within this
 
@@ -67,9 +68,9 @@ export function runSituation(index, { mode = 'dev', seed = 1 } = {}) {
     if (t0 === null) t0 = sim.time ?? 0;
   }
   // Encounter window: up to WINDOW_AFTER_CLOSEST_S after the closest approach
-  // (searched in the first 40 s).
+  // (searched in the first CLOSEST_SEARCH_S: the crossing, not a later meeting at the mark).
   let ci = 0;
-  for (let i = 1; i < Math.min(rows.length, 40 * 30); i++) if (rows[i].gap < rows[ci].gap) ci = i;
+  for (let i = 1; i < Math.min(rows.length, CLOSEST_SEARCH_S * 30); i++) if (rows[i].gap < rows[ci].gap) ci = i;
   const tClosest = rows[ci].t;
   const tEnd = tClosest + WINDOW_AFTER_CLOSEST_S;
   const win = rows.filter((r) => r.t <= tEnd);

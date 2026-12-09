@@ -211,7 +211,7 @@ export function wouldTackInto(me, h, others, opts = {}) {
 }
 
 // Signed TWA of the direction from p to t (+ = port tack toward it).
-function twaToward(p, t, windFromDeg) {
+export function twaToward(p, t, windFromDeg) {
   const h = DMath.atan2(t.x - p.x, -(t.y - p.y));
   return wrap180(windFromDeg - h * DEG + 90);
 }
@@ -226,7 +226,24 @@ export function sternPoint(o, behind = DUCK_BEHIND_M) {
 // What to do about a threat: { twa, aim, depower, tack, kind }.
 // s: current tack (+1 port, −1 starboard); upwind: on a beat (|TWA| < 90).
 // canTack(): Rule 13 check for a tack onto the other side.
-export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false, planTwa = null } = {}) {
+// Upwind port / starboard: seconds by which `me` reaches the point where
+// the two straight tracks cross before `o` does (negative: after her), or
+// null when the tracks do not cross ahead of both.
+export function crossingLead(me, o) {
+  const det = me.vx * (-o.vy) - me.vy * (-o.vx);
+  if (Math.abs(det) < 1e-6) return null;
+  const rx = o.x - me.x, ry = o.y - me.y;
+  const tMe = (rx * (-o.vy) - ry * (-o.vx)) / det;
+  const tO = (me.vx * ry - me.vy * rx) / det;
+  if (!(tMe >= 0) || !(tO >= 0)) return null;
+  return tO - tMe;
+}
+
+// choice ('tack' | 'duck' | null): the give-way choice the caller made for
+// an upwind Rule 10 crossing (course-bot.js crossChoice). 'tack' tacks when
+// canTack(); 'duck' never tacks: it bears away at most DUCK_MAX_TWA_DEG and
+// slows down if that is not enough.
+export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false, planTwa = null, choice = null } = {}) {
   const o = threat.other;
   const rule = threat.rule;
   // Rule 18.2 (outside, in the zone): head up / slow down / round wide (her
@@ -263,19 +280,21 @@ export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () =
   // Rule 10 / 13 / both keep clear: pass behind her.
   const aim = sternPoint(o);
   let beta = twaToward(p, aim, windFromDeg);
+  if (upwind && choice === 'tack' && canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
+  const tackOk = choice === 'duck' ? () => false : canTack;
   if (upwind) {
     // Her stern is to windward of close-hauled (e.g. a boat running down
     // past her): she cannot duck it. Tack if that is safe, else luff head to
     // wind and slow down so the other boat passes ahead.
     const sb = s * beta;
     if ((sb >= 0 && sb < 50) || (sb < 0 && Math.abs(beta) < 90)) {
-      if (canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
+      if (tackOk()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
       return { kind: rule === 'Rule 13' ? 'avoid-13' : rule === 'Rule 18' ? 'avoid-18' : 'avoid-10', twa: s * LUFF_TWA_DEG, aim, depower: true, tack: false };
     }
     // Stay on this tack, never above close-hauled.
     let mag = s * beta > 0 ? Math.abs(beta) : 180;
     if (mag > DUCK_MAX_TWA_DEG) {
-      if (canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
+      if (tackOk()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
       mag = DUCK_MAX_TWA_DEG;
     }
     mag = Math.max(mag, 50);

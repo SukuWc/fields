@@ -46,7 +46,7 @@ import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
 import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M } from './rules.js';
 import { racingBoats } from './finish-ghost.js';
-import { snapshot, keepClearThreat, avoidAction, wouldTackInto, markRoomOffset, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S } from './bot-rules.js';
+import { snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S } from './bot-rules.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
 export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
@@ -75,6 +75,10 @@ export const HOLD_GAP_DEPTH_M = 6;
 // Rule 13: after postponing a tack this long (s), bear away to pass behind
 // the boat in the way instead of waiting.
 export const TACK_WAIT_MAX_S = 3;
+export const CROSS_LEE_BOW_LEAD_S = 1;     // port reaches the crossing this much before starboard: tack onto her lee bow
+export const CROSS_LAYLINE_NEAR_DEG = 8;   // ... or within this of the starboard layline to the mark: tack
+export const CROSS_CHOICE_HOLD_S = 3;
+export const CROSS_TACK_WITHIN_S = 3;      // ... and tacks when the predicted conflict is this close      // the choice holds this long after the threat was last seen
 export const TACK_ABORT_PAST_DEG = 25;   // bear back out of a tack until this far past head to wind
 export const TACK_ABORT_DONE_DEG = 40;   // a tack is done this far onto the new side (close-hauled)
 export const TACK_ABORT_TWA_DEG = 45;    // back onto the old tack at this TWA
@@ -900,11 +904,20 @@ export class CourseBot {
       if (threat.t <= SLOW_WITHIN_S) this._depower = true;
       return this.twaAlongLine(line, this.holdDir, START_GYBE_TWA_DEG, wind);
     }
-    const upwind = Math.abs(b.twa) < 90;
-    const act = avoidAction(me, threat, s, wind, {
-      upwind, planTwa: plan,
-      canTack: () => !wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps),
-    });
+    const canTack = () => !wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps);
+    const choice = this.crossChoice(b, me, threat, s, wind, ctx, canTack);
+    // A duck she chose upwind stays an upwind duck while she bears away
+    // past 90° (else the off-wind branch bore her away to 175° and gybed).
+    // A lee-bow tack waits until the crossing is CROSS_TACK_WITHIN_S away
+    // (tacking early left her well below the starboard boat and below the
+    // layline); she holds her course until then.
+    if (choice === 'tack' && threat.t > CROSS_TACK_WITHIN_S && !(this.kcChoice && this.kcChoice.fetch)) {
+      this.avoiding = { kind: 'hold-to-tack', rule: threat.rule, other: threat.other.id, t: threat.t };
+      this.leg = 'hold-to-tack';
+      return null;
+    }
+    const upwind = Math.abs(b.twa) < 90 || choice === 'duck';
+    const act = avoidAction(me, threat, s, wind, { upwind, planTwa: plan, canTack, choice });
     this.avoiding = { kind: act.kind, rule: threat.rule, other: threat.other.id, t: threat.t };
     this.avoidCount++;
     this.aim = act.aim;
@@ -912,6 +925,43 @@ export class CourseBot {
     if (act.tack) { this.tacks++; this.reason = 'keep clear'; }
     if (act.depower) this._depower = true;
     return act.twa;
+  }
+
+  // Upwind port / starboard give-way choice for the port boat (Rule 10,
+  // she is on port, the other boat on starboard), from what she sees:
+  //   tack: the Rule 13 check says a tack is safe and either she reaches the
+  //         crossing more than CROSS_LEE_BOW_LEAD_S before the starboard
+  //         boat (just short of crossing: she tacks onto her lee bow, clear
+  //         ahead and to leeward), or she is near or past the starboard
+  //         layline to the windward mark (the tack fetches it);
+  //   duck: otherwise (level or behind): bear away astern, at most
+  //         DUCK_MAX_TWA_DEG, slowing if that is not enough.
+  // (Crossing ahead with a safe margin raises no threat at all.) The choice
+  // is kept for the encounter (CROSS_CHOICE_HOLD_S after she last saw the
+  // threat) so it does not flip. Returns 'tack' | 'duck' | null.
+  crossChoice(b, me, threat, s, wind, ctx, canTack) {
+    const o = threat.other;
+    if (threat.rule !== 'Rule 10' || s <= 0 || headingTwa(o.hull_angle, wind) >= 0) return null;
+    const c = this.kcChoice;
+    if (c && c.other === o.id && this.steps <= c.until) {
+      c.until = this.steps + CROSS_CHOICE_HOLD_S * 30;
+      return c.kind;
+    }
+    if (Math.abs(b.twa) >= 90) return null;
+    let kind = 'duck';
+    let fetch = false;
+    if (canTack()) {
+      const lead = crossingLead(me, o);
+      if (ctx && ctx.mark) {
+        const tm = twaToward({ x: me.x, y: me.y }, ctx.mark, wind);
+        fetch = tm < 0 && -tm >= UPWIND_VMG_DEG - CROSS_LAYLINE_NEAR_DEG && -tm < 90;
+      }
+      if (fetch || (lead !== null && lead > CROSS_LEE_BOW_LEAD_S)) kind = 'tack';
+    }
+    this.kcChoice = { other: o.id, kind, fetch: kind === 'tack' && fetch, until: this.steps + CROSS_CHOICE_HOLD_S * 30 };
+    this.crossChoices = this.crossChoices || {};
+    this.crossChoices[kind] = (this.crossChoices[kind] || 0) + 1;
+    return kind;
   }
 
   // Rule 13: a planned tack (upwind, onto the other side) that would put
