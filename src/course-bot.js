@@ -84,8 +84,10 @@ export const CROSS_SOLO_RADIUS_M = 30;     // the choice only when no third boat
 // Path planner (bot-path.js): this.path / this.pathTack are planned and drawn
 // every step. PATH_FOLLOW: steer along a detour on the path and take a
 // course-level upwind tack when the post-tack path is PATH_TACK_HYST_M
-// shorter; off until it measures no worse than the M4 baseline.
-export const PATH_FOLLOW = false;
+// shorter. The comparison and the following use the path without the Rule 10
+// zones of boats the crossing choice decides about (pathCmp); the drawn path
+// keeps them. Measured no worse than the M4 baseline (README), so on.
+export const PATH_FOLLOW = true;
 export const PATH_LOOKAHEAD_M = 8;
 // Zone steering (zoneStep): on only in a crowd (at least ZONE_CROWD_N other
 // boats within CROSS_SOLO_RADIUS_M; one-on-one the crossing choice decides).
@@ -553,7 +555,7 @@ export class CourseBot {
     if (kind === 'upwind') {
       let why = null;
       if (shouldTackUpwind(s, beta)) why = 'layline';
-      else if (PATH_FOLLOW && this.path && this.pathTack && this.path.s === s && this.pathTack.eff < this.path.eff - PATH_TACK_HYST_M) why = 'shorter path';
+      else if (PATH_FOLLOW && this.pathCmp && this.pathCmpTack && this.pathCmp.s === s && this.pathCmpTack.eff < this.pathCmp.eff - PATH_TACK_HYST_M) why = 'shorter path';
       else if (this.sideWallAhead(sim, b, s, f)) why = 'side wall';
       else if (this.endWallAhead(sim, b, f, true)) {
         const ahead = (aim.x - p.x) * f.ux + (aim.y - p.y) * f.uy;
@@ -566,7 +568,7 @@ export class CourseBot {
       }
       // Along a detour of the planned path (on this tack, never above
       // close-hauled).
-      if (PATH_FOLLOW && !why && this.path && this.path.detours > 0 && this.path.s === s) {
+      if (PATH_FOLLOW && !why && this.pathCmp && this.pathCmp.detours > 0 && this.pathCmp.s === s) {
         const la = this.pathLookahead(p);
         const t = la ? twaToward(p, la, wind) : null;
         if (t !== null && s * t > 0 && Math.abs(t) >= UPWIND_VMG_DEG && Math.abs(t) <= 150) { this.set(t); return; }
@@ -1046,17 +1048,28 @@ export class CourseBot {
 
   planPaths(sim, b, me, s, wind) {
     const aim = this.strategicAim;
-    if (!aim || this.stopped || !Number.isFinite(aim.x)) { this.path = null; this.pathTack = null; return; }
+    if (!aim || this.stopped || !Number.isFinite(aim.x)) { this.path = null; this.pathTack = null; this.pathCmp = null; this.pathCmpTack = null; return; }
     const opts = { vmgDeg: UPWIND_VMG_DEG, wallMarginM: WALL_MARGIN_M };
-    this.path = planPath({ x: me.x, y: me.y }, aim, wind, s, this.zones, sim.map, opts);
-    this.pathTack = this.path.upwind && Math.abs(b.twa) < 90 ? planPath({ x: me.x, y: me.y }, aim, wind, -s, this.zones, sim.map, opts) : null;
+    const p = { x: me.x, y: me.y };
+    const beating = Math.abs(b.twa) < 90;
+    this.path = planPath(p, aim, wind, s, this.zones, sim.map, opts);
+    this.pathTack = this.path.upwind && beating ? planPath(p, aim, wind, -s, this.zones, sim.map, opts) : null;
     // The tack now is on top of the post-tack path's own tacks.
     if (this.pathTack) { this.pathTack.tacks++; this.pathTack.eff += PATH_TACK_COST_M; }
+    // Tack comparison: without the zones of boats the crossing choice
+    // (crossChoice: cross / duck / lee-bow) decides about, so that choice,
+    // not the length of the detour round her, picks the tack. The drawn
+    // path keeps them.
+    const cz = this.zones.filter((z) => !(z.kind === 'row' && z.rule === 'Rule 10' && s > 0));
+    if (cz.length === this.zones.length) { this.pathCmp = this.path; this.pathCmpTack = this.pathTack; return; }
+    this.pathCmp = planPath(p, aim, wind, s, cz, sim.map, opts);
+    this.pathCmpTack = this.pathCmp.upwind && beating ? planPath(p, aim, wind, -s, cz, sim.map, opts) : null;
+    if (this.pathCmpTack) { this.pathCmpTack.tacks++; this.pathCmpTack.eff += PATH_TACK_COST_M; }
   }
 
   // PATH_FOLLOW: point PATH_LOOKAHEAD_M along the planned path, or null.
   pathLookahead(p) {
-    const pts = this.path && this.path.pts;
+    const pts = this.pathCmp && this.pathCmp.pts;
     if (!pts || pts.length < 2) return null;
     let left = PATH_LOOKAHEAD_M;
     for (let i = 1; i < pts.length; i++) {

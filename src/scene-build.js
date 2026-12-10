@@ -258,7 +258,9 @@ export function botAimGuides(boats, view) {
       }
     };
     drawPath(b.pth, b.pl, false);
-    drawPath(b.ptk, b.ptl, true);
+    // The path after tacking now only while it is within 20% of the current one (less clutter).
+    if (Number.isFinite(b.pl) && Number.isFinite(b.ptl) && b.ptl <= b.pl * 1.2) drawPath(b.ptk, b.ptl, true);
+    else if (!Number.isFinite(b.pl)) drawPath(b.ptk, b.ptl, true);
     // Waypoint reason (e.g. 'duck', 'lee-bow') under the ring.
     if (typeof b.wpr === 'string' && b.wpr) out.push({ type: 'label', badge: true, x: ax, y: ay + r + 1.4, lines: [{ text: b.wpr, role: 'markno', id: 'botwp' + i }] });
     const dash = (x1, y1, x2, y2, from, to, opacity) => {
