@@ -11,9 +11,11 @@ import { SITUATIONS, situationByIndex, situationBoats } from '../src/bot-situati
 import { buildScenarios } from '../src/scenarios.js';
 import { runSituation, STBD_HOLD_DEG } from '../scripts/bot-situations-check.mjs';
 
-// Every situation's give-way choice is asserted (course-bot.js crossChoice:
-// tack onto the lee bow when just short of crossing or near the starboard
-// layline, else duck). Add an index here to report a choice without asserting it.
+// Every situation's give-way choice is asserted: cross when well ahead, else the
+// shorter of her two paths (course-bot.js planPaths: the tight wrap astern of
+// the zone on this tack, or the path after tacking now plus the tack's cost,
+// when Rule 13 allows). Level and behind crossings were 'duck' before the
+// path-based choice; the wrap round the whole zone is now the longer path. Add an index here to report a choice without asserting it.
 const KNOWN_CHOICE_GAPS = new Set([]);
 
 test('situations 29+ are appended after scenario 28 and have a title and description', () => {

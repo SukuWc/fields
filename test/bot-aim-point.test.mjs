@@ -86,8 +86,8 @@ check('Dev TOML text shows bot_aim_point = true', /(^|\n)bot_aim_point = true/.t
   check('only the bot boat gets guides (all in boat 0 colour)', on.every((g) => g.color === boatColor(0)));
   const ring = on.filter((g) => Math.hypot(g.x1 - 10, g.y1) < 1.61 && Math.hypot(g.x2 - 10, g.y2) < 1.61);
   check('crosshair ring around the aim', ring.length >= 16, String(ring.length));
-  const dash = on.filter((g) => Math.abs(g.y1) < 1e-9 && Math.abs(g.y2) < 1e-9 && g.x1 >= 0 && g.x2 <= 10 - 1.6 + 1e-9);
-  check('dashed line from boat toward the aim stops at the ring', dash.length >= 3, String(dash.length));
+  const line = on.filter((g) => Math.abs(g.y1) < 1e-9 && Math.abs(g.y2) < 1e-9 && g.x1 >= 0 && g.x1 <= 7 && g.x2 <= 7);
+  check('no straight line from the boat to the aim (the path is the line)', line.length === 0, String(line.length));
   const second = botAimGuides([{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 0, y: 0, aim: [3, 3] }], {});
   check('bot in second slot uses its own colour', second.length > 0 && second.every((g) => g.color === boatColor(1)));
   const c = core(26);
@@ -97,28 +97,19 @@ check('Dev TOML text shows bot_aim_point = true', /(^|\n)bot_aim_point = true/.t
   check('buildGuides includes the overlay only when on', g1.length > g0.length, `${g1.length} vs ${g0.length}`);
 }
 
-// --- strategic aim / tactical waypoint split ---
+// --- one aim, no tactical waypoint ---
 {
   const c = core(26);
   FRAME(c);
   const bot = c.sim.raceBots[0];
-  const sa = bot.strategicPoint();
-  check('strategic aim set by the course logic', sa && Number.isFinite(sa.x), JSON.stringify(sa));
-  bot.setTactical({ x: sa.x + 7, y: sa.y - 3 }, 'duck', 'x');
-  check('tactical waypoint: steers for it', bot.aimPoint().x === sa.x + 7 && bot.steerAim().y === sa.y - 3);
-  check('tactical waypoint: strategic aim kept', bot.strategicPoint() === sa);
-  for (let k = 0; k < 3; k++) c.tick({ dt: 1 / 30, held: [], present: false });
-  // The course logic rewrote the aim, which clears the waypoint.
-  check('a new strategic aim clears the waypoint', !bot.tactical || bot.tactical.reason !== 'duck', JSON.stringify(bot.tactical));
-  bot.setTactical(null, 'avoid-10-bear', 'x');
-  check('heading-only keep clear: no aim point', bot.aimPoint() === null && bot.tacticalPoint() === null);
+  check('strategic aim set by the course logic', bot.aimPoint() && Number.isFinite(bot.aimPoint().x), JSON.stringify(bot.aimPoint()));
+  check('no tactical waypoint machinery', bot.setTactical === undefined && bot.tacticalPoint === undefined && bot.strategicPoint === undefined);
+  const st = FRAME(c);
+  check('scene state: no sa / wpr', st.boats.every((b) => b.sa === undefined && b.wpr === undefined));
   bot.aim = { x: 1, y: 2 };
-  check('aim write: strategic, waypoint cleared', bot.tactical === null && bot.aimPoint().x === 1);
+  check('aim write', bot.aimPoint().x === 1 && bot.steerAim().y === 2);
   const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], sa: [0, 20], wpr: 'duck' }], {});
-  const dia = g.filter((q) => Math.hypot(q.x1, q.y1 - 20) < 1.61 && Math.hypot(q.x2, q.y2 - 20) < 1.61);
-  check('strategic aim diamond drawn while a waypoint is set', dia.length === 4, String(dia.length));
-  const lab = g.filter((q) => q.type === 'label');
-  check('waypoint reason label drawn', lab.length === 1 && lab[0].lines[0].text === 'duck', JSON.stringify(lab));
+  check('old sa / wpr fields draw nothing (no diamond, no label)', g.every((q) => q.type === 'guide') && !g.some((q) => Math.hypot(q.x1, q.y1 - 20) < 1.61));
 }
 
 process.exitCode = failed ? 1 : 0;

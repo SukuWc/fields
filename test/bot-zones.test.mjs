@@ -63,17 +63,13 @@ test('debug draw: one dashed capsule outline per zone', () => {
   assert.equal(outline.filter((q) => Math.abs(q.y1) < 1e-9 && Math.abs(q.y2) < 1e-9).length, 0);
 });
 
-test('aim lines: boat to waypoint, waypoint to strategic aim; diamond fully visible', () => {
+test('no aim lines: neither boat to aim nor a second line, no diamond', () => {
   const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], sa: [10, 20], wpr: 'duck' }], {});
-  const second = g.filter((q) => q.type === 'guide' && Math.abs(q.x1 - 10) < 1e-6 && Math.abs(q.x2 - 10) < 1e-6 && q.y1 > 1.5 && q.y2 < 18.5 && q.y2 > q.y1);
-  assert.ok(second.length >= 3, String(second.length));
-  const dia = g.filter((q) => q.type === 'guide' && Math.abs(Math.hypot(q.x1 - 10, q.y1 - 20) - 1.6) < 0.01);
-  assert.ok(dia.length >= 4 && dia.every((q) => q.opacity >= 0.95), JSON.stringify(dia.map((q) => q.opacity)));
-  // No waypoint: no second line (the ring is symmetric about y = 0).
+  assert.equal(g.filter((q) => q.type === 'label').length, 0);
   const none = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0] }], {});
-  const up = none.filter((q) => q.y1 > 3), down = none.filter((q) => q.y1 < -3);
-  assert.equal(up.length, 0);
-  assert.equal(down.length, 0);
+  // Only the ring and its ticks: nothing but around the aim (10, 0).
+  assert.ok(none.every((q) => Math.hypot(q.x1 - 10, q.y1) <= 2.7 && Math.hypot(q.x2 - 10, q.y2) <= 2.7));
+  assert.ok(g.every((q) => Math.hypot(q.x1 - 10, q.y1) <= 2.7 && Math.hypot(q.x2 - 10, q.y2) <= 2.7));
 });
 
 test('tapered row zone: 4 m at the boat, 6 m ahead, not speed dependent', () => {

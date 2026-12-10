@@ -1,4 +1,4 @@
-// Path planner (bot-path.js): zig-zag base path, avoidance detours, the
+// Path planner (bot-path.js): zig-zag base path, tight zone wrap, the
 // post-tack comparison and determinism; debug draw labels.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,11 +37,11 @@ test('reach / run: straight at the aim', () => {
   assert.equal(r.tacks, 0);
 });
 
-test('avoidance: the detour stays clear of the zone, sailable and smooth', () => {
+test('avoidance: the path wraps the zone tightly, sailable and smooth', () => {
   // Starboard boat at (12, -19) on starboard (heading up-left at 2.7 m/s).
   const v = { vx: -2.7 * Math.sin(50 * Math.PI / 180), vy: 2.7 * Math.cos(50 * Math.PI / 180) };
   const z = { kind: 'row', rule: 'Rule 10', other: 'o', x: 12, y: -19, ...v, r: 4, r2: 6 };
-  const r = planPath({ x: -20, y: -19 }, { x: 5, y: 55 }, WIND, 1, [z], map, { vmgDeg: 50, wallMarginM: 9 });
+  const r = planPath({ x: -8, y: -19 }, { x: 5, y: 55 }, WIND, 1, [z], map, { vmgDeg: 50, wallMarginM: 9 });
   assert.equal(r.detours, 1);
   assert.equal(r.blocked, false);
   const cap = zoneCapsule(z);
@@ -50,9 +50,10 @@ test('avoidance: the detour stays clear of the zone, sailable and smooth', () =>
     const p = { x: r.pts[i - 1].x + (r.pts[i].x - r.pts[i - 1].x) * k / 20, y: r.pts[i - 1].y + (r.pts[i].y - r.pts[i - 1].y) * k / 20 };
     mn = Math.min(mn, capsuleOutside(p, cap));
   }
-  assert.ok(mn >= PATH_CLEAR_M - 0.2, String(mn));
-  // Never inside the no-go angle; heading steps along the detour (before the
-  // first tack corner) stay small.
+  // Outside the zone, and hugging it: about PATH_CLEAR_M, not metres more.
+  assert.ok(mn >= PATH_CLEAR_M - 0.1, String(mn));
+  assert.ok(mn <= PATH_CLEAR_M + 0.8, String(mn));
+  // Never inside the no-go angle (any leg), heading steps small along the wrap.
   let prev = null, maxJump = 0;
   for (let i = 1; i < r.pts.length; i++) {
     const dx = r.pts[i].x - r.pts[i - 1].x, dy = r.pts[i].y - r.pts[i - 1].y;
@@ -64,16 +65,25 @@ test('avoidance: the detour stays clear of the zone, sailable and smooth', () =>
     prev = a;
   }
   assert.ok(maxJump <= 25, String(maxJump));
-  // Passes astern / to leeward of her (below her position now).
+  // Passes astern of her (below her position now).
   const below = r.pts.filter((q) => q.x > 4 && q.x < 14 && q.y < 0);
   assert.ok(below.length && below.every((q) => q.y < -19), JSON.stringify(below));
+  // Far from the zone, along the zig-zag again.
+  const far = planPath({ x: -8, y: -19 }, { x: 5, y: 55 }, WIND, 1, [], map, { vmgDeg: 50, wallMarginM: 9 });
+  assert.ok(r.length - far.length < 40, `${r.length} vs ${far.length}`);
+});
+
+test('zone the path never meets in time: no wrap (the zone boat is elsewhere by then)', () => {
+  const z = { kind: 'row', rule: 'Rule 10', other: 'o', x: 40, y: 0, vx: -2.2, vy: 1.5, r: 4, r2: 6 };
+  const r = planPath({ x: -30, y: 0 }, { x: 5, y: 55 }, WIND, 1, [z], map, { vmgDeg: 50, wallMarginM: 9 });
+  assert.equal(r.detours, 0);
 });
 
 test('avoidance downwind: round the mark-room zone', () => {
   const room = { kind: 'room', x: 0, y: 0, vx: 0, vy: 0, r: 11, r2: 11 };
   const r = planPath({ x: 0, y: 30 }, { x: 0, y: -30 }, WIND, 1, [room], map);
   assert.equal(r.detours, 1);
-  for (const q of r.pts) assert.ok(Math.hypot(q.x, q.y) >= 11 + PATH_CLEAR_M - 0.2, JSON.stringify(q));
+  for (const q of r.pts) assert.ok(Math.hypot(q.x, q.y) >= 11 + PATH_CLEAR_M - 0.1, JSON.stringify(q));
 });
 
 test('tack decision: the post-tack path is shorter only past the wall / layline geometry', () => {

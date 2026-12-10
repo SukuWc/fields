@@ -199,17 +199,6 @@ export function botAimGuides(boats, view) {
     for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       out.push({ type: 'guide', color, opacity: 0.95, x1: ax + ux * r, y1: ay + uy * r, x2: ax + ux * (r + BOT_AIM_TICK_M), y2: ay + uy * (r + BOT_AIM_TICK_M) });
     }
-    // Strategic aim while she steers for a tactical waypoint (aim): a
-    // diamond there, fully visible.
-    const saOk = Array.isArray(b.sa) && Number.isFinite(b.sa[0]) && Number.isFinite(b.sa[1]);
-    if (saOk) {
-      const sx = b.sa[0], sy = b.sa[1], q = BOT_AIM_RING_M;
-      const pts = [[sx + q, sy], [sx, sy + q], [sx - q, sy], [sx, sy - q]];
-      for (let k = 0; k < 4; k++) {
-        const p0 = pts[k], p1 = pts[(k + 1) % 4];
-        out.push({ type: 'guide', color, opacity: 0.95, x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1] });
-      }
-    }
     // No-go zone: one tapered capsule from the boat's position now (radius
     // rA) to where she is ZONE_LOOK_S ahead (radius rB): the two side lines
     // joining the end circles at their widest points across the axis, and
@@ -242,13 +231,15 @@ export function botAimGuides(boats, view) {
       pts.push(pts[0]);
       dashedPolyline(out, pts, color, 0.6, BOT_AIM_DASH_M, BOT_AIM_GAP_M);
     }
-    // Planned path: a thin polyline (fine dashes for the path after tacking
-    // now), each with its effective length above its first leg.
+    // Planned paths: the one she follows solid, the one after tacking now
+    // fainter and dashed, each with its effective length above its first leg.
+    // (No line from the boat to the aim: the path is the line.)
     const drawPath = (pts, len, tack) => {
       if (!Array.isArray(pts) || pts.length < 2) return;
       const ok = pts.every((q) => Array.isArray(q) && Number.isFinite(q[0]) && Number.isFinite(q[1]));
       if (!ok) return;
-      dashedPolyline(out, pts, color, tack ? 0.45 : 0.75, tack ? 0.5 : 2.4, tack ? 0.9 : 0.6);
+      if (tack) dashedPolyline(out, pts, color, 0.4, 0.8, 0.8);
+      else for (let k = 0; k + 1 < pts.length; k++) out.push({ type: 'guide', color, opacity: 0.9, x1: pts[k][0], y1: pts[k][1], x2: pts[k + 1][0], y2: pts[k + 1][1] });
       if (Number.isFinite(len)) {
         // Above (+y) the middle of the first leg that is at least 6 m long.
         let k = 0;
@@ -261,23 +252,6 @@ export function botAimGuides(boats, view) {
     // The path after tacking now only while it is within 20% of the current one (less clutter).
     if (Number.isFinite(b.pl) && Number.isFinite(b.ptl) && b.ptl <= b.pl * 1.2) drawPath(b.ptk, b.ptl, true);
     else if (!Number.isFinite(b.pl)) drawPath(b.ptk, b.ptl, true);
-    // Waypoint reason (e.g. 'duck', 'lee-bow') under the ring.
-    if (typeof b.wpr === 'string' && b.wpr) out.push({ type: 'label', badge: true, x: ax, y: ay + r + 1.4, lines: [{ text: b.wpr, role: 'markno', id: 'botwp' + i }] });
-    const dash = (x1, y1, x2, y2, from, to, opacity) => {
-      const dx = x2 - x1, dy = y2 - y1;
-      const len = Math.hypot(dx, dy);
-      const end = len - to;
-      if (!(end > from + 0.2)) return;
-      const ux = dx / len, uy = dy / len;
-      for (let s0 = from; s0 < end; s0 += BOT_AIM_DASH_M + BOT_AIM_GAP_M) {
-        const e = Math.min(end, s0 + BOT_AIM_DASH_M);
-        out.push({ type: 'guide', color, opacity, x1: x1 + ux * s0, y1: y1 + uy * s0, x2: x1 + ux * e, y2: y1 + uy * e });
-      }
-    };
-    // Dashed line from the boat to the ring (the aim, or the tactical waypoint).
-    if (Number.isFinite(b.x) && Number.isFinite(b.y)) dash(b.x, b.y, ax, ay, 0, r, 0.7);
-    // With a tactical waypoint: a second line from it to the strategic aim.
-    if (saOk) dash(ax, ay, b.sa[0], b.sa[1], r, BOT_AIM_RING_M, 0.7);
   });
   return out;
 }
