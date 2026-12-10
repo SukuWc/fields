@@ -250,6 +250,15 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
           s.boats[i].ptl = Math.round(bot.pathTack.eff);
         }
       }
+      // Meeting circles (bot-path.js meetings, the planner's own check): mt
+      // [[x, y, r, ox, oy, conflict], ...]: where the boat she keeps clear of
+      // will be at the closest approach along the planned path, her radius
+      // then, and where this boat will be at that moment.
+      const mts = bot.path && Array.isArray(bot.path.meets) ? bot.path.meets.filter((m) => m.t > 0.05 && m.gap < 8) : [];
+      if (mts.length) {
+        const q = (v) => Math.round(v * 10) / 10;
+        s.boats[i].mt = mts.slice(0, 4).map((m) => [q(m.x), q(m.y), q(m.r), q(m.ox), q(m.oy), m.conflict ? 1 : 0]);
+      }
       if (bot.leg) s.boats[i].bl = bot.leg;
     });
   }

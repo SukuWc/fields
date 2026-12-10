@@ -13,14 +13,12 @@ import { runSituation, STBD_HOLD_DEG } from '../scripts/bot-situations-check.mjs
 
 // Every situation's give-way choice is asserted, except the indices in
 // KNOWN_CHOICE_GAPS, which are only reported (scripts/bot-situations-check.mjs
-// still prints the mismatch). The planned path never enters a drawn zone
-// (static capsule, 4 m -> 6 m, round the stern end): with that constraint the
-// wrap round the whole capsule is longer than the path after tacking now
-// (+ tack cost) for the level / behind crossings (31, 32, 34), and when the
-// crossing ahead (29) skims the far end of the capsule, so those four tack.
-// Safety (kept clear, no infringement / penalty / collision, starboard holds
-// her course) is still asserted for all of them.
-const KNOWN_CHOICE_GAPS = new Set([29, 31, 32, 34]);
+// still prints the mismatch). The planner wraps the dynamic meeting circle
+// (bot-path.js: her swept circle on her track line, up to where this boat
+// crosses it), not the drawn danger-zone oval, so the ducks (31, 32, 34) and
+// the cross ahead (29) are back. Safety (kept clear, no infringement /
+// penalty / collision, starboard holds her course) is asserted for all.
+const KNOWN_CHOICE_GAPS = new Set([]);
 
 test('situations 29+ are appended after scenario 28 and have a title and description', () => {
   const sc = buildScenarios({ players: [], marks: [], map: {}, emit() {}, command() {} });

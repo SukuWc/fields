@@ -161,6 +161,8 @@ export function markGhostBodies(bodies, list, boats) {
 export const BOT_AIM_RING_M = 1.6;
 export const BOT_AIM_TICK_M = 1.0;
 const BOT_AIM_SEGMENTS = 16;
+const BOT_MEET_COLOR = 0xffffff;          // meeting circle
+const BOT_MEET_CONFLICT_COLOR = 0xff8c1a; // meeting circle the path cuts (keep-clear acts)
 const BOT_AIM_DASH_M = 1.2;
 const BOT_AIM_GAP_M = 0.8;
 
@@ -203,6 +205,7 @@ export function botAimGuides(boats, view) {
     // rA) to where she is ZONE_LOOK_S ahead (radius rB): the two side lines
     // joining the end circles at their widest points across the axis, and
     // the outer end arcs, dashed (the outline of the zone check).
+    let dzn = 0;
     if (Array.isArray(b.zn)) for (const z of b.zn) {
       if (!Array.isArray(z) || !z.slice(0, 5).every(Number.isFinite)) continue;
       const [zx, zy, rA, zx2, zy2] = z;
@@ -230,6 +233,22 @@ export function botAimGuides(boats, view) {
       }
       pts.push(pts[0]);
       dashedPolyline(out, pts, color, 0.6, BOT_AIM_DASH_M, BOT_AIM_GAP_M);
+      out.push({ type: 'label', badge: true, x: zx2, y: zy2 + rB + 1.2, lines: [{ text: 'danger zone', role: 'markno', id: 'botdz' + i + '_' + (dzn++) }] });
+    }
+    // Meeting circles (mt): solid, white (orange when the path conflicts),
+    // where the other boat will be at the closest approach and her radius
+    // then (the planner's check, bot-path.js meetings), plus a faint ring
+    // where this boat will be at that moment.
+    if (Array.isArray(b.mt)) for (const m of b.mt) {
+      if (!Array.isArray(m) || !m.slice(0, 5).every(Number.isFinite)) continue;
+      const [mx, my, mr, ox, oy] = m;
+      const mc = m[5] ? BOT_MEET_CONFLICT_COLOR : BOT_MEET_COLOR;
+      for (let k = 0; k < BOT_AIM_SEGMENTS; k++) {
+        const a0 = 2 * Math.PI * k / BOT_AIM_SEGMENTS, a1 = 2 * Math.PI * (k + 1) / BOT_AIM_SEGMENTS;
+        out.push({ type: 'guide', color: mc, opacity: 0.9, x1: mx + mr * Math.cos(a0), y1: my + mr * Math.sin(a0), x2: mx + mr * Math.cos(a1), y2: my + mr * Math.sin(a1) });
+        out.push({ type: 'guide', color: mc, opacity: 0.35, x1: ox + Math.cos(a0), y1: oy + Math.sin(a0), x2: ox + Math.cos(a1), y2: oy + Math.sin(a1) });
+      }
+      out.push({ type: 'guide', color: mc, opacity: 0.35, x1: ox, y1: oy, x2: mx, y2: my });
     }
     // Planned paths: the one she follows solid, the one after tacking now
     // fainter and dashed, each with its effective length above its first leg.

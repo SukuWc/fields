@@ -89,6 +89,8 @@ export const CROSS_SOLO_RADIUS_M = 30;     // the choice only when no third boat
 // (contact escape, keep clear, Rule 13, walls, recovery, start) stay above.
 export const PATH_FOLLOW = true;
 export const PATH_LOOKAHEAD_M = 8;
+export const PATH_SPEED_MIN_MPS = 1.5;   // floor for the arrival-time speed (slow after a tack)
+export const PATH_SPEED_LP = 0.1;        // per-step low-pass of that speed
 // Zone steering (zoneStep): on only in a crowd (at least ZONE_CROWD_N other
 // boats within CROSS_SOLO_RADIUS_M; one-on-one the crossing choice decides).
 export const ZONE_STEER = false;  // off: Rule 10 only, bear away only, racing only still gave 5 infringements on fluid seeds 1-8 and a penalty in the boxes sweep
@@ -1020,13 +1022,24 @@ export class CourseBot {
     this.pathTackSafe = false;
     this.pathHyst = PATH_TACK_HYST_M;
     if (!aim || this.stopped || !Number.isFinite(aim.x)) { this.path = null; this.pathTack = null; return; }
-    const opts = { vmgDeg: UPWIND_VMG_DEG, wallMarginM: WALL_MARGIN_M };
+    // Her own speed, low-passed (arrival time along the path = distance /
+    // this, so the meeting circle does not jump with every speed wobble),
+    // and the side she wrapped each boat on last step (kept unless it is no
+    // longer sailable: commit, no flip-flopping between ducking sides).
+    const v = DMath.hypot(me.vx || 0, me.vy || 0);
+    const vNow = Number.isFinite(v) && v > PATH_SPEED_MIN_MPS ? v : PATH_SPEED_MIN_MPS;
+    this.pathSpeed = Number.isFinite(this.pathSpeed) ? this.pathSpeed + (vNow - this.pathSpeed) * PATH_SPEED_LP : vNow;
+    const sides = this.path && this.path.sides && this.path.s === s ? this.path.sides : null;
+    const opts = { vmgDeg: UPWIND_VMG_DEG, wallMarginM: WALL_MARGIN_M, speed: this.pathSpeed, sides };
     const p = { x: me.x, y: me.y };
     const beating = Math.abs(b.twa) < 90;
     // Committed to a wrap (a duck on this tack): tack only for a clear gain.
     this.pathHyst = this.path && this.path.detours > 0 && this.path.s === s ? PATH_TACK_HYST_M : PATH_TACK_HYST0_M;
     this.path = planPath(p, aim, wind, s, this.zones, sim.map, opts);
-    this.pathTack = this.path.upwind && beating ? planPath(p, aim, wind, -s, this.zones, sim.map, opts) : null;
+    // After tacking from port she is on starboard: the Rule 10 zones of the
+    // boats she keeps clear of now (starboard tackers) no longer apply to her.
+    const tz = s > 0 ? this.zones.filter((z) => !(z.kind === 'row' && z.rule === 'Rule 10')) : this.zones;
+    this.pathTack = this.path.upwind && beating ? planPath(p, aim, wind, -s, tz, sim.map, { ...opts, sides: null }) : null;
     if (this.pathTack) {
       // The tack now is on top of the post-tack path's own tacks, and only
       // counts when Rule 13 lets her tack here.
