@@ -164,6 +164,24 @@ const BOT_AIM_SEGMENTS = 16;
 const BOT_AIM_DASH_M = 1.2;
 const BOT_AIM_GAP_M = 0.8;
 
+// Dashed polyline [[x, y], ...]: dash / gap metres, continuous along it.
+function dashedPolyline(out, pts, color, opacity, dashM, gapM) {
+  const period = dashM + gapM;
+  let along = 0;
+  for (let k = 0; k + 1 < pts.length; k++) {
+    const [x1, y1] = pts[k], [x2, y2] = pts[k + 1];
+    const seg = Math.hypot(x2 - x1, y2 - y1);
+    if (!(seg > 1e-9)) continue;
+    // First dash start on this segment, from the phase carried along.
+    let s0 = -(along % period);
+    for (; s0 < seg; s0 += period) {
+      const a = Math.max(0, s0), e = Math.min(seg, s0 + dashM);
+      if (e > a) out.push({ type: 'guide', color, opacity, x1: x1 + (x2 - x1) * a / seg, y1: y1 + (y2 - y1) * a / seg, x2: x1 + (x2 - x1) * e / seg, y2: y1 + (y2 - y1) * e / seg });
+    }
+    along += seg;
+  }
+}
+
 export function botAimGuides(boats, view) {
   const out = [];
   if (view && view.bot_aim_point === false) return out;
@@ -222,25 +240,25 @@ export function botAimGuides(boats, view) {
         pts.push([zx + rA * Math.cos(a), zy + rA * Math.sin(a)]);
       }
       pts.push(pts[0]);
-      let along = 0;
-      for (let k = 0; k + 1 < pts.length; k++) {
-        const [x1, y1] = pts[k], [x2, y2] = pts[k + 1];
-        const seg = Math.hypot(x2 - x1, y2 - y1);
-        if (seg > 1e-9) {
-          const period = BOT_AIM_DASH_M + BOT_AIM_GAP_M;
-          for (let s0 = 0; s0 < seg;) {
-            const ph = (along + s0) % period;
-            if (ph < BOT_AIM_DASH_M) {
-              const e = Math.min(seg, s0 + (BOT_AIM_DASH_M - ph));
-              const t0 = s0 / seg, t1 = e / seg;
-              out.push({ type: 'guide', color, opacity: 0.6, x1: x1 + (x2 - x1) * t0, y1: y1 + (y2 - y1) * t0, x2: x1 + (x2 - x1) * t1, y2: y1 + (y2 - y1) * t1 });
-              s0 = e;
-            } else s0 += period - ph;
-          }
-        }
-        along += seg;
-      }
+      dashedPolyline(out, pts, color, 0.6, BOT_AIM_DASH_M, BOT_AIM_GAP_M);
     }
+    // Planned path: a thin polyline (fine dashes for the path after tacking
+    // now), each with its effective length above its first leg.
+    const drawPath = (pts, len, tack) => {
+      if (!Array.isArray(pts) || pts.length < 2) return;
+      const ok = pts.every((q) => Array.isArray(q) && Number.isFinite(q[0]) && Number.isFinite(q[1]));
+      if (!ok) return;
+      dashedPolyline(out, pts, color, tack ? 0.45 : 0.75, tack ? 0.5 : 2.4, tack ? 0.9 : 0.6);
+      if (Number.isFinite(len)) {
+        // Above (+y) the middle of the first leg that is at least 6 m long.
+        let k = 0;
+        while (k + 2 < pts.length && Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]) < 6) k++;
+        const mx = (pts[k][0] + pts[k + 1][0]) / 2, my = (pts[k][1] + pts[k + 1][1]) / 2;
+        out.push({ type: 'label', badge: true, x: mx, y: my + (tack ? 4.2 : 2.4), lines: [{ text: (tack ? 'tack: ' : '') + Math.round(len) + ' m', role: tack ? 'turn' : 'markno', id: (tack ? 'botptk' : 'botpth') + i }] });
+      }
+    };
+    drawPath(b.pth, b.pl, false);
+    drawPath(b.ptk, b.ptl, true);
     // Waypoint reason (e.g. 'duck', 'lee-bow') under the ring.
     if (typeof b.wpr === 'string' && b.wpr) out.push({ type: 'label', badge: true, x: ax, y: ay + r + 1.4, lines: [{ text: b.wpr, role: 'markno', id: 'botwp' + i }] });
     const dash = (x1, y1, x2, y2, from, to, opacity) => {

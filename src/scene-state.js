@@ -71,6 +71,7 @@
 //          b: the boat id on a boat hull (finish ghost outlines)
 import { lineState, startGuideState } from './start.js';
 import { ZONE_LOOK_S } from './bot-rules.js';
+import { pathForScene } from './bot-path.js';
 import { courseStatics, courseGuideState } from './course.js';
 import { finishLineState, finishGuideState, finishPlaceState } from './finish.js';
 import {
@@ -243,6 +244,17 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       if (zl.length) {
         const T = ZONE_LOOK_S, q = (v) => Math.round(v * 10) / 10;
         s.boats[i].zn = zl.map((z) => [q(z.x), q(z.y), q(z.r), q(z.x + z.vx * T), q(z.y + z.vy * T), q(Number.isFinite(z.r2) ? z.r2 : z.r)]);
+      }
+      // Planned path (bot-path.js): pth [[x, y], ...] (at most PATH_MAX_POINTS),
+      // pl its effective length (m, tacks included); ptk / ptl the path after
+      // tacking now, while she is beating.
+      if (bot.path && bot.path.pts && bot.path.pts.length > 1) {
+        s.boats[i].pth = pathForScene(bot.path.pts);
+        s.boats[i].pl = Math.round(bot.path.eff);
+        if (bot.pathTack && bot.pathTack.pts && bot.pathTack.pts.length > 1) {
+          s.boats[i].ptk = pathForScene(bot.pathTack.pts);
+          s.boats[i].ptl = Math.round(bot.pathTack.eff);
+        }
       }
       if (wp && sa && Number.isFinite(sa.x) && Number.isFinite(sa.y)) {
         s.boats[i].sa = [Math.round(sa.x * 10) / 10, Math.round(sa.y * 10) / 10];

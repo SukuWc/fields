@@ -32,7 +32,7 @@ export const SIM_FILES = [
   'src/boundary.js', 'src/course.js', 'src/custom-scenario.js', 'src/dev-config.js', 'src/dinghy-forces.js',
   'src/domainTrack.js', 'src/draw-order.js', 'src/finish-ghost.js', 'src/finish.js', 'src/foil.js', 'src/gusts.js',
   'src/heel.js', 'src/host-protocol.js', 'src/host.js', 'src/hud.js', 'src/leaderboard-view.js', 'src/leaderboard.js',
-  'src/map-size.js', 'src/map.js', 'src/mark-touch.js', 'src/mark.js', 'src/penalty-ghost.js', 'src/present.js', 'src/bot-driver.js', 'src/course-bot.js', 'src/bot-rules.js', 'src/bot-situations.js', 'src/race-bot.js',
+  'src/map-size.js', 'src/map.js', 'src/mark-touch.js', 'src/mark.js', 'src/penalty-ghost.js', 'src/present.js', 'src/bot-driver.js', 'src/course-bot.js', 'src/bot-rules.js', 'src/bot-situations.js', 'src/bot-path.js', 'src/race-bot.js',
   'src/race-lifecycle.js', 'src/room-config.js', 'src/rudder-limit.js', 'src/rule-text.js', 'src/rules.js',
   'src/scenario-chat.js', 'src/scenarios.js', 'src/settings-registry.js', 'src/sim-modes.js', 'src/sim.js', 'src/start.js', 'src/utils.js',
   'src/vector-field.js', 'src/wind-schedule.js', 'src/wind.js',

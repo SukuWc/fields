@@ -48,6 +48,7 @@ import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M }
 import { racingBoats } from './finish-ghost.js';
 import { snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, noGoZones, zoneHit, ZONE_LOOK_S, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG } from './bot-rules.js';
 import { BOAT_LENGTH_M } from './rules.js';
+import { planPath, PATH_TACK_HYST_M, PATH_TACK_COST_M } from './bot-path.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
 export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
@@ -80,6 +81,12 @@ export const CROSS_LEE_BOW_LEAD_S = 1;     // port reaches the crossing this muc
 export const CROSS_LAYLINE_NEAR_DEG = 8;   // ... or within this of the starboard layline to the mark: tack
 export const CROSS_CHOICE_HOLD_S = 3;
 export const CROSS_SOLO_RADIUS_M = 30;     // the choice only when no third boat is this close to either boat      // ... and tacks when the predicted conflict is this close      // the choice holds this long after the threat was last seen
+// Path planner (bot-path.js): this.path / this.pathTack are planned and drawn
+// every step. PATH_FOLLOW: steer along a detour on the path and take a
+// course-level upwind tack when the post-tack path is PATH_TACK_HYST_M
+// shorter; off until it measures no worse than the M4 baseline.
+export const PATH_FOLLOW = false;
+export const PATH_LOOKAHEAD_M = 8;
 // Zone steering (zoneStep): on only in a crowd (at least ZONE_CROWD_N other
 // boats within CROSS_SOLO_RADIUS_M; one-on-one the crossing choice decides).
 export const ZONE_STEER = false;  // off: Rule 10 only, bear away only, racing only still gave 5 infringements on fluid seeds 1-8 and a penalty in the boxes sweep
@@ -414,6 +421,8 @@ export class CourseBot {
     this.strategicAim = null;  // scene state: boats[i].aim
     this.tactical = null;      // scene state: boats[i].wp / wpr
     this.zones = [];           // no-go zones (bot-rules.js noGoZones), scene state: boats[i].zn
+    this.path = null;          // planned path (bot-path.js planPath), scene state: boats[i].pth / pl
+    this.pathTack = null;      // ... after tacking now (upwind), scene state: boats[i].ptk / ptl
   }
 
   // The point the bot is steering for now, or null (parked after the
@@ -544,6 +553,7 @@ export class CourseBot {
     if (kind === 'upwind') {
       let why = null;
       if (shouldTackUpwind(s, beta)) why = 'layline';
+      else if (PATH_FOLLOW && this.path && this.pathTack && this.path.s === s && this.pathTack.eff < this.path.eff - PATH_TACK_HYST_M) why = 'shorter path';
       else if (this.sideWallAhead(sim, b, s, f)) why = 'side wall';
       else if (this.endWallAhead(sim, b, f, true)) {
         const ahead = (aim.x - p.x) * f.ux + (aim.y - p.y) * f.uy;
@@ -553,6 +563,13 @@ export class CourseBot {
         s = -s;
         this.tacks++;
         this.reason = why;
+      }
+      // Along a detour of the planned path (on this tack, never above
+      // close-hauled).
+      if (PATH_FOLLOW && !why && this.path && this.path.detours > 0 && this.path.s === s) {
+        const la = this.pathLookahead(p);
+        const t = la ? twaToward(p, la, wind) : null;
+        if (t !== null && s * t > 0 && Math.abs(t) >= UPWIND_VMG_DEG && Math.abs(t) <= 150) { this.set(t); return; }
       }
       this.set(s * UPWIND_VMG_DEG);
       return;
@@ -792,6 +809,8 @@ export class CourseBot {
     if (this.kcWaypoint) this.waypointUpdate(b, me, snaps, s, wind);
     // No-go zones (debug draw: boats[i].zn; zoneStep).
     this.zones = this.rules ? noGoZones(me, snaps, wind, { mark: ctx.mark, map: sim.map }) : [];
+    // Planned path to the strategic aim on her tack, and the one after tacking now.
+    this.planPaths(sim, b, me, s, wind);
     // 3. Keep clear.
     if (snaps.length) {
       const kc = this.keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly: recovering, ctx });
@@ -1023,6 +1042,30 @@ export class CourseBot {
     this.crossChoices = this.crossChoices || {};
     this.crossChoices[kind] = (this.crossChoices[kind] || 0) + 1;
     return kind;
+  }
+
+  planPaths(sim, b, me, s, wind) {
+    const aim = this.strategicAim;
+    if (!aim || this.stopped || !Number.isFinite(aim.x)) { this.path = null; this.pathTack = null; return; }
+    const opts = { vmgDeg: UPWIND_VMG_DEG, wallMarginM: WALL_MARGIN_M };
+    this.path = planPath({ x: me.x, y: me.y }, aim, wind, s, this.zones, sim.map, opts);
+    this.pathTack = this.path.upwind && Math.abs(b.twa) < 90 ? planPath({ x: me.x, y: me.y }, aim, wind, -s, this.zones, sim.map, opts) : null;
+    // The tack now is on top of the post-tack path's own tacks.
+    if (this.pathTack) { this.pathTack.tacks++; this.pathTack.eff += PATH_TACK_COST_M; }
+  }
+
+  // PATH_FOLLOW: point PATH_LOOKAHEAD_M along the planned path, or null.
+  pathLookahead(p) {
+    const pts = this.path && this.path.pts;
+    if (!pts || pts.length < 2) return null;
+    let left = PATH_LOOKAHEAD_M;
+    for (let i = 1; i < pts.length; i++) {
+      const a = i === 1 ? p : pts[i - 1], q = pts[i];
+      const L = DMath.hypot(q.x - a.x, q.y - a.y);
+      if (L >= left) return { x: a.x + (q.x - a.x) * left / L, y: a.y + (q.y - a.y) * left / L };
+      left -= L;
+    }
+    return pts[pts.length - 1];
   }
 
   // Heading selection against the no-go zones, in a crowd only: when the
