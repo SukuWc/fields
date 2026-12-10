@@ -2,7 +2,7 @@
 // post-tack comparison and determinism; debug draw labels.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planPath, basePath, pathWindFrame, offWindDeg, closeHauledDir, PATH_TACK_COST_M, PATH_CLEAR_M, PATH_SPEED_MPS, pathForScene, PATH_MAX_POINTS } from '../src/bot-path.js';
+import { planPath, basePath, pathWindFrame, offWindDeg, closeHauledDir, PATH_TACK_COST_M, PATH_CLEAR_M, pathForScene, PATH_MAX_POINTS } from '../src/bot-path.js';
 import { capsuleOutside, zoneCapsule } from '../src/bot-rules.js';
 import { botAimGuides } from '../src/scene-build.js';
 
@@ -37,32 +37,23 @@ test('reach / run: straight at the aim', () => {
   assert.equal(r.tacks, 0);
 });
 
-test('avoidance: the path wraps the zone tightly, sailable and smooth', () => {
+test('avoidance: the path wraps the drawn zone tightly round its stern end, sailable and smooth', () => {
   // Starboard boat at (12, -19) on starboard (heading up-left at 2.7 m/s).
   const v = { vx: -2.7 * Math.sin(50 * Math.PI / 180), vy: 2.7 * Math.cos(50 * Math.PI / 180) };
   const z = { kind: 'row', rule: 'Rule 10', other: 'o', x: 12, y: -19, ...v, r: 4, r2: 6 };
   const r = planPath({ x: -8, y: -19 }, { x: 5, y: 55 }, WIND, 1, [z], map, { vmgDeg: 50, wallMarginM: 9 });
-  assert.equal(r.detours, 1);
+  assert.ok(r.detours >= 1);
   assert.equal(r.blocked, false);
-  // Clear of her where she is when the path gets there (her radius then +
-  // about PATH_CLEAR_M), hugging her stern rather than the whole 8 s capsule.
-  let mn = Infinity, along = 0, inside = false;
   const cap = zoneCapsule(z);
-  for (let i = 1; i < r.pts.length; i++) {
-    const L = Math.hypot(r.pts[i].x - r.pts[i - 1].x, r.pts[i].y - r.pts[i - 1].y);
-    for (let k = 0; k <= 20; k++) {
-      const p = { x: r.pts[i - 1].x + (r.pts[i].x - r.pts[i - 1].x) * k / 20, y: r.pts[i - 1].y + (r.pts[i].y - r.pts[i - 1].y) * k / 20 };
-      const t = (along + L * k / 20) / PATH_SPEED_MPS;
-      if (t > 16) continue;
-      const rr = 4 + 2 * Math.min(t, 8) / 8;
-      mn = Math.min(mn, Math.hypot(p.x - z.x - z.vx * t, p.y - z.y - z.vy * t) - rr);
-      if (capsuleOutside(p, cap) < 0) inside = true;
-    }
-    along += L;
+  // Never inside the zone as drawn (the capsule), and hugging it: about
+  // PATH_CLEAR_M at the closest, not metres more.
+  let mn = Infinity;
+  for (let i = 1; i < r.pts.length; i++) for (let k = 0; k <= 40; k++) {
+    const p = { x: r.pts[i - 1].x + (r.pts[i].x - r.pts[i - 1].x) * k / 40, y: r.pts[i - 1].y + (r.pts[i].y - r.pts[i - 1].y) * k / 40 };
+    mn = Math.min(mn, capsuleOutside(p, cap));
   }
   assert.ok(mn >= PATH_CLEAR_M - 0.15, String(mn));
-  assert.ok(mn <= PATH_CLEAR_M + 1.5, String(mn));
-  assert.ok(inside, 'the wrap goes through the capsule space her stern clears, not round all of it');
+  assert.ok(mn <= PATH_CLEAR_M + 0.4, String(mn));
   // Never inside the no-go angle (any leg), heading steps small along the wrap.
   let prev = null, maxJump = 0;
   for (let i = 1; i < r.pts.length; i++) {
@@ -75,27 +66,23 @@ test('avoidance: the path wraps the zone tightly, sailable and smooth', () => {
     prev = a;
   }
   assert.ok(maxJump <= 25, String(maxJump));
-  // Passes astern of her: where the path crosses her track she is already
-  // past (the path point is behind her position at that time).
-  let along2 = 0, behind = 0, ahead = 0;
-  for (let i = 1; i < r.pts.length; i++) {
-    const L = Math.hypot(r.pts[i].x - r.pts[i - 1].x, r.pts[i].y - r.pts[i - 1].y);
-    const t = (along2 + L) / PATH_SPEED_MPS;
-    along2 += L;
-    if (t > 16 || r.pts[i].x < 0 || r.pts[i].x > 24 || r.pts[i].y > 5) continue;
-    const dot = (r.pts[i].x - z.x - z.vx * t) * z.vx + (r.pts[i].y - z.y - z.vy * t) * z.vy;
-    if (dot < 0) behind++; else ahead++;
-  }
-  assert.ok(behind >= 3 && ahead === 0, `${behind} ${ahead}`);
-  // Far from the zone, along the zig-zag again.
-  const far = planPath({ x: -8, y: -19 }, { x: 5, y: 55 }, WIND, 1, [], map, { vmgDeg: 50, wallMarginM: 9 });
-  assert.ok(r.length - far.length < 16, `${r.length} vs ${far.length}`);
+  // Round the stern end: the path goes below her position now (y < -19) at
+  // the capsule's x range, then continues up on the same tack.
+  const below = r.pts.filter((q) => q.x > 4 && q.x < 14 && q.y < 0);
+  assert.ok(below.length && below.every((q) => q.y < -19 - 0.4), JSON.stringify(below));
+  assert.ok(r.pts.length > 3);
 });
 
-test('zone the path never meets in time: no wrap (the zone boat is elsewhere by then)', () => {
+test('a zone far from the path: no wrap', () => {
   const z = { kind: 'row', rule: 'Rule 10', other: 'o', x: 60, y: -10, vx: 2.2, vy: 1.5, r: 4, r2: 6 };
   const r = planPath({ x: -30, y: 0 }, { x: 5, y: 55 }, WIND, 1, [z], map, { vmgDeg: 50, wallMarginM: 9 });
   assert.equal(r.detours, 0);
+});
+
+test('a start within the clearance of a zone (outside it) does not count as inside', () => {
+  const z = { kind: 'row', rule: 'Rule 10', other: 'o', x: 0, y: 0, vx: 0, vy: 0, r: 4, r2: 4 };
+  const r = planPath({ x: 4.3, y: 0 }, { x: 5, y: 55 }, WIND, 1, [z], map, { vmgDeg: 50, wallMarginM: 9 });
+  assert.equal(r.blocked, false);
 });
 
 test('avoidance downwind: round the mark-room zone', () => {

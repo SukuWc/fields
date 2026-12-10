@@ -1026,10 +1026,7 @@ export class CourseBot {
     // Committed to a wrap (a duck on this tack): tack only for a clear gain.
     this.pathHyst = this.path && this.path.detours > 0 && this.path.s === s ? PATH_TACK_HYST_M : PATH_TACK_HYST0_M;
     this.path = planPath(p, aim, wind, s, this.zones, sim.map, opts);
-    // After tacking from port she is on starboard: the Rule 10 zones of the
-    // boats she keeps clear of now (starboard tackers) no longer apply to her.
-    const tz = s > 0 ? this.zones.filter((z) => !(z.kind === 'row' && z.rule === 'Rule 10')) : this.zones;
-    this.pathTack = this.path.upwind && beating ? planPath(p, aim, wind, -s, tz, sim.map, opts) : null;
+    this.pathTack = this.path.upwind && beating ? planPath(p, aim, wind, -s, this.zones, sim.map, opts) : null;
     if (this.pathTack) {
       // The tack now is on top of the post-tack path's own tacks, and only
       // counts when Rule 13 lets her tack here.

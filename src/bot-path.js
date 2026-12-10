@@ -7,24 +7,26 @@
 //     a side wall (WALL_MARGIN_M inside it) tacks there instead;
 //   - otherwise (reach / run, for now): straight at the aim;
 //   - an exclusion zone (bot-rules.js noGoZones: right-of-way capsules,
-//     mark-room circle) that the path meets (the zone's boat is there when
-//     she is: the zone circle moves along its boat's velocity, radius
-//     growing from rA to rB over ZONE_LOOK_S) is wrapped tightly: a tangent
-//     line from the path to the zone outline, along the outline (the
-//     capsule inflated by PATH_CLEAR_M, a convex polygon) and off it at the
-//     first point from which the zig-zag toward the aim is clear again; the
-//     rest of the path is re-planned from there. Sides: astern (the side of
-//     the boat's position now) first for a right-of-way boat, leeward first
-//     for mark-room; a side counts only if every step of the wrap is
-//     sailable (never inside the no-go angle, on a beat never on the other
-//     tack). Neither: path.blocked (the keep-clear layer handles it).
+//     mark-room circle) exactly as drawn this step (the static capsule from
+//     the other boat's position now to where she is ZONE_LOOK_S ahead, radius
+//     rA to rB; zoneCapsule / capsuleOutside) is never entered: a path that
+//     meets it is wrapped tightly: a tangent line from the path to the zone
+//     outline (the capsule inflated by PATH_CLEAR_M, a convex polygon), along
+//     the outline and off it at the first point from which the zig-zag toward
+//     the aim is clear again; the rest of the path is re-planned from there.
+//     Sides: round the stern end (the side of the boat's position now) first
+//     for a right-of-way boat, leeward first for mark-room; a side counts
+//     only if every step of the wrap is sailable (never inside the no-go
+//     angle, on a beat never on the other tack) and clear of the other zones.
+//     Neither: path.blocked (the keep-clear layer handles it). Re-planned
+//     every step, so as the boats move it converges to a close duck.
 // Effective length = sailed length + PATH_TACK_COST_M per tack, so the path
 // after tacking now (planPath with the other tack) compares with the path on
 // her tack: tack only if it is shorter by PATH_TACK_HYST_M (course-bot.js).
 // DOM free, DMath only (det-math-guard SIM_FILES).
 
 import { DMath } from './det-math.js';
-import { capsuleOutside, zoneCapsule, ZONE_LOOK_S } from './bot-rules.js';
+import { capsuleOutside, zoneCapsule } from './bot-rules.js';
 
 const DEG = 180 / Math.PI;
 
@@ -32,9 +34,7 @@ export const PATH_TACK_COST_M = 15;      // a tack costs about this much distanc
 export const PATH_TACK_HYST_M = 5;       // tack only if the tacked path is this much shorter once she follows a wrap (a duck)
 export const PATH_TACK_HYST0_M = 1;      // ... and this much otherwise (a decision between a duck and a tack is near a tie)
 export const PATH_CLEAR_M = 0.5;         // the wrap hugs a zone at this clearance
-export const PATH_HIT_S = 16;            // row zones are met up to this far ahead along the path
-export const PATH_HIT_ROOM_S = 10;   // the mark-room zone only this far ahead
-export const PATH_SPEED_MPS = 2.7;       // time along the path = length / this (when the zone's boat is where)
+export const PATH_SIDE_BIAS_M = 3;       // the stern side wins unless the other is this much shorter
 export const PATH_POLY_N = 18;           // outline samples per end circle
 export const PATH_SAMPLE_M = 1;          // zone test / detour sampling step along a leg
 export const PATH_MAX_POINTS = 48;       // scene state cap
@@ -149,28 +149,22 @@ function clearOf(p, caps, margin) {
   return true;
 }
 
-// First meeting of segment a-b with a zone, time aware: at path distance
-// dist0 + sd (time t = that / PATH_SPEED_MPS, up to PATH_HIT_S) the zone's
-// boat is at z + v t with radius rA + (rB - rA) min(t, ZONE_LOOK_S) /
-// ZONE_LOOK_S; a meeting is within that radius plus PATH_CLEAR_M. Returns
-// { sd, zone, L, ux, uy, cx, cy, r }: where she will be then and her radius.
-function firstHit(a, b, caps, dist0) {
+// First meeting of segment a-b with a zone as drawn (static capsule, within
+// PATH_CLEAR_M of its outline): { sd, zone, L, ux, uy } or null.
+function firstHit(a, b, caps) {
   const L = DMath.hypot(b.x - a.x, b.y - a.y);
   if (!(L > 1e-6)) return null;
   const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
   const n = Math.max(1, Math.ceil(L / PATH_SAMPLE_M));
+  // A start already within the clearance of a zone (but outside it) only
+  // counts the zone as met when the path gets closer than it started.
+  const thr = caps.map((c) => Math.min(PATH_CLEAR_M, Math.max(0.05, capsuleOutside(a, c.cap))));
   for (let i = 0; i <= n; i++) {
     const sd = L * i / n;
-    const t = (dist0 + sd) / PATH_SPEED_MPS;
-    if (t > PATH_HIT_S) break;
-    const tt = t < ZONE_LOOK_S ? t : ZONE_LOOK_S;
-    const px = a.x + ux * sd, py = a.y + uy * sd;
-    for (const c of caps) {
-      const z = c.z;
-      if (z.kind === 'room' && t > PATH_HIT_ROOM_S) continue;
-      const r = z.r + ((Number.isFinite(z.r2) ? z.r2 : z.r) - z.r) * tt / ZONE_LOOK_S;
-      const cx = z.x + z.vx * t, cy = z.y + z.vy * t;
-      if (DMath.hypot(px - cx, py - cy) < r + PATH_CLEAR_M) return { sd, zone: c, L, ux, uy, cx, cy, r };
+    const q = { x: a.x + ux * sd, y: a.y + uy * sd };
+    for (let k = 0; k < caps.length; k++) {
+      const o = capsuleOutside(q, caps[k].cap);
+      if (o < thr[k] - (i === 0 ? 0 : 1e-9) && (i > 0 || o < 0.05)) return { sd, zone: caps[k], L, ux, uy };
     }
   }
   return null;
@@ -193,6 +187,13 @@ function segmentClear(a, b, caps) {
     const t = i / n;
     if (!clearOf({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, caps, PATH_CLEAR_M - 0.05)) return false;
   }
+  return true;
+}
+
+function wrapClear(pts, caps, except) {
+  const others = caps.filter((c) => c !== except);
+  if (!others.length) return true;
+  for (let k = 1; k < pts.length; k++) if (!segmentClear(pts[k - 1], pts[k], others)) return false;
   return true;
 }
 
@@ -247,7 +248,7 @@ function countTacks(pts, f, s) {
 // Full plan: { pts, length, tacks, eff (length + tacks x cost), upwind,
 // detours, blocked, s }. p: her position, aim: strategic aim, s: first tack,
 // zones: noGoZones() output, map: { width, height } (walls).
-export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wallMarginM = 9, depth = 0, dist0 = 0 } = {}) {
+export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wallMarginM = 9, depth = 0 } = {}) {
   const f = pathWindFrame(windFromDeg);
   const wallC = map ? map.width / 2 - 2 - wallMarginM : null;
   const base = basePath(p, aim, f, s, { vmgDeg, wallC });
@@ -255,56 +256,79 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
   let pts = base.pts, detours = 0, blocked = false;
   if (caps.length) {
     const out = [pts[0]];
-    let dist = dist0;
     let done = false;
     for (let i = 1; i < pts.length && !done; i++) {
       const a = out[out.length - 1], b = pts[i];
-      const hit = firstHit(a, b, caps, dist);
-      if (!hit) { out.push(b); dist += DMath.hypot(b.x - a.x, b.y - a.y); continue; }
-      // Where she will be when the path reaches her, not the whole capsule:
-      // the wrap goes round that circle (her radius then plus the clearance).
-      if (hit.sd < 0.5) { out.push(b); dist += hit.L; continue; }   // already in it: keep-clear acts
-      const circ = { a: { x: hit.cx, y: hit.cy }, b: { x: hit.cx, y: hit.cy }, rA: hit.r, rB: hit.r };
-      const poly = zonePolygon(circ, PATH_CLEAR_M + 0.1);
+      const hit = firstHit(a, b, caps);
+      if (!hit) { out.push(b); continue; }
+      // Already in it (or on its edge): nothing to wrap, keep-clear acts.
+      const cz = hit.zone.cap;
+      const oa = capsuleOutside(a, cz);
+      if (oa < 0.05) { out.push(b); continue; }
+      // The outline she hugs: 0.6 m out, less when she starts closer than that.
+      const off = Math.min(PATH_CLEAR_M + 0.1, Math.max(0.03, oa - 0.03));
+      const poly = off >= PATH_CLEAR_M + 0.1 ? (hit.zone.poly || (hit.zone.poly = zonePolygon(cz, off))) : zonePolygon(cz, off);
       const legA = offWindDeg(f, hit.ux, hit.uy);
       const beatLeg = base.upwind && Math.abs(legA) < vmgDeg + 5;
       const t = beatLeg ? (legA >= 0 ? 1 : -1) : 0;
-      // Astern: the side her stern is on (she moves toward the path's left
-      // when cross(path, v) > 0, so her stern is to the right).
-      const crossV = hit.ux * (hit.zone.z.vy || 0) - hit.uy * (hit.zone.z.vx || 0);
-      const astern = crossV > 0 ? -1 : 1;
+      // Round the stern end: the side of the leg her position now is on.
+      const crossA = hit.ux * (cz.a.y - a.y) - hit.uy * (cz.a.x - a.x);
+      const astern = crossA >= 0 ? 1 : -1;
       const leeward = (-hit.uy * f.ux + hit.ux * f.uy) < 0 ? 1 : -1;
       const pref = hit.zone.z.kind === 'row' ? [astern, -astern] : [leeward, -leeward];
-      let wrap = null;
-      for (const side of pref) {
-        wrap = wrapZone(a, poly, side, t, f, vmgDeg, (E) => {
+      // Both sides of the zone, each re-planned to the aim; the stern end
+      // (leeward for mark-room) unless the other way round is shorter by
+      // PATH_SIDE_BIAS_M (crossing well ahead of a boat costs next to nothing
+      // round her bow end; ducking a boat that is level costs much more).
+      let best = null;
+      for (let si = 0; si < 2; si++) {
+        const side = pref[si];
+        let wrap = wrapZone(a, poly, side, t, f, vmgDeg, (E) => {
           // The zig-zag (or straight line) from E must start clear of her.
           const nb = basePath(E, aim, f, t || s, { vmgDeg, wallC });
           if (nb.pts.length < 2) return true;
           if (!beatLeg && !stepSailable(E, nb.pts[1], f, vmgDeg, 0)) return false;
-          return segmentClear(E, nb.pts[1], [{ cap: circ }]);
+          return segmentClear(E, nb.pts[1], [hit.zone]);
         });
-        if (wrap) break;
+        // The wrap itself stays clear of the other zones too.
+        if (wrap && !wrapClear(wrap.pts, caps, hit.zone)) wrap = null;
+        if (!wrap) continue;
+        const tail = wrap.pts.slice(1);
+        let det = 1, blk = false;
+        if (depth < 3) {
+          const rest = planPath(wrap.exit, aim, windFromDeg, t || s, zones, map, { vmgDeg, wallMarginM, depth: depth + 1 });
+          for (let k = 1; k < rest.pts.length; k++) tail.push(rest.pts[k]);
+          det += rest.detours;
+          blk = rest.blocked;
+        } else {
+          // Depth limit: the plain zig-zag from the exit on (never a straight
+          // line through the no-go angle, which would look shorter).
+          const nb = basePath(wrap.exit, aim, f, t || s, { vmgDeg, wallC });
+          for (let k = 1; k < nb.pts.length; k++) tail.push(nb.pts[k]);
+        }
+        const all = [a].concat(tail);
+        const eff = polylineLength(all) + countTacks(all, f, t || s) * PATH_TACK_COST_M + (si === 0 ? 0 : PATH_SIDE_BIAS_M) + (blk ? 1e6 : 0);
+        if (!best || eff < best.eff) best = { tail, det, blk, eff };
       }
-      if (!wrap) { blocked = true; out.push(b); dist += hit.L; continue; }
-      detours++;
-      for (let k = 1; k < wrap.pts.length; k++) out.push(wrap.pts[k]);
-      for (let k = 1; k < wrap.pts.length; k++) dist += DMath.hypot(wrap.pts[k].x - wrap.pts[k - 1].x, wrap.pts[k].y - wrap.pts[k - 1].y);
-      const E = wrap.exit;
-      if (depth < 3) {
-        const rest = planPath(E, aim, windFromDeg, t || s, zones, map, { vmgDeg, wallMarginM, depth: depth + 1, dist0: dist });
-        for (let k = 1; k < rest.pts.length; k++) out.push(rest.pts[k]);
-        detours += rest.detours;
-        blocked = blocked || rest.blocked;
-      } else {
-        // Depth limit: the plain zig-zag from the exit on (never a straight
-        // line through the no-go angle, which would look shorter).
-        const nb = basePath(E, aim, f, t || s, { vmgDeg, wallC });
-        for (let k = 1; k < nb.pts.length; k++) out.push(nb.pts[k]);
-      }
+      if (!best) { blocked = true; out.push(b); continue; }
+      detours += best.det;
+      blocked = blocked || best.blk;
+      for (const q of best.tail) out.push(q);
       done = true;
     }
     pts = out;
+  }
+  // Final check against every zone as drawn: a path that still enters one
+  // (neither side sailable, or the re-planning ran out of depth) is blocked.
+  if (!blocked && caps.length) {
+    for (let i = 1; i < pts.length && !blocked; i++) {
+      const L = DMath.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+      const n = Math.max(1, Math.ceil(L / 0.25));
+      for (let k = (i === 1 ? 1 : 0); k <= n && !blocked; k++) {
+        const q = { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * k / n, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * k / n };
+        for (const c of caps) if (capsuleOutside(q, c.cap) < -0.02 && capsuleOutside(pts[0], c.cap) >= 0.05) { blocked = true; break; }
+      }
+    }
   }
   const length = polylineLength(pts);
   const tacks = base.upwind ? countTacks(pts, f, s) : 0;
