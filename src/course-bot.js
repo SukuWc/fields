@@ -87,6 +87,9 @@ export const CROSS_SOLO_RADIUS_M = 30;     // the choice only when no third boat
 // course-level upwind tack when the post-tack path (plus the tack's cost) is
 // PATH_TACK_HYST_M shorter and Rule 13 allows the tack. The safety layers
 // (contact escape, keep clear, Rule 13, walls, recovery, start) stay above.
+export const MARK_GUARD_M = 3.5;         // keep-clear courses stay this far from a mark
+export const MARK_GUARD_LEN_M = 9;       // ... over this much of the course ahead
+export const MARK_GUARD_MAX_DEG = 40;    // ... bending the course by at most this
 export const PATH_FOLLOW = true;
 export const PATH_LOOKAHEAD_M = 8;
 export const PATH_SPEED_MIN_MPS = 1.5;   // floor for the arrival-time speed (slow after a tack)
@@ -965,7 +968,41 @@ export class CourseBot {
     this.leg = act.kind;
     if (act.tack) { this.tacks++; this.reason = 'keep clear'; }
     if (act.depower) this._depower = true;
-    return act.twa;
+    return act.tack ? act.twa : this.markGuard(sim, me, act.twa, wind);
+  }
+
+  // A keep-clear course (e.g. running down to pass astern of a boat) must not
+  // run her into a mark: if the next MARK_GUARD_LEN_M along it pass within
+  // MARK_GUARD_M of a mark, the nearest course on the same tack (a few degrees
+  // off, up to MARK_GUARD_MAX_DEG) that clears every mark is used instead
+  // (sweep 'boxes 6 m closer': a Rule 11 run-down touched the windward mark).
+  markGuard(sim, me, twa, wind) {
+    const marks = [];
+    for (const m of sim.marks || []) {
+      const a = anchorOf(m);
+      if (a && DMath.hypot(a.x - me.x, a.y - me.y) < MARK_GUARD_LEN_M + MARK_GUARD_M) marks.push(a);
+    }
+    if (!marks.length || !Number.isFinite(twa)) return twa;
+    const side = twa >= 0 ? 1 : -1;
+    const clear = (tw) => {
+      const h = headingForTwa(tw, wind);
+      const ux = DMath.sin(h), uy = -DMath.cos(h);
+      for (const a of marks) {
+        const dx = a.x - me.x, dy = a.y - me.y;
+        const along = Math.min(Math.max(dx * ux + dy * uy, 0), MARK_GUARD_LEN_M);
+        if (DMath.hypot(dx - ux * along, dy - uy * along) < MARK_GUARD_M) return false;
+      }
+      return true;
+    };
+    if (clear(twa)) return twa;
+    for (let d = 5; d <= MARK_GUARD_MAX_DEG; d += 5) {
+      for (const sg of [1, -1]) {
+        const m = Math.abs(twa) + sg * d;
+        if (m < 50 || m > 175) continue;
+        if (clear(side * m)) { this.markGuards = (this.markGuards || 0) + 1; return side * m; }
+      }
+    }
+    return twa;
   }
 
   // Upwind port / starboard give-way choice for the port boat (Rule 10,
