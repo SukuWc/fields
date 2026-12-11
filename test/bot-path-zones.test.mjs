@@ -1,3 +1,4 @@
+// A wrapped path keeps >= 0.4 m from the circle (PATH_CLEAR_M 0.5; 1.0 made seeds 3/8 worse).
 // Meeting circles (bot-path.js), the active ones (within PATH_ACTIVE_M along
 // the path; a further meeting is drawn but ignored): no planned path point comes within the
 // meeting radius of the predicted position of the boat she keeps clear of at
