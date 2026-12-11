@@ -1067,16 +1067,17 @@ export class CourseBot {
     const vNow = Number.isFinite(v) && v > PATH_SPEED_MIN_MPS ? v : PATH_SPEED_MIN_MPS;
     this.pathSpeed = Number.isFinite(this.pathSpeed) ? this.pathSpeed + (vNow - this.pathSpeed) * PATH_SPEED_LP : vNow;
     const sides = this.path && this.path.sides && this.path.s === s ? this.path.sides : null;
-    const opts = { vmgDeg: UPWIND_VMG_DEG, wallMarginM: WALL_MARGIN_M, speed: this.pathSpeed, sides };
+    const active = this.path && this.path.active && this.path.s === s ? this.path.active : null;
+    const opts = { vmgDeg: UPWIND_VMG_DEG, wallMarginM: WALL_MARGIN_M, speed: this.pathSpeed, sides, active };
     const p = { x: me.x, y: me.y };
     const beating = Math.abs(b.twa) < 90;
     // Committed to a wrap (a duck on this tack): tack only for a clear gain.
-    this.pathHyst = this.path && this.path.detours > 0 && this.path.s === s ? PATH_TACK_HYST_M : PATH_TACK_HYST0_M;
     this.path = planPath(p, aim, wind, s, this.zones, sim.map, opts);
+    this.pathHyst = this.path.detours > 0 ? PATH_TACK_HYST_M : PATH_TACK_HYST0_M;
     // After tacking from port she is on starboard: the Rule 10 zones of the
     // boats she keeps clear of now (starboard tackers) no longer apply to her.
     const tz = s > 0 ? this.zones.filter((z) => !(z.kind === 'row' && z.rule === 'Rule 10')) : this.zones;
-    this.pathTack = this.path.upwind && beating ? planPath(p, aim, wind, -s, tz, sim.map, { ...opts, sides: null }) : null;
+    this.pathTack = this.path.upwind && beating ? planPath(p, aim, wind, -s, tz, sim.map, { ...opts, sides: null, active: this.path && this.path.active ? this.path.active : null }) : null;
     if (this.pathTack) {
       // The tack now is on top of the post-tack path's own tacks, and only
       // counts when Rule 13 lets her tack here.

@@ -242,13 +242,14 @@ export function botAimGuides(boats, view) {
     if (Array.isArray(b.mt)) for (const m of b.mt) {
       if (!Array.isArray(m) || !m.slice(0, 5).every(Number.isFinite)) continue;
       const [mx, my, mr, ox, oy] = m;
-      const mc = m[5] ? BOT_MEET_CONFLICT_COLOR : BOT_MEET_COLOR;
+      const mc = m[5] === 1 ? BOT_MEET_CONFLICT_COLOR : BOT_MEET_COLOR;
+      const fo = m[5] === 2 ? 0.4 : 1;   // beyond the activation range: drawn fainter, the path ignores it
       for (let k = 0; k < BOT_AIM_SEGMENTS; k++) {
         const a0 = 2 * Math.PI * k / BOT_AIM_SEGMENTS, a1 = 2 * Math.PI * (k + 1) / BOT_AIM_SEGMENTS;
-        out.push({ type: 'guide', color: mc, opacity: 0.9, x1: mx + mr * Math.cos(a0), y1: my + mr * Math.sin(a0), x2: mx + mr * Math.cos(a1), y2: my + mr * Math.sin(a1) });
-        out.push({ type: 'guide', color: mc, opacity: 0.35, x1: ox + Math.cos(a0), y1: oy + Math.sin(a0), x2: ox + Math.cos(a1), y2: oy + Math.sin(a1) });
+        out.push({ type: 'guide', color: mc, opacity: 0.9 * fo, x1: mx + mr * Math.cos(a0), y1: my + mr * Math.sin(a0), x2: mx + mr * Math.cos(a1), y2: my + mr * Math.sin(a1) });
+        out.push({ type: 'guide', color: mc, opacity: 0.35 * fo, x1: ox + Math.cos(a0), y1: oy + Math.sin(a0), x2: ox + Math.cos(a1), y2: oy + Math.sin(a1) });
       }
-      out.push({ type: 'guide', color: mc, opacity: 0.35, x1: ox, y1: oy, x2: mx, y2: my });
+      out.push({ type: 'guide', color: mc, opacity: 0.35 * fo, x1: ox, y1: oy, x2: mx, y2: my });
     }
     // Planned paths: the one she follows solid, the one after tacking now
     // fainter and dashed, each with its effective length above its first leg.

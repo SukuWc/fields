@@ -1,4 +1,5 @@
-// Meeting circles (bot-path.js): no planned path point comes within the
+// Meeting circles (bot-path.js), the active ones (within PATH_ACTIVE_M along
+// the path; a further meeting is drawn but ignored): no planned path point comes within the
 // meeting radius of the predicted position of the boat she keeps clear of at
 // that time (arrival time = distance along the path / the bot's own low-passed
 // speed, bot.pathSpeed; the other boat holds course and speed; radius rA ->
@@ -12,15 +13,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SimCore } from '../src/host.js';
 import { ZONE_LOOK_S } from '../src/bot-rules.js';
-import { PATH_HIT_S } from '../src/bot-path.js';
+import { PATH_HIT_S, PATH_ACTIVE_M, PATH_ACTIVE_HYST_M } from '../src/bot-path.js';
 
 const DT = 1 / 30;
 
 // Smallest gap (centre distance - radius) between the path and each moving zone boat.
-function meetGap(pts, zones, speed) {
+function meetGap(pts, zones, speed, prevActive = null) {
   let mn = Infinity;
   for (const z of zones) {
-    let along = 0;
+    let along = 0, zmn = Infinity, d0 = null;
     for (let i = 1; i < pts.length; i++) {
       const L = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
       const n = Math.max(1, Math.ceil(L / 0.25));
@@ -29,10 +30,16 @@ function meetGap(pts, zones, speed) {
         if (t > PATH_HIT_S || t < 0.1) continue;
         const x = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * k / n, y = pts[i - 1].y + (pts[i].y - pts[i - 1].y) * k / n;
         const r = z.r + (z.r2 - z.r) * Math.min(t, ZONE_LOOK_S) / ZONE_LOOK_S;
-        mn = Math.min(mn, Math.hypot(x - (z.x + z.vx * t), y - (z.y + z.vy * t)) - r);
+        const g = Math.hypot(x - (z.x + z.vx * t), y - (z.y + z.vy * t)) - r;
+        zmn = Math.min(zmn, g);
+        if (g < 0 && d0 === null) d0 = along + L * k / n;
       }
       along += L;
     }
+    // Only a meeting that starts within the activation range (plus its
+    // hysteresis) must be cleared; a further one is drawn but ignored.
+    if (prevActive && d0 !== null && d0 > PATH_ACTIVE_M + (prevActive[String(z.other)] ? PATH_ACTIVE_HYST_M : 0)) continue;
+    mn = Math.min(mn, zmn);
   }
   return mn;
 }
@@ -43,7 +50,7 @@ function scan(scenario, seconds, every) {
   core.command({ type: 'restart', scenario });
   core.tick({ dt: DT, held: [], present: false });
   const sim = core.sim;
-  let checked = 0, blockedN = 0;
+  let checked = 0, blockedN = 0, minWrap = Infinity;
   const bad = [];
   const hist = new Map();   // boat -> { kind, side, cx, cy, flips, sideFlips, jumps }
   for (let i = 0; i < seconds * 30; i++) {
@@ -69,17 +76,20 @@ function scan(scenario, seconds, every) {
         if (m) { h.cx = m.x; h.cy = m.y; }
       } else { h.kind = null; h.cx = null; h.cy = null; }
       hist.set(b.boatId, h);
+      const pa = h.prevActive || {};   // the activation memory this step's plan started from
+      h.prevActive = path.active;
       if (i % every || !zones.length) continue;
       const speed = bt.pathSpeed || 2.7;
       // Already within the radius now: the keep-clear layer's business.
-      if (meetGap([path.pts[0], path.pts[0], path.pts[0]], zones, 1e9) < 0) continue;
+      if (zones.some((z) => Math.hypot(path.pts[0].x - z.x, path.pts[0].y - z.y) < z.r + 0.5)) continue;
       checked++;
-      const mn = meetGap(path.pts, zones, speed);
+      const mn = meetGap(path.pts, zones, speed, pa);
+      if (path.detours > 0 && mn < minWrap) minWrap = mn;
       if (mn < -0.05 && path.blocked) blockedN++;
       else if (mn < -0.05) bad.push({ scenario, t: +(i / 30).toFixed(1), boat: b.boatId, mn: +mn.toFixed(2) });
     }
   }
-  return { checked, bad, blockedN, hist: [...hist.values()] };
+  return { checked, bad, blockedN, minWrap, hist: [...hist.values()] };
 }
 
 test('situations 29-35: planned paths stay out of the meeting circles, without oscillating', () => {
@@ -87,6 +97,8 @@ test('situations 29-35: planned paths stay out of the meeting circles, without o
   for (let sc = 29; sc <= 35; sc++) {
     const r = scan(sc, 20, 3);
     total += r.checked;
+    // A wrapped path keeps a visible margin from the circle (PATH_CLEAR_M), not just a touch.
+    assert.ok(r.minWrap >= 0.4, `scenario ${sc}: wrapped path ${r.minWrap} m from the meeting circle`);
     assert.deepEqual(r.bad, [], `scenario ${sc}: ${JSON.stringify(r.bad.slice(0, 3))}`);
     assert.ok(r.blockedN <= Math.max(2, r.checked * 0.1), `scenario ${sc}: ${r.blockedN} of ${r.checked} blocked`);
     for (const h of r.hist) {

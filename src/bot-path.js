@@ -31,7 +31,9 @@ const DEG = 180 / Math.PI;
 export const PATH_TACK_COST_M = 15;      // a tack costs about this much distance (≈ 5 s at 2.7 m/s)
 export const PATH_TACK_HYST_M = 5;       // tack only if the tacked path is this much shorter once she follows a wrap (a duck)
 export const PATH_TACK_HYST0_M = 1;      // ... and this much otherwise (a decision between a duck and a tack is near a tie)
-export const PATH_CLEAR_M = 0.5;         // the wrap hugs a zone at this clearance
+export const PATH_CLEAR_M = 1.0;         // the wrap hugs a zone at this clearance
+export const PATH_ACTIVE_M = 30;         // a meeting bends the path only within this far along it (further ones are drawn, ignored)
+export const PATH_ACTIVE_HYST_M = 5;     // ... and stays active up to this much further (no flicker at the threshold)
 export const PATH_HIT_S = 16;            // row zones are met up to this far ahead along the path
 export const PATH_HIT_ROOM_S = 10;   // the mark-room zone only this far ahead
 export const PATH_SPEED_MPS = 2.7;       // default speed: time along the path = length / her speed (course-bot.js passes her own, low-passed)
@@ -150,12 +152,15 @@ function clearOf(p, caps, margin) {
   return true;
 }
 
+// Key of a zone's boat (the committed side / activation memory).
+function zoneKey(z) { return z.other != null ? String(z.other) : 'mark'; }
+
 // First meeting of segment a-b with a zone, time aware: at path distance
 // dist0 + sd (time t = that / PATH_SPEED_MPS, up to PATH_HIT_S) the zone's
 // boat is at z + v t with radius rA + (rB - rA) min(t, ZONE_LOOK_S) /
 // ZONE_LOOK_S; a meeting is within that radius plus PATH_CLEAR_M. Returns
 // { sd, zone, L, ux, uy, cx, cy, r }: where she will be then and her radius.
-function firstHit(a, b, caps, dist0, speed = PATH_SPEED_MPS) {
+function firstHit(a, b, caps, dist0, speed = PATH_SPEED_MPS, active = null, range = PATH_ACTIVE_M) {
   const L = DMath.hypot(b.x - a.x, b.y - a.y);
   if (!(L > 1e-6)) return null;
   const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
@@ -169,6 +174,8 @@ function firstHit(a, b, caps, dist0, speed = PATH_SPEED_MPS) {
     for (const c of caps) {
       const z = c.z;
       if (z.kind === 'room' && t > PATH_HIT_ROOM_S) continue;
+      // Only a meeting within the activation range along the path counts.
+      if (dist0 + sd > range + (active && active[zoneKey(z)] ? PATH_ACTIVE_HYST_M : 0)) continue;
       const r = z.r + ((Number.isFinite(z.r2) ? z.r2 : z.r) - z.r) * tt / ZONE_LOOK_S;
       const cx = z.x + z.vx * t, cy = z.y + z.vy * t;
       if (DMath.hypot(px - cx, py - cy) < r + PATH_CLEAR_M) return { sd, zone: c, L, ux, uy, cx, cy, r };
@@ -248,20 +255,20 @@ function countTacks(pts, f, s) {
 // Full plan: { pts, length, tacks, eff (length + tacks x cost), upwind,
 // detours, blocked, s }. p: her position, aim: strategic aim, s: first tack,
 // zones: noGoZones() output, map: { width, height } (walls).
-export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wallMarginM = 9, depth = 0, dist0 = 0, speed = PATH_SPEED_MPS, sides = null } = {}) {
+export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wallMarginM = 9, depth = 0, dist0 = 0, speed = PATH_SPEED_MPS, sides = null, active = null, range = PATH_ACTIVE_M } = {}) {
   const f = pathWindFrame(windFromDeg);
   const wallC = map ? map.width / 2 - 2 - wallMarginM : null;
   const base = basePath(p, aim, f, s, { vmgDeg, wallC });
   const caps = zoneCaps(zones);
   let pts = base.pts, detours = 0, blocked = false;
-  const usedSides = {};
+  const usedSides = {}, usedActive = {};
   if (caps.length) {
     const out = [pts[0]];
     let dist = dist0;
     let done = false;
     for (let i = 1; i < pts.length && !done; i++) {
       const a = out[out.length - 1], b = pts[i];
-      const hit = firstHit(a, b, caps, dist, speed);
+      const hit = firstHit(a, b, caps, dist, speed, active, range);
       if (!hit) { out.push(b); dist += DMath.hypot(b.x - a.x, b.y - a.y); continue; }
       // Where she will be when the path reaches her, not the whole capsule:
       // the wrap goes round that circle (her radius then plus the clearance).
@@ -304,7 +311,7 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
       const leeward = (-hit.uy * f.ux + hit.ux * f.uy) < 0 ? 1 : -1;
       let pref = hit.zone.z.kind === 'row' ? [astern, -astern] : [leeward, -leeward];
       // Commit: the side she wrapped this boat on last step stays first.
-      const key = hit.zone.z.other != null ? String(hit.zone.z.other) : 'mark';
+      const key = zoneKey(hit.zone.z);
       if (sides && (sides[key] === 1 || sides[key] === -1)) pref = [sides[key], -sides[key]];
       let chosen = 0;
       let wrap = null;
@@ -320,13 +327,15 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
       }
       if (!wrap) { blocked = true; out.push(b); dist += hit.L; continue; }
       usedSides[key] = chosen;
+      usedActive[key] = 1;
       detours++;
       for (let k = 1; k < wrap.pts.length; k++) out.push(wrap.pts[k]);
       for (let k = 1; k < wrap.pts.length; k++) dist += DMath.hypot(wrap.pts[k].x - wrap.pts[k - 1].x, wrap.pts[k].y - wrap.pts[k - 1].y);
       const E = wrap.exit;
       if (depth < 3) {
-        const rest = planPath(E, aim, windFromDeg, t || s, zones, map, { vmgDeg, wallMarginM, depth: depth + 1, dist0: dist, speed, sides });
+        const rest = planPath(E, aim, windFromDeg, t || s, zones, map, { vmgDeg, wallMarginM, depth: depth + 1, dist0: dist, speed, sides, active, range });
         Object.assign(usedSides, rest.sides);
+        Object.assign(usedActive, rest.active);
         for (let k = 1; k < rest.pts.length; k++) out.push(rest.pts[k]);
         detours += rest.detours;
         blocked = blocked || rest.blocked;
@@ -344,20 +353,20 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
   const tacks = base.upwind ? countTacks(pts, f, s) : 0;
   // Where she meets each boat with a zone (closest approach along this path,
   // same timing and radius as the planning check): the drawn meeting circle.
-  const meets = depth === 0 ? meetings(pts, zones, speed, dist0) : [];
+  const meets = depth === 0 ? meetings(pts, zones, speed, dist0, usedActive, active, range) : [];
   if (meets.some((m) => m.conflict)) blocked = true;
-  return { pts, length, tacks, eff: length + tacks * PATH_TACK_COST_M, upwind: base.upwind, detours, blocked, s, sides: usedSides, meets };
+  return { pts, length, tacks, eff: length + tacks * PATH_TACK_COST_M, upwind: base.upwind, detours, blocked, s, sides: usedSides, active: usedActive, meets };
 }
 
 // Closest approach of the path (arrival time = distance / speed) to each
 // moving zone's boat (holding course and speed), within PATH_HIT_S: { x, y
 // (her position then), r (her radius then: rA -> rB over ZONE_LOOK_S), gap
 // (centre distance - r), t, ox, oy (our point then), other, conflict (gap < 0) }.
-export function meetings(pts, zones, speed = PATH_SPEED_MPS, dist0 = 0) {
+export function meetings(pts, zones, speed = PATH_SPEED_MPS, dist0 = 0, used = null, prev = null, range = PATH_ACTIVE_M) {
   const out = [];
   for (const z of zones || []) {
     if (!z || z.kind !== 'row' || !Number.isFinite(z.x)) continue;
-    let best = null, along = dist0;
+    let best = null, along = dist0, d0 = null;
     for (let i = 1; i < pts.length && !(best && best.stop); i++) {
       const L = DMath.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
       const n = Math.max(1, Math.ceil(L / 0.5));
@@ -369,11 +378,18 @@ export function meetings(pts, zones, speed = PATH_SPEED_MPS, dist0 = 0) {
         const r = z.r + ((Number.isFinite(z.r2) ? z.r2 : z.r) - z.r) * tt / ZONE_LOOK_S;
         const x = z.x + z.vx * t, y = z.y + z.vy * t;
         const gap = DMath.hypot(ox - x, oy - y) - r;
-        if (!best || gap < best.gap) best = { x, y, r, gap, t, ox, oy };
+        if (gap < 0 && t > 0.05 && d0 === null) d0 = along + L * k / n;
+        if (!best || gap < best.gap) best = { x, y, r, gap, t, ox, oy, d: along + L * k / n };
       }
       along += L;
     }
-    if (best) out.push({ x: best.x, y: best.y, r: best.r, gap: best.gap, t: best.t, ox: best.ox, oy: best.oy, other: z.other, conflict: best.gap < 0 && best.t > 0.05 });
+    if (best) {
+      const key = zoneKey(z), lim = range + (prev && prev[key] ? PATH_ACTIVE_HYST_M : 0);
+      const raw = best.gap < 0 && best.t > 0.05;
+      // conflict: the path still meets her inside the activation range
+      // (the keep-clear layer acts); far: beyond it, drawn but ignored.
+      out.push({ x: best.x, y: best.y, r: best.r, gap: best.gap, t: best.t, ox: best.ox, oy: best.oy, other: z.other, d: best.d, conflict: raw && d0 !== null && d0 <= lim, far: !(used && used[key]) && best.d - dist0 > lim });
+    }
   }
   return out;
 }

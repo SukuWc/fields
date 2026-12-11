@@ -254,10 +254,10 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       // [[x, y, r, ox, oy, conflict], ...]: where the boat she keeps clear of
       // will be at the closest approach along the planned path, her radius
       // then, and where this boat will be at that moment.
-      const mts = bot.path && Array.isArray(bot.path.meets) ? bot.path.meets.filter((m) => m.t > 0.05 && m.gap < 8) : [];
+      const mts = bot.path && Array.isArray(bot.path.meets) ? bot.path.meets.filter((m) => m.t > 0.05 && m.gap < 8) : [];   // flag: 0 clear, 1 conflict, 2 beyond the activation range (drawn, ignored)
       if (mts.length) {
         const q = (v) => Math.round(v * 10) / 10;
-        s.boats[i].mt = mts.slice(0, 4).map((m) => [q(m.x), q(m.y), q(m.r), q(m.ox), q(m.oy), m.conflict ? 1 : 0]);
+        s.boats[i].mt = mts.slice(0, 4).map((m) => [q(m.x), q(m.y), q(m.r), q(m.ox), q(m.oy), m.conflict ? 1 : m.far ? 2 : 0]);
       }
       if (bot.leg) s.boats[i].bl = bot.leg;
     });
