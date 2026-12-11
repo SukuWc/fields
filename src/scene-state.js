@@ -70,6 +70,8 @@
 //          { id, kind, stroke, r | v (local vertices), com? } (moving bodies);
 //          b: the boat id on a boat hull (finish ghost outlines)
 import { lineState, startGuideState } from './start.js';
+import { ZONE_LOOK_S } from './bot-rules.js';
+import { pathForScene } from './bot-path.js';
 import { courseStatics, courseGuideState } from './course.js';
 import { finishLineState, finishGuideState, finishPlaceState } from './finish.js';
 import {
@@ -211,7 +213,8 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
     s.boats[i].next_mark_dist_m = Number.isFinite(st.legM) ? st.legM : null;
     s.boats[i].to_finish_m = Number.isFinite(st.toFinishM) ? st.toFinishM : null;
   });
-  // Computer-player aim point (course-bot.js): aim: [x, y] (0.1 m) and bl:
+  // Computer-player aim point (course-bot.js): aim: [x, y] (0.1 m) (the
+  // strategic aim; she steers along her planned path to it) and bl:
   // leg / mode ('upwind' | 'reach' | 'downwind' | 'round') on boats sailed by
   // a CourseBot while it has an aim; absent for human boats, parked or
   // stopped bots. Drawn by the client when the Dev setting bot_aim_point is on.
@@ -227,6 +230,35 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       if (!bot) return;
       const a = bot.aimPoint();
       s.boats[i].aim = [Math.round(a.x * 10) / 10, Math.round(a.y * 10) / 10];
+      // No-go zones (bot-rules.js noGoZones, walls left out): zn: [[x, y,
+      // r, x2, y2], ...]: one capsule from the boat now to where she is
+      // ZONE_LOOK_S ahead (x2, y2); tapered, radius r at the boat and r2
+      // ahead (scene-build.js draws its outline).
+      const zl = Array.isArray(bot.zones) ? bot.zones.filter((z) => z.kind !== 'wall' && Number.isFinite(z.x) && Number.isFinite(z.r)) : [];
+      if (zl.length) {
+        const T = ZONE_LOOK_S, q = (v) => Math.round(v * 10) / 10;
+        s.boats[i].zn = zl.map((z) => [q(z.x), q(z.y), q(z.r), q(z.x + z.vx * T), q(z.y + z.vy * T), q(Number.isFinite(z.r2) ? z.r2 : z.r)]);
+      }
+      // Planned path (bot-path.js): pth [[x, y], ...] (at most PATH_MAX_POINTS),
+      // pl its effective length (m, tacks included); ptk / ptl the path after
+      // tacking now, while she is beating.
+      if (bot.path && bot.path.pts && bot.path.pts.length > 1) {
+        s.boats[i].pth = pathForScene(bot.path.pts);
+        s.boats[i].pl = Math.round(bot.path.eff);
+        if (bot.pathTack && bot.pathTack.pts && bot.pathTack.pts.length > 1) {
+          s.boats[i].ptk = pathForScene(bot.pathTack.pts);
+          s.boats[i].ptl = Math.round(bot.pathTack.eff);
+        }
+      }
+      // Meeting circles (bot-path.js meetings, the planner's own check): mt
+      // [[x, y, r, ox, oy, conflict], ...]: where the boat she keeps clear of
+      // will be at the closest approach along the planned path, her radius
+      // then, and where this boat will be at that moment.
+      const mts = bot.path && Array.isArray(bot.path.meets) ? bot.path.meets.filter((m) => m.t > 0.05 && m.gap < 8) : [];   // flag: 0 clear, 1 conflict, 2 beyond the activation range (drawn, ignored)
+      if (mts.length) {
+        const q = (v) => Math.round(v * 10) / 10;
+        s.boats[i].mt = mts.slice(0, 4).map((m) => [q(m.x), q(m.y), q(m.r), q(m.ox), q(m.oy), m.conflict ? 1 : m.far ? 2 : 0]);
+      }
       if (bot.leg) s.boats[i].bl = bot.leg;
     });
   }

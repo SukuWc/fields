@@ -46,7 +46,9 @@ import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
 import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M } from './rules.js';
 import { racingBoats } from './finish-ghost.js';
-import { snapshot, keepClearThreat, avoidAction, wouldTackInto, markRoomOffset, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S } from './bot-rules.js';
+import { snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, noGoZones, zoneHit, ZONE_LOOK_S, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG } from './bot-rules.js';
+import { BOAT_LENGTH_M } from './rules.js';
+import { planPath, PATH_TACK_HYST_M, PATH_TACK_HYST0_M, PATH_TACK_COST_M } from './bot-path.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
 export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
@@ -75,6 +77,30 @@ export const HOLD_GAP_DEPTH_M = 6;
 // Rule 13: after postponing a tack this long (s), bear away to pass behind
 // the boat in the way instead of waiting.
 export const TACK_WAIT_MAX_S = 3;
+export const CROSS_LEE_BOW_LEAD_S = 1;     // port reaches the crossing this much before starboard: tack onto her lee bow
+export const CROSS_LAYLINE_NEAR_DEG = 8;   // ... or within this of the starboard layline to the mark: tack
+export const CROSS_CHOICE_HOLD_S = 3;
+export const CROSS_SOLO_RADIUS_M = 30;     // the choice only when no third boat is this close to either boat      // ... and tacks when the predicted conflict is this close      // the choice holds this long after the threat was last seen
+// Path planner (bot-path.js): this.path / this.pathTack are planned and drawn
+// every step, and she steers along the one she picks: the current tack's
+// path, wrapped tightly round the exclusion zones it meets, or after a
+// course-level upwind tack when the post-tack path (plus the tack's cost) is
+// PATH_TACK_HYST_M shorter and Rule 13 allows the tack. The safety layers
+// (contact escape, keep clear, Rule 13, walls, recovery, start) stay above.
+export const MARK_GUARD_M = 3.5;         // keep-clear courses stay this far from a mark
+export const MARK_GUARD_LEN_M = 9;       // ... over this much of the course ahead
+export const MARK_GUARD_MAX_DEG = 40;    // ... bending the course by at most this
+export const PATH_FOLLOW = true;
+export const PATH_LOOKAHEAD_M = 8;
+export const PATH_SPEED_MIN_MPS = 1.5;   // floor for the arrival-time speed (slow after a tack)
+export const PATH_SPEED_LP = 0.1;        // per-step low-pass of that speed
+// Zone steering (zoneStep): on only in a crowd (at least ZONE_CROWD_N other
+// boats within CROSS_SOLO_RADIUS_M; one-on-one the crossing choice decides).
+export const ZONE_STEER = false;  // off: Rule 10 only, bear away only, racing only still gave 5 infringements on fluid seeds 1-8 and a penalty in the boxes sweep
+export const ZONE_CROWD_N = 2;
+export const ZONE_TWA_STEP_DEG = 5;
+export const ZONE_MIN_TWA_DEG = 42;        // never pinch above this for a zone
+export const ZONE_MAX_TWA_DEG = 170;
 export const TACK_ABORT_PAST_DEG = 25;   // bear back out of a tack until this far past head to wind
 export const TACK_ABORT_DONE_DEG = 40;   // a tack is done this far onto the new side (close-hauled)
 export const TACK_ABORT_TWA_DEG = 45;    // back onto the old tack at this TWA
@@ -387,15 +413,26 @@ export class CourseBot {
     this.tacks = 0;
     this.gybes = 0;
     this.reason = null;      // why the last tack / gybe happened (tests, tutorial later)
-    this.aim = null;         // current aim point { x, y } (scene state: boats[i].aim), null when parked / stopped
+    // Strategic aim: where the course logic wants to go (mark, layline,
+    // start target); written through this.aim. She steers along her planned
+    // path to it (bot-path.js; planPaths, pathLookahead), not at a waypoint.
+    this.strategicAim = null;  // scene state: boats[i].aim
+    this.zones = [];           // no-go zones (bot-rules.js noGoZones), scene state: boats[i].zn
+    this.path = null;          // planned path (bot-path.js planPath), scene state: boats[i].pth / pl
+    this.pathTack = null;      // ... after tacking now (upwind), scene state: boats[i].ptk / ptl
   }
 
   // The point the bot is steering for now, or null (parked after the
   // finish, stopped by the user, no course target).
   aimPoint() {
-    if (this.stopped || !this.aim) return null;
-    return this.aim;
+    if (this.stopped) return null;
+    return this.strategicAim;
   }
+
+  get aim() { return this.strategicAim; }
+  set aim(v) { this.strategicAim = v; }
+
+  steerAim() { return this.strategicAim; }
 
   boat() {
     return this.driver.boat();
@@ -502,6 +539,7 @@ export class CourseBot {
     if (kind === 'upwind') {
       let why = null;
       if (shouldTackUpwind(s, beta)) why = 'layline';
+      else if (PATH_FOLLOW && this.path && this.pathTack && this.pathTackSafe && this.path.s === s && this.pathTack.eff < this.path.eff - this.pathHyst) why = 'shorter path';
       else if (this.sideWallAhead(sim, b, s, f)) why = 'side wall';
       else if (this.endWallAhead(sim, b, f, true)) {
         const ahead = (aim.x - p.x) * f.ux + (aim.y - p.y) * f.uy;
@@ -511,6 +549,13 @@ export class CourseBot {
         s = -s;
         this.tacks++;
         this.reason = why;
+      }
+      // Along the planned path where it leaves the zig-zag (a wrap round a
+      // zone), on this tack, never above close-hauled.
+      if (PATH_FOLLOW && !why && this.path && this.path.detours > 0 && this.path.s === s) {
+        const la = this.pathLookahead(p);
+        const t = la ? twaToward(p, la, wind) : null;
+        if (t !== null && s * t > 0) { this.set(s * Math.min(150, Math.max(UPWIND_VMG_DEG, Math.abs(t)))); return; }
       }
       this.set(s * UPWIND_VMG_DEG);
       return;
@@ -746,9 +791,17 @@ export class CourseBot {
     const s = this.tackSign(b);
     const recovering = !!(this.recovery && this.steps < this.recovery.until);
 
+    // No-go zones (debug draw: boats[i].zn; zoneStep).
+    this.zones = this.rules ? noGoZones(me, snaps, wind, { mark: ctx.mark, map: sim.map }) : [];
+    // Planned path to the strategic aim on her tack, and the one after tacking now.
+    this.planPaths(sim, b, me, s, wind, snaps);
     // 3. Keep clear.
     if (snaps.length) {
       const kc = this.keepClearStep(sim, b, me, snaps, s, wind, plan, { urgentOnly: recovering, ctx });
+      if (kc === null && ZONE_STEER && !this.orbiting) {
+        const z = this.zoneStep(b, me, snaps, s, wind, plan);
+        if (z !== null) { plan = z; this.layer = 'zone'; this.leg = 'zone'; }
+      }
       // Orbiting a mark: keep clear on her tack (bear away / head up), or by
       // slowing on the orbit if keeping clear would mean tacking back.
       if (kc !== null && this.orbiting && kc * s < 0) { this._depower = true; this.layer = 'keep-clear'; this.leg = 'orbit-slow'; }
@@ -900,18 +953,185 @@ export class CourseBot {
       if (threat.t <= SLOW_WITHIN_S) this._depower = true;
       return this.twaAlongLine(line, this.holdDir, START_GYBE_TWA_DEG, wind);
     }
-    const upwind = Math.abs(b.twa) < 90;
-    const act = avoidAction(me, threat, s, wind, {
-      upwind, planTwa: plan,
-      canTack: () => !wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps),
-    });
+    const canTack = () => !wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps);
+    const choice = this.crossChoice(b, me, threat, s, wind, ctx, canTack, snaps);
+    // A duck she chose upwind stays an upwind duck while she bears away
+    // past 90° (else the off-wind branch bore her away to 175° and gybed).
+    // (A lee-bow tack that waited until the conflict was 3 s away, holding
+    // her course, fell back to a duck too late whenever the tack had become
+    // unsafe by then: scenario 28 fluid seeds 2 and 3. She tacks as soon as
+    // she chooses to.)
+    const upwind = Math.abs(b.twa) < 90 || choice === 'duck';
+    const act = avoidAction(me, threat, s, wind, { upwind, planTwa: plan, canTack, choice });
     this.avoiding = { kind: act.kind, rule: threat.rule, other: threat.other.id, t: threat.t };
     this.avoidCount++;
-    this.aim = act.aim;
     this.leg = act.kind;
     if (act.tack) { this.tacks++; this.reason = 'keep clear'; }
     if (act.depower) this._depower = true;
-    return act.twa;
+    return act.tack ? act.twa : this.markGuard(sim, me, act.twa, wind);
+  }
+
+  // A keep-clear course (e.g. running down to pass astern of a boat) must not
+  // run her into a mark: if the next MARK_GUARD_LEN_M along it pass within
+  // MARK_GUARD_M of a mark, the nearest course on the same tack (a few degrees
+  // off, up to MARK_GUARD_MAX_DEG) that clears every mark is used instead
+  // (sweep 'boxes 6 m closer': a Rule 11 run-down touched the windward mark).
+  markGuard(sim, me, twa, wind) {
+    const marks = [];
+    for (const m of sim.marks || []) {
+      const a = anchorOf(m);
+      if (a && DMath.hypot(a.x - me.x, a.y - me.y) < MARK_GUARD_LEN_M + MARK_GUARD_M) marks.push(a);
+    }
+    if (!marks.length || !Number.isFinite(twa)) return twa;
+    const side = twa >= 0 ? 1 : -1;
+    const clear = (tw) => {
+      const h = headingForTwa(tw, wind);
+      const ux = DMath.sin(h), uy = -DMath.cos(h);
+      for (const a of marks) {
+        const dx = a.x - me.x, dy = a.y - me.y;
+        const along = Math.min(Math.max(dx * ux + dy * uy, 0), MARK_GUARD_LEN_M);
+        if (DMath.hypot(dx - ux * along, dy - uy * along) < MARK_GUARD_M) return false;
+      }
+      return true;
+    };
+    if (clear(twa)) return twa;
+    for (let d = 5; d <= MARK_GUARD_MAX_DEG; d += 5) {
+      for (const sg of [1, -1]) {
+        const m = Math.abs(twa) + sg * d;
+        if (m < 50 || m > 175) continue;
+        if (clear(side * m)) { this.markGuards = (this.markGuards || 0) + 1; return side * m; }
+      }
+    }
+    return twa;
+  }
+
+  // Upwind port / starboard give-way choice for the port boat (Rule 10,
+  // she is on port, the other boat on starboard), from what she sees:
+  //   tack: the Rule 13 check says a tack is safe and either she reaches the
+  //         crossing more than CROSS_LEE_BOW_LEAD_S before the starboard
+  //         boat (just short of crossing: she tacks onto her lee bow, clear
+  //         ahead and to leeward), or she is near or past the starboard
+  //         layline to the windward mark (the tack fetches it);
+  //   duck: otherwise (level or behind): bear away astern, at most
+  //         DUCK_MAX_TWA_DEG, slowing if that is not enough.
+  // (Crossing ahead with a safe margin raises no threat at all.) The choice
+  // is kept for the encounter (CROSS_CHOICE_HOLD_S after she last saw the
+  // threat) so it does not flip. Returns 'tack' | 'duck' | null.
+  crossChoice(b, me, threat, s, wind, ctx, canTack, snaps = []) {
+    const o = threat.other;
+    if (threat.rule !== 'Rule 10' || s <= 0 || headingTwa(o.hull_angle, wind) >= 0) return null;
+    // Racing only: before her start the holding / approach logic keeps clear.
+    const seq = this.driver.sim && this.driver.sim.startSequence;
+    if (seq && !seq.hasStarted(b)) return null;
+    // One-on-one only: with a third boat within CROSS_SOLO_RADIUS_M of her
+    // (or of the starboard boat) she keeps clear with the plain M4 logic,
+    // re-judged every step against every boat, and drops any held choice.
+    // (Holding a lee-bow tack or a duck for one boat made her react late
+    // to the others in the three-bot race.)
+    for (const q of snaps) {
+      if (q.id === o.id) continue;
+      if (DMath.hypot(q.x - me.x, q.y - me.y) < CROSS_SOLO_RADIUS_M || DMath.hypot(q.x - o.x, q.y - o.y) < CROSS_SOLO_RADIUS_M) { this.kcChoice = null; return null; }
+    }
+    const c = this.kcChoice;
+    if (c && c.other === o.id && this.steps <= c.until) {
+      c.until = this.steps + CROSS_CHOICE_HOLD_S * 30;
+      return c.kind;
+    }
+    if (Math.abs(b.twa) >= 90) return null;
+    let kind = 'duck';
+    let fetch = false;
+    if (canTack()) {
+      const lead = crossingLead(me, o);
+      if (ctx && ctx.mark) {
+        const tm = twaToward({ x: me.x, y: me.y }, ctx.mark, wind);
+        fetch = tm < 0 && -tm >= UPWIND_VMG_DEG - CROSS_LAYLINE_NEAR_DEG && -tm < 90;
+      }
+      if (fetch || (lead !== null && lead > CROSS_LEE_BOW_LEAD_S)) kind = 'tack';
+    }
+    this.kcChoice = { other: o.id, kind, fetch: kind === 'tack' && fetch, until: this.steps + CROSS_CHOICE_HOLD_S * 30 };
+    this.crossChoices = this.crossChoices || {};
+    this.crossChoices[kind] = (this.crossChoices[kind] || 0) + 1;
+    return kind;
+  }
+
+  planPaths(sim, b, me, s, wind, snaps) {
+    const aim = this.strategicAim;
+    this.pathTackSafe = false;
+    this.pathHyst = PATH_TACK_HYST_M;
+    if (!aim || this.stopped || !Number.isFinite(aim.x)) { this.path = null; this.pathTack = null; return; }
+    // Her own speed, low-passed (arrival time along the path = distance /
+    // this, so the meeting circle does not jump with every speed wobble),
+    // and the side she wrapped each boat on last step (kept unless it is no
+    // longer sailable: commit, no flip-flopping between ducking sides).
+    const v = DMath.hypot(me.vx || 0, me.vy || 0);
+    const vNow = Number.isFinite(v) && v > PATH_SPEED_MIN_MPS ? v : PATH_SPEED_MIN_MPS;
+    this.pathSpeed = Number.isFinite(this.pathSpeed) ? this.pathSpeed + (vNow - this.pathSpeed) * PATH_SPEED_LP : vNow;
+    const sides = this.path && this.path.sides && this.path.s === s ? this.path.sides : null;
+    const active = this.path && this.path.active && this.path.s === s ? this.path.active : null;
+    const opts = { vmgDeg: UPWIND_VMG_DEG, wallMarginM: WALL_MARGIN_M, speed: this.pathSpeed, sides, active };
+    const p = { x: me.x, y: me.y };
+    const beating = Math.abs(b.twa) < 90;
+    // Committed to a wrap (a duck on this tack): tack only for a clear gain.
+    this.path = planPath(p, aim, wind, s, this.zones, sim.map, opts);
+    this.pathHyst = this.path.detours > 0 ? PATH_TACK_HYST_M : PATH_TACK_HYST0_M;
+    // After tacking from port she is on starboard: the Rule 10 zones of the
+    // boats she keeps clear of now (starboard tackers) no longer apply to her.
+    const tz = s > 0 ? this.zones.filter((z) => !(z.kind === 'row' && z.rule === 'Rule 10')) : this.zones;
+    this.pathTack = this.path.upwind && beating ? planPath(p, aim, wind, -s, tz, sim.map, { ...opts, sides: null, active: this.path && this.path.active ? this.path.active : null }) : null;
+    if (this.pathTack) {
+      // The tack now is on top of the post-tack path's own tacks, and only
+      // counts when Rule 13 lets her tack here.
+      this.pathTack.tacks++;
+      this.pathTack.eff += PATH_TACK_COST_M;
+      this.pathTackSafe = !(snaps && snaps.length && wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps));
+    }
+  }
+
+  // PATH_FOLLOW: point PATH_LOOKAHEAD_M along the planned path, or null.
+  pathLookahead(p) {
+    const pts = this.path && this.path.pts;
+    if (!pts || pts.length < 2) return null;
+    let left = PATH_LOOKAHEAD_M;
+    for (let i = 1; i < pts.length; i++) {
+      const a = i === 1 ? p : pts[i - 1], q = pts[i];
+      const L = DMath.hypot(q.x - a.x, q.y - a.y);
+      if (L >= left) return { x: a.x + (q.x - a.x) * left / L, y: a.y + (q.y - a.y) * left / L };
+      left -= L;
+    }
+    return pts[pts.length - 1];
+  }
+
+  // Heading selection against the no-go zones, in a crowd only: when the
+  // planned heading (toward the waypoint or the strategic aim) runs into a
+  // right-of-way boat's or the mark-room zone within ZONE_LOOK_S, the
+  // nearest TWA on the same tack (ZONE_MIN_TWA_DEG..ZONE_MAX_TWA_DEG) that
+  // stays out of them all and off the walls. Never a tack (those stay with
+  // rule13Filter); null to keep the plan.
+  zoneStep(b, me, snaps, s, wind, plan) {
+    if (b.tacking || pendingPenaltyCount(b) > 0) return null;
+    // Racing only: before her start the holding / approach logic keeps clear.
+    const seq = this.driver.sim && this.driver.sim.startSequence;
+    if (seq && !seq.hasStarted(b)) return null;
+    if ((plan >= 0 ? 1 : -1) !== s) return null;
+    let near = 0;
+    for (const q of snaps) if (DMath.hypot(q.x - me.x, q.y - me.y) < CROSS_SOLO_RADIUS_M) near++;
+    if (near < ZONE_CROWD_N) return null;
+    // Rule 10 only: port keeps clear of a starboard boat (on port herself).
+    const zs = this.zones.filter((z) => z.kind === 'row' && z.rule === 'Rule 10' && s > 0);
+    if (!zs.length) return null;
+    const v = Math.max(this.speedOf(b), 1.5);
+    if (!zoneHit(me, headingForTwa(plan, wind), v, zs)) return null;
+    const m0 = Math.abs(plan);
+    for (let dm = ZONE_TWA_STEP_DEG; dm <= ZONE_MAX_TWA_DEG - ZONE_MIN_TWA_DEG; dm += ZONE_TWA_STEP_DEG) {
+      for (const m of [m0 + dm]) {   // bear away only (heading up into a crowd made it worse)
+        if (m < ZONE_MIN_TWA_DEG || m > ZONE_MAX_TWA_DEG) continue;
+        if (!zoneHit(me, headingForTwa(s * m, wind), v, zs) && !zoneHit(me, headingForTwa(s * m, wind), v, this.zones, { kinds: ['wall'] })) {
+          this.zoneSteers = (this.zoneSteers || 0) + 1;
+          return s * m;
+        }
+      }
+    }
+    return null;
   }
 
   // Rule 13: a planned tack (upwind, onto the other side) that would put
@@ -1029,21 +1249,22 @@ export class CourseBot {
     // Progress toward the aim point, sampled once a second (not while
     // holding before the start: the holding aim moves on purpose).
     if (!this.progress) this.progress = [];
-    if (this.aim && this.startPhase !== 'hold' && this.steps % 30 === 0) {
-      const d = DMath.hypot(this.aim.x - b.x, this.aim.y - b.y);
-      this.progress.push({ d, x: this.aim.x, y: this.aim.y, v: this.speedOf(b) });
+    const aim = this.steerAim();
+    if (aim && this.startPhase !== 'hold' && this.steps % 30 === 0) {
+      const d = DMath.hypot(aim.x - b.x, aim.y - b.y);
+      this.progress.push({ d, x: aim.x, y: aim.y, v: this.speedOf(b) });
       const n = STUCK_WINDOW_S;
       if (this.progress.length > n) this.progress.shift();
       if (this.progress.length === n) {
         const p0 = this.progress[0];
-        const sameAim = DMath.hypot(p0.x - this.aim.x, p0.y - this.aim.y) < 5;
+        const sameAim = DMath.hypot(p0.x - aim.x, p0.y - aim.y) < 5;
         // Slow as well: a boat sailing fast but not closing (e.g. beating
         // past a layline) is the course logic's business, not stuck.
         let vSum = 0;
         for (const q of this.progress) vSum += q.v;
         if (sameAim && p0.d - d < STUCK_PROGRESS_M && d > 6 && vSum / n < STUCK_SLOW_MEAN_MPS) stuck = true;
       }
-    } else if (!this.aim || this.startPhase === 'hold') this.progress = [];
+    } else if (!aim || this.startPhase === 'hold') this.progress = [];
     if (!stuck) return null;
     // Beam reach toward the middle (positive TWA heads +n).
     let twa = (c > 0 ? -1 : 1) * 90;
