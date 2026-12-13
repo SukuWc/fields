@@ -99,12 +99,48 @@ redList[nColors+1] = 0; greenList[nColors+1] = 0; blueList[nColors+1] = 0;	// ba
 // The palette for clients that colour field values themselves (RemoteHost).
 export const PALETTE = { nColors, red: redList, green: greenList, blue: blueList };
 
-export function get_color(cIndex){
+// Wind speed plot (plot 3) colours, the default race view: grayish light
+// blue where the wind is weakest (#B8C7D6 on screen at palette index 0),
+// straight to dark blue where it is strongest (#1E3A78 on screen at
+// nColors). Same index as the jet palette, so the normalization
+// (speed × 4 × contrast, clamped) is unchanged. The other plots (density,
+// x / y velocity, curl) keep jet.
+// The field texture is not colour managed, so the GPU reads these bytes as
+// linear and the screen shows them sRGB-encoded (lighter). The table stores
+// the decoded values, so the screen shows the colours below; WIND_STORED_*
+// are the bytes actually written.
+export const WIND_LIGHT_RGB = [0xb8, 0xc7, 0xd6];
+export const WIND_DARK_RGB = [0x1e, 0x3a, 0x78];
+function srgbByteToLinearByte(v) {
+	const c = v / 255;
+	return Math.round(255 * (c <= 0.04045 ? c / 12.92 : DMath.pow((c + 0.055) / 1.055, 2.4)));
+}
+export const WIND_STORED_LIGHT_RGB = WIND_LIGHT_RGB.map(srgbByteToLinearByte);
+export const WIND_STORED_DARK_RGB = WIND_DARK_RGB.map(srgbByteToLinearByte);
+var windRedList = new Array(nColors+2);
+var windGreenList = new Array(nColors+2);
+var windBlueList = new Array(nColors+2);
+for (var wc=0; wc<=nColors; wc++) {
+	var wt = wc / nColors;
+	windRedList[wc] = srgbByteToLinearByte(WIND_LIGHT_RGB[0] + (WIND_DARK_RGB[0] - WIND_LIGHT_RGB[0]) * wt);
+	windGreenList[wc] = srgbByteToLinearByte(WIND_LIGHT_RGB[1] + (WIND_DARK_RGB[1] - WIND_LIGHT_RGB[1]) * wt);
+	windBlueList[wc] = srgbByteToLinearByte(WIND_LIGHT_RGB[2] + (WIND_DARK_RGB[2] - WIND_LIGHT_RGB[2]) * wt);
+}
+windRedList[nColors+1] = 0; windGreenList[nColors+1] = 0; windBlueList[nColors+1] = 0;	// barriers are black
+export const WIND_PALETTE = { nColors, red: windRedList, green: windGreenList, blue: windBlueList };
+
+// Palette for a plot type: the blue wind palette for the speed plot (3).
+export function paletteForPlot(plotType) {
+	return plotType === 3 ? WIND_PALETTE : PALETTE;
+}
+
+export function get_color(cIndex, plotType){
 
 	if (cIndex < 0) cIndex = 0;
 	if (cIndex > nColors) cIndex = nColors;
 
-	return {red: redList[cIndex], green: greenList[cIndex], blue: blueList[cIndex]};
+	const pal = paletteForPlot(plotType);
+	return {red: pal.red[cIndex], green: pal.green[cIndex], blue: pal.blue[cIndex]};
 }
 
 
@@ -179,7 +215,7 @@ class SimulationCell {
 	calculate_color(plot_type, contrast) {
 		// Returns {red, green, blue}; FieldPainter handles positioning (colorSquare).
 		if (this.barrier) return {red: 0, green: 0, blue: 0};
-		return get_color(this.color_index(plot_type, contrast));
+		return get_color(this.color_index(plot_type, contrast), plot_type);
 	}
 
 	// Palette index (0..nColors, unclamped) of the plotted quantity; the
