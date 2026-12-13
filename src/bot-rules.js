@@ -190,6 +190,104 @@ export function keepClearThreat(me, others, windFromDeg, opts) {
   return best;
 }
 
+// Dynamic no-go zones (course-bot.js zoneStep, debug draw):
+//   row:  each boat she must keep clear of now (Rules 10–13 on the current
+//         headings; further apart, a starboard boat when she is on port), a circle of radius BOAT_LENGTH_M + safeMargin (closing
+//         speed included) moving with her velocity;
+//   room: the mark she is rounding while a boat entitled to mark-room
+//         (Rule 18.2) is near it and she is not: a circle around the mark,
+//         BOAT_LENGTH_M + MARK_ROOM_EXTRA_M; that boat is a row zone too;
+//   wall: the map edge, WALL_ZONE_M inside it.
+// zoneHit() tells whether a straight course on heading h at speed v enters
+// one within ZONE_LOOK_S (a zone she is already inside counts only while
+// she gets deeper into it).
+export const ZONE_LOOK_S = 8;
+export const ZONE_STEP_S = 0.5;
+export const WALL_ZONE_M = 4;
+// Right-of-way ('row') zones: a tapered capsule, radius ZONE_R_NOW_M at the
+// boat's position now, ZONE_R_AHEAD_M at her position ZONE_LOOK_S ahead,
+// linear in between. Fixed (not speed dependent). The mark-room zone keeps
+// BOAT_LENGTH_M + MARK_ROOM_EXTRA_M at both ends.
+export const ZONE_R_NOW_M = 4;
+export const ZONE_R_AHEAD_M = 6;
+export function noGoZones(me, others, windFromDeg, { mark = null, map = null } = {}) {
+  const zones = [];
+  let room = false;
+  const meP = proxyAt({ ...me, w: 0 }, 0);
+  for (const o of others) {
+    const roomFor = !!(o.room && !me.room);
+    let k = roomFor ? { rule: 'Rule 18', giveWay: 'me' } : keepClearAt(meP, proxyAt({ ...o, w: 0 }, 0), windFromDeg);
+    // Not near enough for rules.js to judge yet: port keeps clear of starboard.
+    if (!k && me.twa > 0 && o.twa < 0) k = { rule: 'Rule 10', giveWay: 'me' };
+    if (!k || k.giveWay === 'other') continue;
+    if (roomFor) room = true;
+    zones.push({ kind: 'row', rule: k.rule || null, other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: ZONE_R_NOW_M, r2: ZONE_R_AHEAD_M });
+  }
+  if (room && mark) zones.push({ kind: 'room', other: null, x: mark.x, y: mark.y, vx: 0, vy: 0, r: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M, r2: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M });
+  if (map) zones.push({ kind: 'wall', halfW: map.width / 2 - WALL_ZONE_M, halfH: map.height / 2 - WALL_ZONE_M });
+  return zones;
+}
+
+// Distance from p to the segment a-b (the capsule's core).
+export function segmentProjection(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  let t = l2 > 1e-12 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return { t, d: DMath.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t) };
+}
+
+export function segmentDistance(p, a, b) {
+  return segmentProjection(p, a, b).d;
+}
+
+// How far p is outside the tapered capsule (a, radius rA) to (b, radius
+// rB): distance to the segment minus the radius interpolated at the
+// projection (rA + t (rB - rA)); negative inside. The exact tangent-hull
+// sides are slightly inside this for a taper, so this is conservative.
+export function capsuleOutside(p, cap) {
+  const q = segmentProjection(p, cap.a, cap.b);
+  return q.d - (cap.rA + q.t * (cap.rB - cap.rA));
+}
+
+// The capsule of a boat zone (row / room): from where the boat is now to
+// where she is ZONE_LOOK_S ahead (along her velocity), radius r. { a, b, r }.
+export function zoneCapsule(z, look = ZONE_LOOK_S) {
+  const r2 = Number.isFinite(z.r2) ? z.r2 : z.r;
+  return { a: { x: z.x, y: z.y }, b: { x: z.x + z.vx * look, y: z.y + z.vy * look }, rA: z.r, rB: r2 };
+}
+
+// Capsule zone check: her straight course (heading h, speed v) is a zone
+// entry when it comes within r of the capsule's core (distance to the
+// segment from the boat's position now to her position 8 s ahead), sampling
+// t = step..look (a zone she is already inside counts only while she gets
+// deeper into it). Conservative against the two circles: it covers both
+// and the space between them, whatever time the other boat is there.
+export function zoneHit(me, h, v, zones, { look = ZONE_LOOK_S, step = ZONE_STEP_S, kinds = null } = {}) {
+  const ux = DMath.sin(h) * v, uy = -DMath.cos(h) * v;
+  const n = Math.round(look / step);
+  for (const z of zones) {
+    if (kinds && !kinds.includes(z.kind)) continue;
+    if (z.kind === 'wall') {
+      const out0 = Math.max(Math.abs(me.x) - z.halfW, Math.abs(me.y) - z.halfH);
+      for (let i = 1; i <= n; i++) {
+        const t = i * step, x = me.x + ux * t, y = me.y + uy * t;
+        const out = Math.max(Math.abs(x) - z.halfW, Math.abs(y) - z.halfH);
+        if (out > 0 && out > out0) return { t, zone: z };
+      }
+      continue;
+    }
+    const cap = zoneCapsule(z, look);
+    const d0 = capsuleOutside(me, cap);
+    for (let i = 1; i <= n; i++) {
+      const t = i * step;
+      const d = capsuleOutside({ x: me.x + ux * t, y: me.y + uy * t }, cap);
+      if (d < 0 && d < d0 - 1e-6) return { t, zone: z };
+    }
+  }
+  return null;
+}
+
 // Rule 13: would a tack / gybe onto heading h bring her within the safe
 // clearance of another boat in the next TACK_CHECK_S?
 export function wouldTackInto(me, h, others, opts = {}) {
@@ -211,7 +309,7 @@ export function wouldTackInto(me, h, others, opts = {}) {
 }
 
 // Signed TWA of the direction from p to t (+ = port tack toward it).
-function twaToward(p, t, windFromDeg) {
+export function twaToward(p, t, windFromDeg) {
   const h = DMath.atan2(t.x - p.x, -(t.y - p.y));
   return wrap180(windFromDeg - h * DEG + 90);
 }
@@ -226,7 +324,24 @@ export function sternPoint(o, behind = DUCK_BEHIND_M) {
 // What to do about a threat: { twa, aim, depower, tack, kind }.
 // s: current tack (+1 port, −1 starboard); upwind: on a beat (|TWA| < 90).
 // canTack(): Rule 13 check for a tack onto the other side.
-export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false, planTwa = null } = {}) {
+// Upwind port / starboard: seconds by which `me` reaches the point where
+// the two straight tracks cross before `o` does (negative: after her), or
+// null when the tracks do not cross ahead of both.
+export function crossingLead(me, o) {
+  const det = me.vx * (-o.vy) - me.vy * (-o.vx);
+  if (Math.abs(det) < 1e-6) return null;
+  const rx = o.x - me.x, ry = o.y - me.y;
+  const tMe = (rx * (-o.vy) - ry * (-o.vx)) / det;
+  const tO = (me.vx * ry - me.vy * rx) / det;
+  if (!(tMe >= 0) || !(tO >= 0)) return null;
+  return tO - tMe;
+}
+
+// choice ('tack' | 'duck' | null): the give-way choice the caller made for
+// an upwind Rule 10 crossing (course-bot.js crossChoice). 'tack' tacks when
+// canTack(); 'duck' bears away at most DUCK_MAX_TWA_DEG, and tacks (if safe)
+// or slows down when that is not enough.
+export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false, planTwa = null, choice = null } = {}) {
   const o = threat.other;
   const rule = threat.rule;
   // Rule 18.2 (outside, in the zone): head up / slow down / round wide (her
@@ -263,19 +378,22 @@ export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () =
   // Rule 10 / 13 / both keep clear: pass behind her.
   const aim = sternPoint(o);
   let beta = twaToward(p, aim, windFromDeg);
+  if (upwind && choice === 'tack' && canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
+  // (A duck still tacks when ducking would need more than DUCK_MAX_TWA_DEG.)
+  const tackOk = canTack;
   if (upwind) {
     // Her stern is to windward of close-hauled (e.g. a boat running down
     // past her): she cannot duck it. Tack if that is safe, else luff head to
     // wind and slow down so the other boat passes ahead.
     const sb = s * beta;
     if ((sb >= 0 && sb < 50) || (sb < 0 && Math.abs(beta) < 90)) {
-      if (canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
+      if (tackOk()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
       return { kind: rule === 'Rule 13' ? 'avoid-13' : rule === 'Rule 18' ? 'avoid-18' : 'avoid-10', twa: s * LUFF_TWA_DEG, aim, depower: true, tack: false };
     }
     // Stay on this tack, never above close-hauled.
     let mag = s * beta > 0 ? Math.abs(beta) : 180;
     if (mag > DUCK_MAX_TWA_DEG) {
-      if (canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
+      if (tackOk()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
       mag = DUCK_MAX_TWA_DEG;
     }
     mag = Math.max(mag, 50);
