@@ -44,8 +44,6 @@ export const DUCK_MAX_TWA_DEG = 110;    // bear away no further than this to duc
 export const PINCH_TWA_DEG = 36;        // windward / astern, upwind: head up
 export const HEAD_UP_DOWNWIND_TWA_DEG = 120;
 export const DOWNWIND_CROSS_DEG = 35;  // same tack off the wind: she crosses ahead
-export const BEAR_EXTRA_WITHIN_S = 3;    // off the wind, keeping clear: bear away further inside this conflict time
-export const BEAR_EXTRA_DEG = 45;        // ... by up to this much
 export const SLOW_WITHIN_S = 2.5;       // depower when the conflict is this close
 export const TACK_CHECK_S = 7;          // Rule 13 look-ahead for a planned tack / gybe
 export const TACK_SLOW_FACTOR = 0.5;
@@ -403,10 +401,6 @@ export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () =
   }
   let mag = s * beta > 0 ? Math.abs(beta) : 175;
   mag = Math.min(Math.max(mag, 60), 175);
-  // Aiming at her stern point as it is now lags behind a boat that is moving
-  // across (a near head-on pass 0.8 m apart at the windward mark, scenario 28
-  // seed 1): the nearer the conflict, the further she bears away of that line.
-  if (Number.isFinite(threat.t) && threat.t < BEAR_EXTRA_WITHIN_S) mag = Math.min(175, mag + BEAR_EXTRA_DEG * (1 - threat.t / BEAR_EXTRA_WITHIN_S));
   return { kind: rule === 'Rule 13' ? 'avoid-13' : rule === 'Rule 18' ? 'avoid-18' : 'avoid-10', twa: s * mag, aim, depower: false, tack: false };
 }
 
