@@ -3,7 +3,7 @@
 // Report only (never fails). Run: node --import ./test/register.mjs scripts/bot-rules-sweep.mjs
 import './../test/dom-stub.mjs';
 import { SimCore } from '../src/host.js';
-import { getIncidents, pendingPenaltyCount } from '../src/rules.js';
+import { getIncidents, pendingPenaltyCount, pendingPenaltyReason } from '../src/rules.js';
 import { BOT_RULES_LAYOUT } from '../src/course-bot.js';
 
 const BASE = BOT_RULES_LAYOUT.bots.map((b) => ({ ...b }));
@@ -15,6 +15,7 @@ const VARIANTS = {
   'boxes 6 m closer': (b) => b.map((p) => ({ ...p, holdCenterM: p.holdCenterM * 0.6, x: p.x * 0.6 })),
 };
 for (const [name, fn] of Object.entries(VARIANTS)) {
+  if (process.env.SWEEP_ONLY && !name.includes(process.env.SWEEP_ONLY)) continue;
   const bots = fn(BASE.map((p) => ({ ...p })));
   BOT_RULES_LAYOUT.bots.length = 0;
   BOT_RULES_LAYOUT.bots.push(...bots);
@@ -31,7 +32,10 @@ for (const [name, fn] of Object.entries(VARIANTS)) {
     let touching = false;
     for (const b of boats) {
       for (let e = b.physics_model.getContactList(); e; e = e.next) if (e.contact.isTouching() && boats.some((o) => o !== b && o.physics_model === e.other)) touching = true;
-      const p = pendingPenaltyCount(b); if (p > prev.get(b)) charged += p - prev.get(b); prev.set(b, p);
+      const p = pendingPenaltyCount(b); if (p > prev.get(b)) {
+        charged += p - prev.get(b);
+        if (process.env.SWEEP_VERBOSE) console.log(`  ${name} penalty @${seq.clock.toFixed(1)}s on ${b.boatId}: ${pendingPenaltyReason(b)}`, sim.raceBots.map((bt) => { const q = bt.boat(); return `${q.boatId}(${q.x.toFixed(1)},${q.y.toFixed(1)} a${q.twa.toFixed(0)} ${bt.layer}/${bt.leg}${bt.avoiding ? ' av:' + bt.avoiding.rule : ''})`; }).join(' '));
+      } prev.set(b, p);
       if (sim.raceResults.isFinished(b)) fin.add(b);
     }
     if (touching && !was) {

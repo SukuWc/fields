@@ -161,8 +161,28 @@ export function markGhostBodies(bodies, list, boats) {
 export const BOT_AIM_RING_M = 1.6;
 export const BOT_AIM_TICK_M = 1.0;
 const BOT_AIM_SEGMENTS = 16;
+const BOT_MEET_COLOR = 0xffffff;          // meeting circle
+const BOT_MEET_CONFLICT_COLOR = 0xff8c1a; // meeting circle the path cuts (keep-clear acts)
 const BOT_AIM_DASH_M = 1.2;
 const BOT_AIM_GAP_M = 0.8;
+
+// Dashed polyline [[x, y], ...]: dash / gap metres, continuous along it.
+function dashedPolyline(out, pts, color, opacity, dashM, gapM) {
+  const period = dashM + gapM;
+  let along = 0;
+  for (let k = 0; k + 1 < pts.length; k++) {
+    const [x1, y1] = pts[k], [x2, y2] = pts[k + 1];
+    const seg = Math.hypot(x2 - x1, y2 - y1);
+    if (!(seg > 1e-9)) continue;
+    // First dash start on this segment, from the phase carried along.
+    let s0 = -(along % period);
+    for (; s0 < seg; s0 += period) {
+      const a = Math.max(0, s0), e = Math.min(seg, s0 + dashM);
+      if (e > a) out.push({ type: 'guide', color, opacity, x1: x1 + (x2 - x1) * a / seg, y1: y1 + (y2 - y1) * a / seg, x2: x1 + (x2 - x1) * e / seg, y2: y1 + (y2 - y1) * e / seg });
+    }
+    along += seg;
+  }
+}
 
 export function botAimGuides(boats, view) {
   const out = [];
@@ -181,19 +201,77 @@ export function botAimGuides(boats, view) {
     for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       out.push({ type: 'guide', color, opacity: 0.95, x1: ax + ux * r, y1: ay + uy * r, x2: ax + ux * (r + BOT_AIM_TICK_M), y2: ay + uy * (r + BOT_AIM_TICK_M) });
     }
-    // Dashed line from the boat to the ring.
-    if (Number.isFinite(b.x) && Number.isFinite(b.y)) {
-      const dx = ax - b.x, dy = ay - b.y;
-      const len = Math.hypot(dx, dy);
-      const end = len - r;
-      if (end > 0.2) {
-        const ux = dx / len, uy = dy / len;
-        for (let s0 = 0; s0 < end; s0 += BOT_AIM_DASH_M + BOT_AIM_GAP_M) {
-          const e = Math.min(end, s0 + BOT_AIM_DASH_M);
-          out.push({ type: 'guide', color, opacity: 0.7, x1: b.x + ux * s0, y1: b.y + uy * s0, x2: b.x + ux * e, y2: b.y + uy * e });
-        }
+    // No-go zone: one tapered capsule from the boat's position now (radius
+    // rA) to where she is ZONE_LOOK_S ahead (radius rB): the two side lines
+    // joining the end circles at their widest points across the axis, and
+    // the outer end arcs, dashed (the outline of the zone check).
+    let dzn = 0;
+    if (Array.isArray(b.zn)) for (const z of b.zn) {
+      if (!Array.isArray(z) || !z.slice(0, 5).every(Number.isFinite)) continue;
+      const [zx, zy, rA, zx2, zy2] = z;
+      const rB = Number.isFinite(z[5]) ? z[5] : rA;
+      const L = Math.hypot(zx2 - zx, zy2 - zy);
+      const ang = L > 1e-6 ? Math.atan2(zy2 - zy, zx2 - zx) : 0;
+      // The hit test (bot-rules.js capsuleOutside) measures the distance to
+      // the segment against the radius interpolated at the projection, so its
+      // sides join the end circles at their widest points across the axis
+      // (a slight corner there); draw exactly that outline (beta 0).
+      const beta = 0;
+      const pts = [];
+      const half = BOT_AIM_SEGMENTS / 2;
+      // Far end arc: from the upper tangent point round the far end.
+      const f0 = ang + Math.PI / 2 + beta, f1 = ang - Math.PI / 2 - beta;
+      for (let k = 0; k <= half; k++) {
+        const a = f0 + (f1 - f0) * k / half;
+        pts.push([zx2 + rB * Math.cos(a), zy2 + rB * Math.sin(a)]);
       }
+      // Near end arc: from the lower tangent point round behind the boat.
+      const n0 = ang - Math.PI / 2 - beta, n1 = ang - 3 * Math.PI / 2 + beta;
+      for (let k = 0; k <= half; k++) {
+        const a = n0 + (n1 - n0) * k / half;
+        pts.push([zx + rA * Math.cos(a), zy + rA * Math.sin(a)]);
+      }
+      pts.push(pts[0]);
+      dashedPolyline(out, pts, color, 0.6, BOT_AIM_DASH_M, BOT_AIM_GAP_M);
+      out.push({ type: 'label', badge: true, x: zx2, y: zy2 + rB + 1.2, lines: [{ text: 'danger zone', role: 'markno', id: 'botdz' + i + '_' + (dzn++) }] });
     }
+    // Meeting circles (mt): solid, white (orange when the path conflicts),
+    // where the other boat will be at the closest approach and her radius
+    // then (the planner's check, bot-path.js meetings), plus a faint ring
+    // where this boat will be at that moment.
+    if (Array.isArray(b.mt)) for (const m of b.mt) {
+      if (!Array.isArray(m) || !m.slice(0, 5).every(Number.isFinite)) continue;
+      const [mx, my, mr, ox, oy] = m;
+      const mc = m[5] === 1 ? BOT_MEET_CONFLICT_COLOR : BOT_MEET_COLOR;
+      const fo = m[5] === 2 ? 0.4 : 1;   // beyond the activation range: drawn fainter, the path ignores it
+      for (let k = 0; k < BOT_AIM_SEGMENTS; k++) {
+        const a0 = 2 * Math.PI * k / BOT_AIM_SEGMENTS, a1 = 2 * Math.PI * (k + 1) / BOT_AIM_SEGMENTS;
+        out.push({ type: 'guide', color: mc, opacity: 0.9 * fo, x1: mx + mr * Math.cos(a0), y1: my + mr * Math.sin(a0), x2: mx + mr * Math.cos(a1), y2: my + mr * Math.sin(a1) });
+        out.push({ type: 'guide', color: mc, opacity: 0.35 * fo, x1: ox + Math.cos(a0), y1: oy + Math.sin(a0), x2: ox + Math.cos(a1), y2: oy + Math.sin(a1) });
+      }
+      out.push({ type: 'guide', color: mc, opacity: 0.35 * fo, x1: ox, y1: oy, x2: mx, y2: my });
+    }
+    // Planned paths: the one she follows solid, the one after tacking now
+    // fainter and dashed, each with its effective length above its first leg.
+    // (No line from the boat to the aim: the path is the line.)
+    const drawPath = (pts, len, tack) => {
+      if (!Array.isArray(pts) || pts.length < 2) return;
+      const ok = pts.every((q) => Array.isArray(q) && Number.isFinite(q[0]) && Number.isFinite(q[1]));
+      if (!ok) return;
+      if (tack) dashedPolyline(out, pts, color, 0.4, 0.8, 0.8);
+      else for (let k = 0; k + 1 < pts.length; k++) out.push({ type: 'guide', color, opacity: 0.9, x1: pts[k][0], y1: pts[k][1], x2: pts[k + 1][0], y2: pts[k + 1][1] });
+      if (Number.isFinite(len)) {
+        // Above (+y) the middle of the first leg that is at least 6 m long.
+        let k = 0;
+        while (k + 2 < pts.length && Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]) < 6) k++;
+        const mx = (pts[k][0] + pts[k + 1][0]) / 2, my = (pts[k][1] + pts[k + 1][1]) / 2;
+        out.push({ type: 'label', badge: true, x: mx, y: my + (tack ? 4.2 : 2.4), lines: [{ text: (tack ? 'tack: ' : '') + Math.round(len) + ' m', role: tack ? 'turn' : 'markno', id: (tack ? 'botptk' : 'botpth') + i }] });
+      }
+    };
+    drawPath(b.pth, b.pl, false);
+    // The path after tacking now only while it is within 20% of the current one (less clutter).
+    if (Number.isFinite(b.pl) && Number.isFinite(b.ptl) && b.ptl <= b.pl * 1.2) drawPath(b.ptk, b.ptl, true);
+    else if (!Number.isFinite(b.pl)) drawPath(b.ptk, b.ptl, true);
   });
   return out;
 }
