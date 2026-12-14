@@ -9,7 +9,7 @@
 export const FIELDS = ['f0', 'fN', 'fS', 'fE', 'fW', 'fNE', 'fSE', 'fNW', 'fSW',
   'fN_in', 'fS_in', 'fE_in', 'fW_in', 'fNE_in', 'fSE_in', 'fNW_in', 'fSW_in',
   'rho', 'ux', 'uy', 'curl'];
-export const SIM_CORE_ABI = 1;
+export const SIM_CORE_ABI = 2;
 export const KERNELS = { ref: 0, fused: 1 };
 
 /**
@@ -105,8 +105,51 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
     }
   }
 
+  // Phase 2a: per-domain refinement state (ghost plan, snapshot, roles,
+  // restriction list) for the hot path in sim-core/src/amr.rs. The buffer
+  // calls may grow memory, so each returns a fresh view to fill right away.
+  const amrFreeing = typeof FinalizationRegistry !== 'undefined'
+    ? new FinalizationRegistry((ptr) => ex.amr_free(ptr))
+    : null;
+  class Amr {
+    constructor() {
+      this.ptr = ex.amr_new();
+      this.ghosts = 0;
+      if (amrFreeing) amrFreeing.register(this, this.ptr, this);
+      refresh();
+    }
+    plan(n) {
+      const p = ex.amr_plan_buf(this.ptr, n);
+      refresh();
+      this.ghosts = n;
+      return new Float64Array(memory.buffer, p, n * 8);
+    }
+    role(n) {
+      const p = ex.amr_role_buf(this.ptr, n);
+      refresh();
+      return new Uint8Array(memory.buffer, p, n);
+    }
+    rlist(n) {
+      const p = ex.amr_rlist_buf(this.ptr, n);
+      refresh();
+      return new Uint32Array(memory.buffer, p, n * 3);
+    }
+    inject(dom, par, scale) { ex.amr_inject(this.ptr, dom.ptr, par.ptr, scale); }
+    save(dom, par, scale) { ex.amr_save(this.ptr, dom.ptr, par.ptr, scale); }
+    restore(dom) { ex.amr_restore(this.ptr, dom.ptr); }
+    interp(dom, alpha) { ex.amr_interp(this.ptr, dom.ptr, alpha); }
+    restrict(n, dom, par, scale) { ex.amr_restrict(this.ptr, n, dom.ptr, par.ptr, scale); }
+    free() {
+      if (!this.ptr) return;
+      if (amrFreeing) amrFreeing.unregister(this);
+      ex.amr_free(this.ptr);
+      this.ptr = 0;
+    }
+  }
+
   return {
     name: kernel === 'fused' ? 'wasm' : 'wasm-' + kernel,
+    createAmr: () => new Amr(),
     kernel,
     memory,
     createRootLattice: (w, h) => new RootLattice(w, h),
