@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { recordGoldenRace } from './golden.mjs';
 import { GOLDEN_BOATS } from './golden.mjs';
 import { GOLDEN_TICKS } from './golden.mjs';
+import { GOLDEN_SEED } from './golden.mjs';
 import { AMR_CASES } from './amr-cases.mjs';
 import { recordAmrCase } from './amr-cases.mjs';
 
@@ -23,6 +24,7 @@ const arg = (name, def) => {
 };
 const nBoats = Number(arg('boats', GOLDEN_BOATS));
 const ticks = Number(arg('ticks', GOLDEN_TICKS));
+const seed = Number(arg('seed', GOLDEN_SEED));
 const out = arg('out', join(root, 'test/fixtures/golden-race.json'));
 
 const log = console.log;
@@ -43,7 +45,7 @@ if (process.argv.includes('--amr')) {
 }
 console.log = () => {};
 const t0 = performance.now();
-const record = recordGoldenRace({ nBoats, ticks, onTick: (t) => { if (t % 300 === 0) process.stderr.write(`golden ${t}/${ticks}\n`); } });
+const record = recordGoldenRace({ nBoats, ticks, seed, onTick: (t) => { if (t % 300 === 0) process.stderr.write(`golden ${t}/${ticks}\n`); } });
 console.log = log;
 const json = JSON.stringify(record) + '\n';
 writeFileSync(out, json);

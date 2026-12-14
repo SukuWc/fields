@@ -808,10 +808,18 @@ export class RefinementDomain {
 		// Child refinement domains (level N+1 relative to this domain).
 		this.domains = [];
 
-		// Allocate cells
+		// Allocate cells. With a native root backend (SIM_BACKEND=wasm) the
+		// domain's populations live in a sim-core lattice too, and the per-step
+		// hot path (ghost injection, snapshot, interpolation, collide/stream,
+		// restriction) runs in WASM; topology stays here and is uploaded as plans.
+		const rootBm = this._lvlRoot;
+		const be = rootBm && rootBm._lat && rootBm.rootBackend && rootBm.rootBackend.createAmr ? rootBm.rootBackend : null;
+		this._lat = be ? be.createRootLattice(this.width, this.height) : null;
+		this._amr = be ? be.createAmr() : null;
+		this._amrLoc = null;
 		this.cells = new Array(this.width * this.height);
 		for (let k = 0; k < this.cells.length; k++) {
-			this.cells[k] = new SimulationCell();
+			this.cells[k] = this._lat ? new ViewCell(this._lat, k) : new SimulationCell();
 		}
 
 		// Cache geographic neighbour references for interior fine cells.
@@ -912,7 +920,7 @@ export class RefinementDomain {
 			this._applyForceFineCell(inj.fi, inj.fj, inj.fx, inj.fy);
 		}
 		this._restoreGhostFromSnapshot();
-		collideAndStream(this.streamCells, this.omega_f);
+		if (!this._lat || !this._lat.step(this.streamCells, this.omega_f)) collideAndStream(this.streamCells, this.omega_f);
 		this._countUpdates();
 
 		// Run child domains for this sub-interval (this domain is now at t+½)
@@ -927,7 +935,7 @@ export class RefinementDomain {
 		for (const inj of this.pendingInjections) {
 			this._applyForceFineCell(inj.fi, inj.fj, inj.fx, inj.fy);
 		}
-		collideAndStream(this.streamCells, this.omega_f);
+		if (!this._lat || !this._lat.step(this.streamCells, this.omega_f)) collideAndStream(this.streamCells, this.omega_f);
 		this._countUpdates();
 
 		// Run child domains for this sub-interval (this domain is now at t+1)
@@ -948,6 +956,7 @@ export class RefinementDomain {
 	// Injects from parent into ghost cells (Eq. 29) and snapshots the resulting populations.
 	// Must be called before the parent's collideAndStream for correct temporal interpolation.
 	saveCoarseBoundary(parent) {
+		if (this._amrReady(parent)) { this._amr.save(this._lat, parent._lat, this.omega_c / (2 * this.omega_f)); return; }
 		this.injectFromCoarse(parent);
 		for (let k = 0; k < this.ghostCells.length; k++) {
 			const g    = this.ghostCells[k];
@@ -970,6 +979,7 @@ export class RefinementDomain {
 	// Restore ghost cells to the t-state populations saved by saveCoarseBoundary.
 	// Used before sub-step 1 so the fine grid sees the t-state boundary.
 	_restoreGhostFromSnapshot() {
+		if (this._amrReady(null)) { this._amr.restore(this._lat); return; }
 		for (let k = 0; k < this.ghostCells.length; k++) {
 			const g    = this.ghostCells[k];
 			const base = k * 12;
@@ -992,6 +1002,7 @@ export class RefinementDomain {
 	// Blending the populations directly is not the same, because f_eq is quadratic in u.
 	// alpha=0 → pure t-state, alpha=0.5 → t+½. Current ghost populations are the t+1 state.
 	_interpolateGhostCells(alpha) {
+		if (this._amrReady(null)) { this._amr.interp(this._lat, alpha); return; }
 		const beta = 1 - alpha;
 		for (let k = 0; k < this.ghostCells.length; k++) {
 			const g    = this.ghostCells[k];
@@ -1034,6 +1045,7 @@ export class RefinementDomain {
 	// node is decomposed once per call and reused. The cache lives for one
 	// call; the next sub-step sees the parent's new state.
 	injectFromCoarse(parent) {
+		if (this._amrReady(parent)) { this._amr.inject(this._lat, parent._lat, this.omega_c / (2 * this.omega_f)); return; }
 		const locs = this._ghostLoc;
 		this._decompCache = new Map();
 		this._decompParent = parent;
@@ -1195,6 +1207,7 @@ export class RefinementDomain {
 	// and then rescaled (Eq. 30). Mass and momentum are stripped from the averaged
 	// f_neq so the filter cannot shift ρ or u the way the old north-east 2×2 did.
 	averageToCoarse(parent) {
+		if (this._amrReady(parent)) { this._amrRestrict(parent); return; }
 		for (let cy = this.cy0; cy < this.cy1; cy++) {
 			for (let cx = this.cx0; cx < this.cx1; cx++) {
 				if (!this._maskAt(cx, cy)) continue;
@@ -1203,6 +1216,110 @@ export class RefinementDomain {
 				this._restrictCell(parent, cx, cy);
 			}
 		}
+	}
+
+	// --- sim-core (SIM_BACKEND=wasm) plumbing for the hot path above ---
+
+	// True when this domain and `parent` (null: parent not needed) live in
+	// sim-core lattices. Rebuilds the ghost plan after any _classifyNodes.
+	_amrReady(parent) {
+		if (!this._amr) return false;
+		const par = parent || this.parent;
+		if (!par || !par._lat) return false;
+		if (this._amrLoc !== this._ghostLoc || this._amrX !== this.cx0 || this._amrY !== this.cy0) this._amrBuildPlan(par);
+		return true;
+	}
+
+	// _decomposed's parent index (Math.round, clamped), -1 for its [1, 0, ...] case.
+	_decompIndex(parent, x, y) {
+		const W = parent.width;
+		const H = parent.height;
+		if (!Number.isFinite(x) || !Number.isFinite(y) || !(W > 0) || !(H > 0)) return -1;
+		const ix = Math.max(0, Math.min(W - 1, Math.round(x)));
+		const iy = Math.max(0, Math.min(H - 1, Math.round(y)));
+		return ix + iy * W;
+	}
+
+	// One plan entry per ghost, mirroring _injectGhostCell(parent, fi, fj, true):
+	// [cell, kind, a0..a3, hx, hy]. kind 0: Eq. 34 copy of a0; 1: bilinear
+	// cell center (a0..a3 = s00, s10, s01, s11); 2: _cubic1d with the samples
+	// at i-1..i+2 in a0..a3 (-2 = not on the interface).
+	_amrBuildPlan(parent) {
+		const locs = this._ghostLoc || [];
+		const n = locs.length;
+		const plan = this._amr.plan(n);
+		const W = parent.width;
+		const H = parent.height;
+		const inParent = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
+		for (let g = 0; g < n; g++) {
+			const fi = locs[g].fi;
+			const fj = locs[g].fj;
+			const b = g * 8;
+			const cx = this.coarseX(fi);
+			const cy = this.coarseY(fj);
+			const halfX = (fi % 2) === 1;
+			const halfY = (fj % 2) === 1;
+			const ix = Math.floor(cx);
+			const iy = Math.floor(cy);
+			plan[b] = fi + fj * this.width;
+			if (!halfX && !halfY) {
+				plan[b + 1] = 0;
+				plan[b + 2] = this._decompIndex(parent, ix, iy);
+			} else if (halfX && halfY) {
+				plan[b + 1] = 1;
+				plan[b + 2] = this._decompIndex(parent, ix, iy);
+				plan[b + 3] = this._decompIndex(parent, ix + 1, iy);
+				plan[b + 4] = this._decompIndex(parent, ix, iy + 1);
+				plan[b + 5] = this._decompIndex(parent, ix + 1, iy + 1);
+				plan[b + 6] = cx - ix;
+				plan[b + 7] = cy - iy;
+			} else if (halfX) {
+				plan[b + 1] = 2;
+				for (let o = -1; o <= 2; o++) {
+					const x = ix + o;
+					const on = inParent(x, iy) && this._onHBoundary(x, iy);
+					plan[b + 3 + o] = on ? this._decompIndex(parent, x, iy) : -2;
+				}
+			} else {
+				plan[b + 1] = 2;
+				for (let o = -1; o <= 2; o++) {
+					const y = iy + o;
+					const on = inParent(ix, y) && this._onVBoundary(ix, y);
+					plan[b + 3 + o] = on ? this._decompIndex(parent, ix, y) : -2;
+				}
+			}
+		}
+		const role = this._amr.role(this._role ? this._role.length : 0);
+		if (this._role) role.set(this._role);
+		this._amrLoc = this._ghostLoc;
+		this._amrX = this.cx0;
+		this._amrY = this.cy0;
+	}
+
+	// averageToCoarse: the cells to restrict (same loop, mask and owner tests,
+	// and _restrictCell's lattice-range checks) go to sim-core as a list.
+	_amrRestrict(parent) {
+		const cap = Math.max(0, (this.cx1 - this.cx0) * (this.cy1 - this.cy0));
+		let list = this._amr.rlist(cap);
+		let n = 0;
+		const w = this.width, h = this.height;
+		const W = parent.width, H = parent.height;
+		const cand = [];
+		for (let cy = this.cy0; cy < this.cy1; cy++) {
+			for (let cx = this.cx0; cx < this.cx1; cx++) {
+				if (!this._maskAt(cx, cy)) continue;
+				if (!this._ownsWrite(cx, cy)) continue;
+				const fi0 = fineIndex(this.cx0, cx);
+				const fj0 = fineIndex(this.cy0, cy);
+				if (!Number.isInteger(fi0) || !Number.isInteger(fj0) || fi0 < 0 || fj0 < 0 || fi0 >= w || fj0 >= h) continue;
+				if (!Number.isInteger(cx) || !Number.isInteger(cy) || cx < 0 || cy < 0 || cx >= W || cy >= H) continue;
+				cand.push(fi0, fj0, cx + cy * W);
+				n++;
+			}
+		}
+		// _maskAt/_ownsWrite are pure reads, so the view taken before the loop is still valid.
+		list.set(cand);
+		this._amr.restrict(n, this._lat, parent._lat, (2 * this.omega_f) / this.omega_c);
 	}
 
 	_restrictCell(parent, cx, cy) {
@@ -1397,6 +1514,31 @@ export class RefinementDomain {
 		this.cells[fi + fj * this.width].barrier = isBarrier;
 	}
 
+	// _setBarrierFromParent over every node, on the sim-core barrier bytes.
+	_refreshBarriersLattice(parent) {
+		const pb = parent._lat.barrier;
+		const b = this._lat.barrier;
+		const W = parent.width;
+		const H = parent.height;
+		for (let fj = 0; fj < this.height; fj++) {
+			const cy = this.coarseY(fj);
+			const by0 = Math.max(0, Math.floor(cy));
+			const by1 = Math.min(H - 1, Math.ceil(cy));
+			for (let fi = 0; fi < this.width; fi++) {
+				const cx = this.coarseX(fi);
+				const bx0 = Math.max(0, Math.floor(cx));
+				const bx1 = Math.min(W - 1, Math.ceil(cx));
+				let isBarrier = 0;
+				for (let by = by0; by <= by1 && !isBarrier; by++) {
+					for (let bx = bx0; bx <= bx1; bx++) {
+						if (pb[bx + by * W] !== 0) isBarrier = 1;
+					}
+				}
+				b[fi + fj * this.width] = isBarrier;
+			}
+		}
+	}
+
 	// new[fi] = old[fi+di]: the parcel now under the shifted window. Cells with no source
 	// are filled from the parent (Eq. 29). Pending sail impulses move with their cell.
 	_slideAndRebuild(parent, rootDx, rootDy, moveOrigin) {
@@ -1469,6 +1611,7 @@ export class RefinementDomain {
 	}
 
 	_refreshBarriers(parent) {
+		if (this._lat && parent._lat) { this._refreshBarriersLattice(parent); return; }
 		for (let fj = 0; fj < this.height; fj++) {
 			for (let fi = 0; fi < this.width; fi++) {
 				this._setBarrierFromParent(parent, fi, fj);
@@ -2103,6 +2246,9 @@ function coveredByChild(d, fi, fj) {
 	for (let i = 0; i < d.domains.length; i++) if (d.domains[i]._maskAt(fi, fj)) return true;
 	return false;
 }
+// sim-core field indices of f0..fSW, rho, ux, uy (src/sim-core-wasm.js FIELDS).
+const SYNC_FIELDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 17, 18, 19];
+
 function syncPair(ea, eb) {
 	const A = ea.d, B = eb.d;
 	if (A.dx !== B.dx) return;
@@ -2121,6 +2267,14 @@ function syncPair(ea, eb) {
 			if (!B._isFluid(gi, gj)) continue;
 			const ca = coveredByChild(A, fi, fj), cb = coveredByChild(B, gi, gj);
 			const aOwns = ca !== cb ? ca : aLater;
+			if (A._lat && B._lat) {
+				const ka = fi + fj * A.width, kb = gi + gj * B.width;
+				const sl = aOwns ? A._lat : B._lat, dl = aOwns ? B._lat : A._lat;
+				const ks = aOwns ? ka : kb, kd = aOwns ? kb : ka;
+				if (sl.barrier[ks] !== 0 || dl.barrier[kd] !== 0) continue;
+				for (let q = 0; q < SYNC_FIELDS.length; q++) dl.v[SYNC_FIELDS[q]][kd] = sl.v[SYNC_FIELDS[q]][ks];
+				continue;
+			}
 			const src = aOwns ? A.cells[fi + fj * A.width] : B.cells[gi + gj * B.width];
 			const dst = aOwns ? B.cells[gi + gj * B.width] : A.cells[fi + fj * A.width];
 			if (src.barrier || dst.barrier) continue;
@@ -2873,7 +3027,8 @@ export class Boltzmann {
 		else curlGrid(this.cells, this.width, this.height);
 		const walk = (ds) => {
 			for (const d of ds) {
-				curlGrid(d.cells, d.width, d.height);
+				if (d._lat) d._lat.curl();
+				else curlGrid(d.cells, d.width, d.height);
 				walk(d.domains);
 			}
 		};

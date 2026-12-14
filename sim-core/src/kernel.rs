@@ -37,15 +37,15 @@ pub struct Lattice {
 }
 
 /// Raw field pointers for the duration of one step (21 disjoint arrays).
-struct P([*mut f64; NFIELDS]);
+pub(crate) struct P(pub(crate) [*mut f64; NFIELDS]);
 
 impl P {
     #[inline(always)]
-    unsafe fn g(&self, f: usize, k: usize) -> f64 {
+    pub(crate) unsafe fn g(&self, f: usize, k: usize) -> f64 {
         *self.0[f].add(k)
     }
     #[inline(always)]
-    unsafe fn s(&self, f: usize, k: usize, v: f64) {
+    pub(crate) unsafe fn s(&self, f: usize, k: usize, v: f64) {
         *self.0[f].add(k) = v;
     }
 }
@@ -62,7 +62,7 @@ impl Lattice {
         }
     }
 
-    fn ptrs(&mut self) -> P {
+    pub(crate) fn ptrs(&mut self) -> P {
         let mut a = [core::ptr::null_mut(); NFIELDS];
         for (i, v) in self.fields.iter_mut().enumerate() {
             a[i] = v.as_mut_ptr();
@@ -152,7 +152,7 @@ impl Lattice {
 
 /// SimulationCell.setEquil(ux, uy, rho) with finite arguments.
 #[inline(always)]
-unsafe fn set_equil(p: &P, k: usize, ux: f64, uy: f64, rho: f64) {
+pub(crate) unsafe fn set_equil(p: &P, k: usize, ux: f64, uy: f64, rho: f64) {
     let ux3 = 3.0 * ux;
     let uy3 = 3.0 * uy;
     let ux2 = ux * ux;

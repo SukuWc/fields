@@ -23,6 +23,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { tmpdir } from 'node:os';
+import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createWasmRootBackend } from '../src/sim-core-wasm.js';
@@ -145,4 +147,32 @@ test('views are re-acquired after memory.grow and lattices have no size cap', { 
   assert.equal(big.v[0][1600 * 800 - 1], 3);
   big.free();
   a.free();
+});
+
+function assertSameTicks(js, run) {
+  assert.equal(run.ticks, js.ticks);
+  for (let i = 0; i < js.hashes.length; i++) {
+    const a = js.hashes[i];
+    const b = run.hashes[i];
+    if (a.all !== b.all) {
+      const parts = ['field', 'boats', 'wind', 'race'].filter((k) => a[k] !== b[k]);
+      assert.fail(`${run.backend} diverges from JS at tick ${a.t} (${parts.join(', ')})`);
+    }
+  }
+}
+
+// A second, independently recorded race: more boats (more refinement
+// domains, more overlaps and domain moves) and another seed, so parity does
+// not rest on one fixture.
+test('wasm matches JS on every tick of a fresh 6-boat race (seed 7, 450 ticks)', { skip, timeout: 600000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wasm-parity-'));
+  const file = join(dir, 'race-6-boats.json');
+  const r = spawnSync(process.execPath, ['--import', join(ROOT, 'test/register.mjs'), join(ROOT, 'scripts/golden-race/make-fixture.mjs'), '--boats', '6', '--ticks', '450', '--seed', '7', '--out', file], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const rec = JSON.parse(readFileSync(file, 'utf8'));
+  assert.ok(rec.golden.coverage.maxDomains >= 6, `refines: ${JSON.stringify(rec.golden.coverage)}`);
+  const [js, fused, ref] = await Promise.all([tickHashes('js', { fixture: file }), tickHashes('wasm-fused', { fixture: file }), tickHashes('wasm-ref', { fixture: file })]);
+  for (const run of [js, fused, ref]) assert.equal(run.firstMismatch, null, `${run.backend} differs from the recording at ${JSON.stringify(run.firstMismatch)}`);
+  assertSameTicks(js, fused);
+  assertSameTicks(js, ref);
 });
