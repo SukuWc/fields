@@ -19,6 +19,8 @@
 //! is in range.
 
 pub mod amr;
+pub mod dmath;
+pub mod force;
 pub mod kernel;
 pub mod topo;
 pub mod tree;
@@ -93,7 +95,7 @@ pub unsafe extern "C" fn lat_curl(p: *mut Lattice) {
 /// Bumped when the export set or the memory layout changes.
 #[no_mangle]
 pub extern "C" fn sim_core_abi() -> u32 {
-    4
+    5
 }
 
 // ---------- phase 2a: refinement-domain hot path (amr.rs) ----------
@@ -520,4 +522,98 @@ pub unsafe extern "C" fn amr_refresh_barriers(dom: *mut Lattice, par: *mut Latti
 #[no_mangle]
 pub unsafe extern "C" fn lat_set_boundaries(lat: *mut Lattice, hs: f64, vs: f64) {
     tree::set_boundaries(&mut *lat, hs, vs);
+}
+
+// --- Phase 2b-3: DMath, the fine energy kick, syncPair, edge velocity ---
+
+/// Root setBoundaries from the wind direction (degrees) and speed: the edge
+/// velocity is DMath.cos / DMath.sin of direction / 180 · π, times speed.
+/// Returns 0 (nothing written) where DMath would use the built-in
+/// (|angle| > 2^19·π/2); JS then computes the velocity itself.
+///
+/// # Safety
+/// `lat` live.
+#[no_mangle]
+pub unsafe extern "C" fn lat_set_boundaries_dir(lat: *mut Lattice, direction: f64, speed: f64) -> u32 {
+    let a = direction / 180.0 * core::f64::consts::PI;
+    match (dmath::cos(a), dmath::sin(a)) {
+        (Some(c), Some(s)) => {
+            tree::set_boundaries(&mut *lat, c * speed, s * speed);
+            1
+        }
+        _ => 0,
+    }
+}
+
+/// Pending-injection buffer for `n` entries ([fi, fj, fx, fy] each).
+///
+/// # Safety
+/// `a` live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_inj_buf(a: *mut Amr, n: u32) -> *mut f64 {
+    let v = &mut (*a).inj;
+    v.clear();
+    v.resize(n as usize * 4, 0.0);
+    v.as_mut_ptr()
+}
+
+/// _applyForceFineCell for every pending injection; returns the kicks
+/// applied (amr_caps: how many the 0.32 speed cap scaled).
+///
+/// # Safety
+/// `a`, `dom` live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_apply_injections(a: *mut Amr, dom: *mut Lattice, dx: f64) -> u32 {
+    force::apply_injections(&mut *a, &mut *dom, dx)
+}
+
+/// # Safety
+/// `a` live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_caps(a: *mut Amr) -> u32 {
+    (*a).caps
+}
+
+/// syncPair; the tree buffer is [A subtree, B subtree].
+///
+/// # Safety
+/// Distinct live lattices; the tree buffer holds live Amr pointers.
+#[no_mangle]
+pub unsafe extern "C" fn amr_sync_pair(la: *mut Lattice, lb: *mut Lattice, ox: i32, oy: i32, a_later: u32) {
+    let buf = tree();
+    let mut pos = 0;
+    let an = tree::parse(buf, &mut pos);
+    let bn = tree::parse(buf, &mut pos);
+    tree::sync_pair(&an, &bn, &mut *la, &mut *lb, ox as i64, oy as i64, a_later != 0);
+}
+
+/// DMath ports, exported for the JS-vs-Rust vector test
+/// (test/wasm-dmath.test.mjs). NaN where DMath would use the built-in.
+#[no_mangle]
+pub extern "C" fn dm_sin(x: f64) -> f64 {
+    dmath::sin(x).unwrap_or(f64::NAN)
+}
+#[no_mangle]
+pub extern "C" fn dm_cos(x: f64) -> f64 {
+    dmath::cos(x).unwrap_or(f64::NAN)
+}
+#[no_mangle]
+pub extern "C" fn dm_log(x: f64) -> f64 {
+    dmath::log(x)
+}
+#[no_mangle]
+pub extern "C" fn dm_log2(x: f64) -> f64 {
+    dmath::log2(x)
+}
+#[no_mangle]
+pub extern "C" fn dm_pow(x: f64, y: f64) -> f64 {
+    dmath::pow(x, y)
+}
+#[no_mangle]
+pub extern "C" fn dm_hypot(a: f64, b: f64) -> f64 {
+    dmath::hypot2(a, b)
+}
+#[no_mangle]
+pub extern "C" fn dm_round(x: f64) -> f64 {
+    dmath::js_round(x)
 }

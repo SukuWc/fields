@@ -49,6 +49,10 @@ pub struct Amr {
     pub stream: Vec<u32>,
     /// setMask's next mask, uploaded before amr_set_mask.
     pub next: Vec<u8>,
+    /// Phase 2b-3 (force.rs): pending energy injections [fi, fj, fx, fy]
+    /// and the capped kicks of the last apply.
+    pub inj: Vec<f64>,
+    pub caps: u32,
 }
 
 impl Amr {
@@ -70,6 +74,8 @@ impl Amr {
             has_mask: false,
             stream: Vec::new(),
             next: Vec::new(),
+            inj: Vec::new(),
+            caps: 0,
         }
     }
     pub fn ghosts(&self) -> usize {

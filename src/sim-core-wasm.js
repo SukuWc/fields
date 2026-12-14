@@ -9,7 +9,7 @@
 export const FIELDS = ['f0', 'fN', 'fS', 'fE', 'fW', 'fNE', 'fSE', 'fNW', 'fSW',
   'fN_in', 'fS_in', 'fE_in', 'fW_in', 'fNE_in', 'fSE_in', 'fNW_in', 'fSW_in',
   'rho', 'ux', 'uy', 'curl'];
-export const SIM_CORE_ABI = 4;
+export const SIM_CORE_ABI = 5;
 export const KERNELS = { ref: 0, fused: 1 };
 
 /**
@@ -125,6 +125,9 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
     }
 
     setBoundaries(hs, vs) { ex.lat_set_boundaries(this.ptr, hs, vs); }
+    // Phase 2b-3: the edge velocity from DMath.cos / DMath.sin on sim-core.
+    // False (nothing written) where DMath would use the built-in.
+    setBoundariesDir(direction, speed) { return ex.lat_set_boundaries_dir(this.ptr, direction, speed) === 1; }
 
     free() {
       if (!this.ptr) return;
@@ -237,6 +240,33 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
     refreshBarriers(dom, par, cx0, cy0, margin) {
       ex.amr_refresh_barriers(dom.ptr, par.ptr, cx0, cy0, margin);
     }
+    // Phase 2b-3 (sim-core/src/force.rs). The pending injections
+    // ({ fi, fj, fx, fy } objects), kept on sim-core until the next upload.
+    putInjections(list) {
+      const n = list.length;
+      const p = ex.amr_inj_buf(this.ptr, n);
+      refresh();
+      const b = new Float64Array(memory.buffer, p, n * 4);
+      for (let i = 0; i < n; i++) {
+        const e = list[i];
+        b[4 * i] = e.fi;
+        b[4 * i + 1] = e.fj;
+        b[4 * i + 2] = e.fx;
+        b[4 * i + 3] = e.fy;
+      }
+    }
+    // _applyForceFineCell for each uploaded injection. Returns the kicks
+    // applied; this.caps is how many of them the speed cap scaled.
+    applyInjections(dom, dx) {
+      const n = ex.amr_apply_injections(this.ptr, dom.ptr, dx);
+      this.caps = ex.amr_caps(this.ptr);
+      return n;
+    }
+    // syncPair: `words` = [A subtree, B subtree] (tree.rs); this is A's.
+    syncPair(words, la, lb, ox, oy, aLater) {
+      putTree(words);
+      ex.amr_sync_pair(la.ptr, lb.ptr, ox, oy, aLater ? 1 : 0);
+    }
     free() {
       if (!this.ptr) return;
       if (amrFreeing) amrFreeing.unregister(this);
@@ -251,5 +281,16 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
     kernel,
     memory,
     createRootLattice: (w, h) => new RootLattice(w, h),
+    // Phase 2b-3: sim-core's DMath ports (sim-core/src/dmath.rs), for the
+    // JS-vs-Rust vector test. NaN where DMath falls back to the built-in.
+    dmath: {
+      sin: ex.dm_sin,
+      cos: ex.dm_cos,
+      log: ex.dm_log,
+      log2: ex.dm_log2,
+      pow: ex.dm_pow,
+      hypot: ex.dm_hypot,
+      round: ex.dm_round,
+    },
   };
 }
