@@ -320,8 +320,9 @@ export class Boat{
     this.power_direction = 0;
 
     this.autopilot_enabled = false;
-    // Computer helm (input_bot_helm): the Sim runs a CourseBot for this boat.
-    this.botHelm = false;
+    // Computer helm (input_bot_helm): set only once used, never in the
+    // constructor, so the state hash (state-hash.js, every own primitive) of a
+    // boat that never had it is unchanged.
     // Autopilot holdoff (stepHelmHoldoff): helm seen this tick, helm
     // seen last tick, sim seconds since the release (null = no holdoff running).
     this.autopilot_holdoff_ms = AUTOPILOT_HOLDOFF_MS;
