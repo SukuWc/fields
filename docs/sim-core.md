@@ -1,6 +1,6 @@
 # sim-core: native sim core (Rust → WASM)
 
-Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1 #290: roles, ghost plan, fill, slide, teardown; 2b-2 #291: the refinement tree, restriction lists, stream sets, barriers, root edges; 2b-3 #292: DMath ports, the fine energy kick, overlap sync, the edge velocity; 2b-4a: per-frame mask building), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
+Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1 #290: roles, ghost plan, fill, slide, teardown; 2b-2 #291: the refinement tree, restriction lists, stream sets, barriers, root edges; 2b-3 #292: DMath ports, the fine energy kick, overlap sync, the edge velocity; 2b-4a: per-frame mask building; 2b-4b: energy deposit and gust kernel), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
 
 ## What runs where
 
@@ -10,7 +10,8 @@ Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the gold
 | Root curl (`computeCurl`) | JS | Rust |
 | Root boundaries (`setBoundaries`) | JS | Rust (phase 2b-2), edge velocity from Rust's `DMath` port (phase 2b-3) |
 | Fine energy kick (`_applyForceFineCell` per pending injection, each substep; 0.32 speed cap and the root's tallies) | JS | Rust (phase 2b-3) |
-| Energy deposit (`apply_energy`, `apply_energy_segment`, `depositBilinear`, gust kernels), root kicks, sampling | JS | JS, through view cells |
+| Energy deposit (`apply_energy`, `apply_energy_segment`, `depositBilinear` with the blocked-corner redistribution and the nearest-ring fallback, root kicks) and the gust kernel (`injectEllipticalKernel`) | JS | Rust (phase 2b-4b); the fine kicks go back to JS `pendingInjections` |
+| Field sampling (`get_field_velocity`, `getVelocityAt`) | JS | JS, through view cells |
 | Refinement domains: collide/stream of every level, curl | JS | Rust (phase 2a), same kernels as the root |
 | Ghost injection along the interface (`injectFromCoarse`: f_neq decomposition, Eq. 34 copy, bilinear centre, Eq. 38/39 cubic, Eq. 29 write) | JS | Rust (phase 2a), from a per-domain plan that Rust builds (phase 2b-1) |
 | Ghost t-state snapshot, restore and t+½ interpolation (`saveCoarseBoundary`, §3.5) | JS | Rust (phase 2a) |
@@ -21,9 +22,9 @@ Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the gold
 | Domain create (initial fill from the parent), slide (storage shift + fill of the uncovered strip), cells a new mask brings in | JS | Rust (phase 2b-1) |
 | Teardown: replaced windows, `resetTracking`, dropped field windows, root rebuild | GC | explicit `free()` of the domain's lattice and AMR state (phase 2b-1) |
 | Refinement tree: `_maskAt`, `levelAt`, `_ownsWrite`; `setMask`'s leavers (restricted) and enterers (filled); `_restrictLeaving`; stream sets (`_syncStreamCells`, root `_rebuildInteriorCells`) and the kernel stream mask | JS | Rust (phase 2b-2) |
-| `DMath` `sin`, `cos`, `log`, `log2`, `pow`, `hypot` and JS's half-up `Math.round` | JS | ported to Rust (phase 2b-3), checked against JS on vectors; used by the edge velocity and the kick |
+| `DMath` `sin`, `cos`, `log`, `log2`, `pow`, `hypot`, `exp` and JS's half-up `Math.round` | JS | ported to Rust (phase 2b-3), checked against JS on vectors; used by the edge velocity and the kick |
 | Per-frame mask building: disk floor (`buildClosedDiskMask`, `closeDiagonalContacts`), auto shell (`childShellFloor`), curl samples (`sampleRootCurl`, `sampleParentFluidCurl`), `stepCurlMask` (holds, growth, island seeding, erosion, `anchorDistance` / `trimOneLayer`, `fillEnclosed`), field island centroid and allow test, root field holds (`updateFieldHolds`) | JS | Rust (phase 2b-4a) |
-| `domainTrack` orchestration (`trackBoats`, `trackOne`, `placeChild`, `shiftToward`, `largestHeldCluster`, window open / replace / free), energy deposit / gust kernels | JS | JS (see Phase 2b-4a) |
+| `domainTrack` orchestration (`trackBoats`, `trackOne`, `placeChild`, `shiftToward`, `largestHeldCluster`, window open / replace / free) | JS | JS (see Phase 2b-4b) |
 | Boats, rules, wind, race | JS | JS |
 
 With the wasm backend the root populations live in WASM memory, structure of arrays, one `Float64Array` per field (`f0..fSW`, the eight `*_in` buffers, `rho`, `ux`, `uy`, `curl`, plus `barrier` and the stream mask as bytes). Each root cell is a `ViewCell` (src/boltzmann.js): its fields are accessors that read and write those arrays at its index, and it has `SimulationCell`'s methods. So refinement, boats, snapshots and hashing read and write root cells exactly as before, and the root step runs in WASM with no copying.
@@ -78,6 +79,22 @@ Same loops, visiting order and sort comparators as JS. JS keeps the hold arrays 
 ABI 6. `test/wasm-tracking.test.mjs` runs `trackBoats` and `advance_frame` on the JS and WASM backends side by side for 70 frames, with three moving boats, vortex blobs (so nested levels, shells and field islands all occur), auto and fixed modes and resolution 0.5. After each frame it compares every window's rectangle, mask, holds, disk and cells, the root cells and the field holds. The test also checks that the sim-core path ran, that a nested level and a field island opened, and that changing the centroid offset or the shell radius test in `mask.rs` makes it fail.
 
 Still JS after 2b-4a: the `domainTrack` orchestration (placing, sliding, replacing and freeing windows, `largestHeldCluster`), the JS half of `_classifyNodesNative` / `_rebuildInteriorCells` / `_syncStreamCells` (turning index lists into cell arrays), and the energy deposit and gust kernels.
+
+### Phase 2b-4b: energy deposit and gust kernel
+
+In the 2b-4a profile (wasm golden race, 1500 ticks), JS under the gust step took 7.8% of the sim step and JS under `apply_energy` 7.3% (the gust samples deposit through `apply_energy`). `sim-core/src/deposit.rs` now does this work (`lat_deposit`):
+
+- `Boltzmann.apply_energy`: the finest window covering the sample (`_finestDomain`, `levelAt` on continuous coordinates), then `applyEnergyAt` down to the finest child, then `depositBilinear` on that level (`_canTakeForce`) or on the root (`_rootCanTake`).
+- `depositBilinear`: the four bilinear corners, blocked corners giving their weight to the corners that can take it, and, when none can, the nearest-ring search (`Math.round` centre, `DMath.hypot` weights) unless the caller drops the sample (`dropIfBlocked`, gusts).
+- Root kicks (`apply_force_to_cell`, `addMomentum`) are applied on the root lattice in sim-core. Fine kicks are appended, in JS order, to a list of (window, fi, fj, fx, fy) that JS pushes onto each window's `pendingInjections`. That list stays in JS, because slides and mask changes retarget it and the fine kick (2b-3) uploads it.
+- `apply_energy_segment`: the level-dependent step, the bisection onto a level boundary and the midpoint samples.
+- `injectEllipticalKernel`: the sample grid, the Gaussian weight (`DMath.exp`, now ported to Rust), the map clip and the deposit of each sample.
+
+The tree goes in per call as a preorder list of (Amr pointer, lattice pointer, child count), so the fine barriers can be read. The call is only made when every window is on sim-core and classified at its current origin; otherwise the JS code runs. JS-facing signatures are unchanged.
+
+ABI 7. `test/wasm-deposit.test.mjs` runs the JS and WASM backends side by side for 50 frames of moving boats (auto and fixed modes, resolution 0.5). Each frame it applies sail-like segments near the boats and across the map edge, point samples with and without `dropIfBlocked`, and gust kernels (default and large σ). After each deposit it compares the root populations, every window's populations and the pending fine injections in order; after each step it compares the full state as `wasm-tracking` does. It checks that the sim-core deposit ran, that fine kicks and gust samples occurred and that nested levels existed. Perturbing the redistribution scale in `deposit.rs` makes it fail. `test/wasm-dmath.test.mjs` also checks `exp`.
+
+Still JS after 2b-4b: the `domainTrack` orchestration (placing, sliding, replacing and freeing windows, `largestHeldCluster`), the JS half of `_classifyNodesNative` / `_rebuildInteriorCells` / `_syncStreamCells` (turning index lists into cell arrays), the push of fine kicks onto `pendingInjections`, field sampling, and boats, rules and wind.
 
 ### Why the parity test is meaningful with AMR still on JS
 
