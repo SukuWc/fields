@@ -124,23 +124,27 @@
         flex: 1 1 0; min-width: 0; width: 0; height: 22px; margin: 0; accent-color: var(--sz-yellow);
       }
       #settings .pref-footer { display: flex; align-items: center; gap: 8px; margin: 6px; }
-      /* Input mapping (Player tab): a compact grid, one row per device
-         (rows are display: contents radiogroups), option columns Split /
-         Boat 1 / Boat 2 under a header row, bare centred radios. */
+      /* Input mapping (Player tab): a compact grid, one row per boat
+         (rows are display: contents groups), source columns Keyboard /
+         Gamepad 1 / Gamepad 2 / Bot under a header row (long names wrap on
+         a narrow panel), bare centred checkboxes. Bot is the computer
+         helm, not the Autopilot drag circle. */
       #settings .input-map-grid {
-        display: grid; grid-template-columns: max-content repeat(3, minmax(0, 1fr)); column-gap: 2px;
+        display: grid; grid-template-columns: max-content repeat(4, minmax(0, 1fr)); column-gap: 2px;
         align-items: center; row-gap: 2px; margin: 2px 0 2px;
       }
       #settings .input-map-row { display: contents; }
       #settings #input_map_group { min-width: 0; }
       #settings .input-map-head {
-        font: 600 10px/1.4 var(--sz-font-ui); letter-spacing: 0.02em; text-transform: uppercase;
-        text-align: center; opacity: 0.65; white-space: nowrap; padding-bottom: 2px;
+        font: 600 10px/1.25 var(--sz-font-ui); text-align: center; opacity: 0.65; padding-bottom: 2px; min-width: 0;
       }
+      /* The pad's connected / not connected text is its header tooltip (input-map.js). */
+      #settings .input-map-head .input-map-status { display: none; }
       #settings .input-map-device { white-space: nowrap; line-height: 1.2; padding: 3px 6px 3px 0; }
       #settings .input-map-status { display: block; font-size: 10px; line-height: 1.2; opacity: 0.55; white-space: nowrap; }
       #settings .input-map-cell { display: flex; justify-content: center; align-items: center; height: 100%; min-height: 24px; cursor: pointer; }
       #settings .input-map-cell input { margin: 0; cursor: pointer; accent-color: var(--sz-yellow); }
+      #settings .input-map-cell input:disabled { cursor: default; opacity: 0.35; }
       #settings .input-map-hint { font-size: 10px; line-height: 1.3; opacity: 0.55; margin: 4px 0 0; }
       #settings .input-map-hint[hidden] { display: none; }
       #settings .prefs-saved { font-size: var(--sz-fs-xs); opacity: 0.6; transition: color 0.3s; }
@@ -1692,7 +1696,7 @@
 
     </style>
   
-    <script type="module" crossorigin src="/fields/assets/index-BTmdTH48.js"></script>
+    <script type="module" crossorigin src="/fields/assets/index-Ck2DKj38.js"></script>
   </head>
   <body>
 
@@ -1848,14 +1852,13 @@
           <input id="tick_volume" type="range" step="1" autocomplete="off">
         </label>
       </fieldset>
-      <fieldset class="pref-group" id="input_map_group" title="Which boat each input device drives when you sail two boats (a second player). Saved in this browser."><legend>Input mapping</legend>
+      <fieldset class="pref-group" id="input_map_group" title="What drives each boat when you sail two boats (a second player): the keyboard, a gamepad, or the Bot (computer player). Keyboard on both boats splits it between them. Saved in this browser (Bot is not saved)."><legend>Input mapping</legend>
         <div class="input-map-grid">
-          <span></span><span class="input-map-head">Split</span><span class="input-map-head">Boat 1</span><span class="input-map-head">Boat 2</span>
-          <div class="input-map-row" role="radiogroup" aria-label="Keyboard controls"><span class="input-map-device">Keyboard</span><label class="input-map-cell" title="Two people on one keyboard: boat 1 arrows, Space, Enter, comma / period / slash; boat 2 A / D, W / S, F, G, Q / E, X"><input type="radio" name="input_map_keyboard" value="split" autocomplete="off" aria-label="Keyboard: Split"></label><label class="input-map-cell" title="The whole keyboard (arrows, Space, Enter, Q / E, X) drives boat 1"><input type="radio" name="input_map_keyboard" value="boat1" autocomplete="off" aria-label="Keyboard: Boat 1"></label><label class="input-map-cell" title="The whole keyboard (arrows, Space, Enter, Q / E, X) drives boat 2"><input type="radio" name="input_map_keyboard" value="boat2" autocomplete="off" aria-label="Keyboard: Boat 2"></label></div>
-          <div class="input-map-row" role="radiogroup" aria-label="Gamepad 1 controls"><span class="input-map-device">Gamepad 1<span class="input-map-status" data-pad-status="0"></span></span><span></span><label class="input-map-cell"><input type="radio" name="input_map_pad1" value="boat1" autocomplete="off" aria-label="Gamepad 1: Boat 1"></label><label class="input-map-cell"><input type="radio" name="input_map_pad1" value="boat2" autocomplete="off" aria-label="Gamepad 1: Boat 2"></label></div>
-          <div class="input-map-row" role="radiogroup" aria-label="Gamepad 2 controls"><span class="input-map-device">Gamepad 2<span class="input-map-status" data-pad-status="1"></span></span><span></span><label class="input-map-cell"><input type="radio" name="input_map_pad2" value="boat1" autocomplete="off" aria-label="Gamepad 2: Boat 1"></label><label class="input-map-cell"><input type="radio" name="input_map_pad2" value="boat2" autocomplete="off" aria-label="Gamepad 2: Boat 2"></label></div>
+          <span></span><span class="input-map-head" title="Keyboard">Keyboard</span><span class="input-map-head" title="Gamepad 1">Gamepad 1<span class="input-map-status" data-pad-status="0"></span></span><span class="input-map-head" title="Gamepad 2">Gamepad 2<span class="input-map-status" data-pad-status="1"></span></span><span class="input-map-head" title="Bot: computer player sails this boat">Bot</span>
+          <div class="input-map-row" role="group" aria-label="Boat 1 controls"><span class="input-map-device">Boat 1</span><label class="input-map-cell" title="Keyboard on both boats = two people on one keyboard: boat 1 arrows, Space, Enter, comma / period / slash; boat 2 A / D, W / S, F, G, Q / E, X. On one boat only, the whole keyboard (arrows, Space, Enter, Q / E, X) drives it"><input type="checkbox" data-boat="0" data-src="keyboard" autocomplete="off" aria-label="Boat 1: Keyboard"></label><label class="input-map-cell" title="Gamepad 1 drives this boat (a gamepad drives one boat at most)"><input type="checkbox" data-boat="0" data-src="pad1" autocomplete="off" aria-label="Boat 1: Gamepad 1"></label><label class="input-map-cell" title="Gamepad 2 drives this boat (a gamepad drives one boat at most)"><input type="checkbox" data-boat="0" data-src="pad2" autocomplete="off" aria-label="Boat 1: Gamepad 2"></label><label class="input-map-cell" title="Bot: the computer player sails this boat (it follows the course and keeps clear). Keyboard and gamepad input for it is ignored until you untick this. Not saved: it is off again after a reload"><input type="checkbox" data-boat="0" data-src="bot" autocomplete="off" aria-label="Boat 1: Bot"></label></div>
+          <div class="input-map-row" role="group" aria-label="Boat 2 controls"><span class="input-map-device">Boat 2</span><label class="input-map-cell" title="Keyboard on both boats = two people on one keyboard: boat 1 arrows, Space, Enter, comma / period / slash; boat 2 A / D, W / S, F, G, Q / E, X. On one boat only, the whole keyboard (arrows, Space, Enter, Q / E, X) drives it"><input type="checkbox" data-boat="1" data-src="keyboard" autocomplete="off" aria-label="Boat 2: Keyboard"></label><label class="input-map-cell" title="Gamepad 1 drives this boat (a gamepad drives one boat at most)"><input type="checkbox" data-boat="1" data-src="pad1" autocomplete="off" aria-label="Boat 2: Gamepad 1"></label><label class="input-map-cell" title="Gamepad 2 drives this boat (a gamepad drives one boat at most)"><input type="checkbox" data-boat="1" data-src="pad2" autocomplete="off" aria-label="Boat 2: Gamepad 2"></label><label class="input-map-cell" title="Bot: the computer player sails this boat (it follows the course and keeps clear). Keyboard and gamepad input for it is ignored until you untick this. Not saved: it is off again after a reload"><input type="checkbox" data-boat="1" data-src="bot" autocomplete="off" aria-label="Boat 2: Bot"></label></div>
         </div>
-        <div class="input-map-hint" id="input_map_hint">Applies when you control two boats.</div>
+        <div class="input-map-hint" id="input_map_hint">With one boat, every device drives it (Bot: Boat 1 row). The table applies with two boats.</div>
       </fieldset>
       <div id="wind_info"></div>
       <div style="color:#ffc400;" id="dist_info"></div>
