@@ -62,7 +62,7 @@ ABI 4. `test/wasm-topology.test.mjs` adds restriction after the slides, three ov
 
 ABI 5. `test/wasm-topology.test.mjs` adds three overlapping disk windows with a nested level each: 300 random kicks per round, including fast cells so the cap fires, applied twice, then different flow per window and `_syncBoatOverlaps`, compared with the JS backend bit for bit (populations, macros, `forceApplies`, `capHits`), plus `setBoundaries` at several directions including one past the reduction range. Flipping the owner tie rule in `sync_pair` or miscounting caps makes it fail.
 
-Not ported in phase 2b: `domainTrack.js` (boat placement, window moves, field windows) and its mask builders (`closeDiagonalContacts`, `buildClosedDiskMask`, `stepCurlMask`), the energy deposit (`apply_energy` routing, `depositBilinear`) and the gust kernel. They run once per tick over small inputs or call back into JS objects per sample, so they are not on the bench's hot path; the DMath / `Math.round` ports they need are in place for a later move.
+Not ported in phase 2b: `domainTrack.js` (boat placement, window moves, field windows) and its mask builders (`closeDiagonalContacts`, `buildClosedDiskMask`, `stepCurlMask`), the energy deposit (`apply_energy` routing, `depositBilinear`) and the gust kernel. They run once per tick, or per deposit sample calling back into JS objects (window routing, the `accept` / `push` callbacks), so they need their own interface rather than a kernel swap; their share of a tick is not measured here. The DMath / `Math.round` ports they need are in place for that move.
 
 ### Why the parity test is meaningful with AMR still on JS
 
