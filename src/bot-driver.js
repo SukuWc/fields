@@ -21,6 +21,11 @@
 //   { type: 'tack', boat }             autopilot tack toggle
 //   { type: 'penaltyTurn', boat, dir: 'ccw' | 'cw' }
 //   { type: 'depower', boat }          depower toggle (sails eased, luffing)
+//   { type: 'botHelm', boat, on? }     computer helm (Bot column of Settings →
+//                                      Input mapping): on true / false, or toggle
+//                                      without `on`. While on, the Sim runs a
+//                                      CourseBot (course-bot.js) for the boat and
+//                                      drops every other command a human sends it.
 export const BOAT_ACTIONS = {
   helm: (b, c) => b.input_helm(c.dir),
   headingTarget: (b, c) => (c.dir > 0 ? b.input_autopilot_heading_increase() : b.input_autopilot_heading_decrease()),
@@ -30,6 +35,7 @@ export const BOAT_ACTIONS = {
   tack: (b) => b.input_autopilot_tack_toggle(),
   penaltyTurn: (b, c) => (c.dir === 'cw' ? b.input_penalty_turn_cw() : b.input_penalty_turn_ccw()),
   depower: (b) => b.input_depower_toggle(),
+  botHelm: (b, c) => b.input_bot_helm(c.on),
 };
 
 // The boat with this id in `players`, or null.

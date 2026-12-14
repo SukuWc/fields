@@ -87,34 +87,53 @@ const ONE_BOAT_KEYS = '13,32,37,38,39,40,69,81,88';
   C.setInputMap(C.DEFAULT_INPUT_MAP);
 }
 
-// 3. Persistence: saved with the player prefs, only when not the default.
+// 3. The per-boat table (rows Boat 1 / Boat 2, columns Keyboard / Gamepad 1 /
+// Gamepad 2 / Bot): conversion to the controls map, migration of the old
+// radio table's saved value, persistence.
 {
+  const { defaultTable, normalizeTable, tableFromLegacy, tableToMap, botHelmCommands } = await import('../src/input-map.js');
   const mem = new Map();
   const storage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
   storage.setItem(PREFS_KEY, JSON.stringify({ vibrate: false }));
+  const mapOf = (t) => JSON.stringify(tableToMap(t));
   check('input_map is a kept player-pref key', EXTRA_PREF_KEYS.includes('input_map'));
-  check('the default mapping is not saved', inputMapPref(C.DEFAULT_INPUT_MAP) === undefined);
-  writePlayerPref('input_map', inputMapPref({ keyboard: 'boat2', pads: ['boat1', 'boat1'] }), storage);
+  check('default table = Keyboard on both boats (Split), pad 1 → boat 1, pad 2 → boat 2', mapOf(defaultTable()) === '{"keyboard":"split","pads":["boat1","boat2"]}');
+  check('the default mapping is not saved', inputMapPref(defaultTable()) === undefined && inputMapPref(C.DEFAULT_INPUT_MAP) === undefined);
+  check('keyboard on one boat only = the whole keyboard on it; on neither = none',
+    mapOf({ boats: [['keyboard'], []] }) === '{"keyboard":"boat1","pads":["none","none"]}' && mapOf({ boats: [[], ['keyboard', 'pad1']] }) === '{"keyboard":"boat2","pads":["boat2","none"]}' && mapOf({ boats: [[], []] }).startsWith('{"keyboard":"none"'));
+  check('a gamepad on both boats stays on boat 1 only', mapOf({ boats: [['pad1'], ['pad1', 'pad2']] }) === '{"keyboard":"none","pads":["boat1","boat2"]}');
+  // Migration of values saved by the radio table.
+  check('legacy split + default pads → default table', JSON.stringify(tableFromLegacy({ keyboard: 'split', pads: ['boat1', 'boat2'] })) === JSON.stringify(defaultTable()));
+  check('legacy keyboard boat2, pads both boat1 → same routing', mapOf(tableFromLegacy({ keyboard: 'boat2', pads: ['boat1', 'boat1'] })) === '{"keyboard":"boat2","pads":["boat1","boat1"]}');
+  check('legacy keyboard boat1, pads swapped → same routing', mapOf(tableFromLegacy({ keyboard: 'boat1', pads: ['boat2', 'boat1'] })) === '{"keyboard":"boat1","pads":["boat2","boat1"]}');
+  check('legacy junk falls back to the defaults', JSON.stringify(tableFromLegacy({ keyboard: 'x', pads: ['y'] })) === JSON.stringify(defaultTable()) && JSON.stringify(normalizeTable(null)) === JSON.stringify(defaultTable()));
+  storage.setItem(PREFS_KEY, JSON.stringify({ vibrate: false, input_map: { keyboard: 'boat2', pads: ['boat1', 'boat1'] } }));
+  check('an old saved value is read as the equivalent table', mapOf(normalizeTable(readPlayerPref('input_map', storage))) === '{"keyboard":"boat2","pads":["boat1","boat1"]}');
+  writePlayerPref('input_map', inputMapPref(readPlayerPref('input_map', storage)), storage);
   const saved = JSON.parse(storage.getItem(PREFS_KEY));
-  check('a changed mapping is saved next to the other player prefs', saved.vibrate === false && JSON.stringify(saved.input_map) === '{"keyboard":"boat2","pads":["boat1","boat1"]}', storage.getItem(PREFS_KEY));
-  check('and read back', JSON.stringify(C.normalizeInputMap(readPlayerPref('input_map', storage))) === '{"keyboard":"boat2","pads":["boat1","boat1"]}');
-  writePlayerPref('input_map', inputMapPref(C.DEFAULT_INPUT_MAP), storage);
+  check('re-saved in the table shape next to the other player prefs', saved.vibrate === false && JSON.stringify(saved.input_map) === '{"boats":[["pad1","pad2"],["keyboard"]]}', storage.getItem(PREFS_KEY));
+  check('and read back', mapOf(normalizeTable(readPlayerPref('input_map', storage))) === '{"keyboard":"boat2","pads":["boat1","boat1"]}');
+  check('Bot is never saved', JSON.stringify(inputMapPref({ boats: [{ src: ['keyboard'], bot: true }, { src: ['keyboard'], bot: true }] })) === '{"boats":[["keyboard"],["keyboard"]]}');
+  writePlayerPref('input_map', inputMapPref(defaultTable()), storage);
   check('back to the default removes the key', storage.getItem(PREFS_KEY) === '{"vibrate":false}', storage.getItem(PREFS_KEY));
+  check('botHelmCommands: only boats that differ and are bound',
+    JSON.stringify(botHelmCommands([true, false], [false, true])) === '[{"type":"botHelm","boat":0,"on":true},{"type":"botHelm","boat":1,"on":false}]'
+    && botHelmCommands([true, true], [true, undefined]).length === 0);
 }
 
-// 4. The radios (stand-in DOM): editable with one boat, the choice is saved
-// and only takes effect once a second boat is bound.
+// 4. The checkbox table (stand-in DOM): editable with one boat, the choice is
+// saved and only takes effect once a second boat is bound; a gamepad moves
+// between rows; Bot dims its row.
 {
   const mem = new Map();
   const storage = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
-  const mk = (name, value) => ({ type: 'radio', name, value, checked: false, disabled: false });
-  const radios = [mk('input_map_keyboard', 'split'), mk('input_map_keyboard', 'boat1'), mk('input_map_keyboard', 'boat2'),
-    mk('input_map_pad1', 'boat1'), mk('input_map_pad1', 'boat2'), mk('input_map_pad2', 'boat1'), mk('input_map_pad2', 'boat2')];
+  const boxes = [];
+  for (const k of [0, 1]) for (const src of ['keyboard', 'pad1', 'pad2', 'bot']) boxes.push({ type: 'checkbox', dataset: { boat: String(k), src }, checked: false, disabled: false });
   const classes = new Set();
   let onChange = null;
   const group = {
     classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) },
-    querySelectorAll: (sel) => { const m = sel.match(/name="([^"]+)"/); return m ? radios.filter((r) => r.name === m[1]) : []; },
+    querySelectorAll: (sel) => (sel.includes('checkbox') ? boxes : []),
     addEventListener: (t, fn) => { if (t === 'change') onChange = fn; },
   };
   const hint = { hidden: false };
@@ -123,12 +142,16 @@ const ONE_BOAT_KEYS = '13,32,37,38,39,40,69,81,88';
   C.setInputHost({ command: (c) => { sent.push(c); return Promise.resolve(true); } });
   C.setInputMap(C.DEFAULT_INPUT_MAP);
   C.bindKeys(1);
-  setupInputMap(doc, storage);
-  const pick = (name, value) => { for (const r of radios.filter((x) => x.name === name)) r.checked = r.value === value; onChange({ target: radios.find((r) => r.name === name && r.value === value) }); };
-  check('one boat: the radios stay editable, the hint says when the mapping applies', radios.every((r) => !r.disabled) && hint.hidden === false && classes.has('single'));
-  pick('input_map_keyboard', 'boat2');
-  pick('input_map_pad1', 'boat2');
-  check('one boat: a changed choice is saved', JSON.stringify(JSON.parse(storage.getItem(PREFS_KEY)).input_map) === '{"keyboard":"boat2","pads":["boat2","boat2"]}', storage.getItem(PREFS_KEY));
+  const ui = setupInputMap(doc, storage);
+  const at = (k, src) => boxes.find((b) => b.dataset.boat === String(k) && b.dataset.src === src);
+  const tick = (k, src, on) => { const b = at(k, src); b.checked = on; onChange({ target: b }); };
+  const state = () => JSON.stringify(boxes.filter((b) => b.checked).map((b) => b.dataset.src[0] + b.dataset.src.slice(-1) + b.dataset.boat));
+  check('default table shown: Keyboard on both, pad 1 on boat 1, pad 2 on boat 2', at(0, 'keyboard').checked && at(1, 'keyboard').checked && at(0, 'pad1').checked && at(1, 'pad2').checked && !at(1, 'pad1').checked && !at(0, 'bot').checked, state());
+  check('one boat: the boxes stay editable, the hint says when the mapping applies', boxes.every((b) => !b.disabled) && hint.hidden === false && classes.has('single'));
+  tick(0, 'keyboard', false);            // keyboard only on boat 2 now
+  tick(1, 'pad1', true);                 // pad 1 moves to boat 2
+  check('ticking a gamepad on one boat clears it from the other', at(1, 'pad1').checked && !at(0, 'pad1').checked, state());
+  check('one boat: a changed choice is saved (table shape)', JSON.stringify(JSON.parse(storage.getItem(PREFS_KEY)).input_map) === '{"boats":[[],["keyboard","pad1","pad2"]]}', storage.getItem(PREFS_KEY));
   C.setVirtualKey(13, true); C.setVirtualKey(13, false);
   C.setPadAction(0, 'tack', true); C.setPadAction(0, 'tack', false);
   check('one boat: keyboard and pad 1 still drive the one boat', JSON.stringify(sent) === '[{"type":"tack","boat":0},{"type":"tack","boat":0}]', JSON.stringify(sent));
@@ -137,8 +160,12 @@ const ONE_BOAT_KEYS = '13,32,37,38,39,40,69,81,88';
   C.setVirtualKey(13, true); C.setVirtualKey(13, false);
   C.setPadAction(0, 'tack', true); C.setPadAction(0, 'tack', false);
   check('second boat bound: the saved mapping applies (keyboard and pad 1 → boat 2), hint hidden', JSON.stringify(sent) === '[{"type":"tack","boat":1},{"type":"tack","boat":1}]' && hint.hidden === true && !classes.has('single'), JSON.stringify(sent));
+  tick(1, 'bot', true);
+  check('Bot on boat 2: wanted, its human boxes dimmed (kept ticked), boat 1 untouched', JSON.stringify(ui.botWanted()) === '[false,true]' && at(1, 'keyboard').disabled && at(1, 'pad1').disabled && at(1, 'keyboard').checked && !at(0, 'keyboard').disabled && !at(0, 'bot').checked);
+  check('Bot is not part of the saved value', JSON.stringify(JSON.parse(storage.getItem(PREFS_KEY)).input_map) === '{"boats":[[],["keyboard","pad1","pad2"]]}');
+  tick(1, 'bot', false);
+  check('Bot off: the human boxes work again', !at(1, 'keyboard').disabled && JSON.stringify(ui.botWanted()) === '[false,false]');
   C.bindKeys(0);
-  C.setInputMap(C.DEFAULT_INPUT_MAP);
 }
 
 const opts = { mapW: 100, mapH: 200, simRes: '4f' };
@@ -214,6 +241,15 @@ console.log = () => {};
   await Promise.all(sent);
   const t2 = [byId(r1.id).autopilot_heading_target, byId(r2.id).autopilot_heading_target];
   check('server: pad 1 → boat 1 tacks only the first own boat', t2[0] === -t1[0] && t2[1] === t1[1], JSON.stringify([t1, t2]));
+  // Computer helm through the room: botHelm for binding boat 0 reaches the client's first own boat only; its manual input is then dropped.
+  await A.command({ type: 'botHelm', boat: 0, on: true });
+  await sleep(150);
+  const aht = byId(r1.id).autopilot_heading_target;
+  await A.command({ type: 'headingSet', boat: 0, aht: aht > 100 ? 40 : aht + 30 });
+  check('server: botHelm → boat 1 sets the flag on the first own boat only and drops its manual commands',
+    byId(r1.id).botHelm === true && !byId(r2.id).botHelm && Math.abs(byId(r1.id).autopilot_heading_target - (aht > 100 ? 40 : aht + 30)) > 1e-6 && core.sim.helmBots.size === 1);
+  await A.command({ type: 'botHelm', boat: 0, on: false });
+  check('server: botHelm off hands it back', byId(r1.id).botHelm === false);
   A.terminate();
   await srv.close();
 }
