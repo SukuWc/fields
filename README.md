@@ -8,7 +8,7 @@
 
 ## Roadmap
 
-Last updated: 2026-12-09
+Last updated: 2026-12-14
 
 ### 1. Stabilize
 - [x] Fix scenario 1 crash (out-of-bounds read in `get_field_velocity`): [#2](https://github.com/SukuWc/fields/pull/2)
@@ -19,7 +19,7 @@ Last updated: 2026-12-09
 - [x] Guide and hull lines no longer vanish as the camera follows the boat: [#22](https://github.com/SukuWc/fields/pull/22)
 - [x] Firefox keeps `?devmode=1` (and other URL settings) across reload: [#25](https://github.com/SukuWc/fields/pull/25)
 - [ ] Robust fluid perf test: `performance.now()`, warm-up, median, opt-in ms limit, and a machine-independent cap of about 4500 ghost injections per step (the 12 ms "scenario 0 step stays cheap" check has failed since [#9](https://github.com/SukuWc/fields/pull/9))
-- [ ] Native sim core, phase 0: golden full-race fixture (4 boats, 1500 ticks, hashes every 30 ticks) re-simulated in `npm test`, `npm run golden:regen`, and an A/B bench (`npm run bench:ab -- --ref A --ref B`, worktrees, interleaved runs, hash gate, bootstrap CI and Mann-Whitney; see [docs/ab-bench.md](docs/ab-bench.md))
+- [x] Native sim core, phase 0: golden full-race fixture (4 boats, 1500 ticks, hashes every 30 ticks) re-simulated in `npm test`, `npm run golden:regen`, and an A/B bench (`npm run bench:ab -- --ref A --ref B`, worktrees, interleaved runs, hash gate, bootstrap CI and Mann-Whitney; see [docs/ab-bench.md](docs/ab-bench.md))
 - [ ] Faster coarse-to-fine ghost injection: decompose each coarse cell once, reuse scratch buffers, read populations by index (about 77% of the step after [#9](https://github.com/SukuWc/fields/pull/9), which took scenario 0 from about 4.5 ms to about 18 ms per step) (partial: [#32](https://github.com/SukuWc/fields/pull/32) caches coarse-cell decomposition once per inject pass; still open: reuse scratch buffers, read populations by index)
 - [ ] Fluid steps fit the 16 ms frame budget again (about 36 ms per frame now at 2 steps per frame) (partial: [#86](https://github.com/SukuWc/fields/pull/86) brings one-boat ticks to about 10.6 ms on 2f and 6 ms on 4f at the new refinement default)
 - [x] Simulation resolution setting (Default / x2 / x4 coarser) for cheaper fluid steps: [#36](https://github.com/SukuWc/fields/pull/36)
