@@ -962,7 +962,13 @@ export class CourseBot {
     // unsafe by then: scenario 28 fluid seeds 2 and 3. She tacks as soon as
     // she chooses to.)
     const upwind = Math.abs(b.twa) < 90 || choice === 'duck';
-    const act = avoidAction(me, threat, s, wind, { upwind, planTwa: plan, canTack, choice });
+    // The duck follows the planned path's wrap round this boat's meeting
+    // circle (active, on this tack, not blocked) instead of her stern point.
+    const pa = this.path, oid = threat.other && threat.other.id != null ? String(threat.other.id) : null;
+    const pathAim = pa && !pa.blocked && pa.s === s && pa.detours > 0 && oid !== null && pa.active && pa.active[oid] && pa.sides && pa.sides[oid]
+      ? this.pathLookahead({ x: me.x, y: me.y }) : null;
+    if (pathAim) this.pathDucks = (this.pathDucks || 0) + 1;
+    const act = avoidAction(me, threat, s, wind, { upwind, planTwa: plan, canTack, choice, pathAim });
     this.avoiding = { kind: act.kind, rule: threat.rule, other: threat.other.id, t: threat.t };
     this.avoidCount++;
     this.leg = act.kind;
