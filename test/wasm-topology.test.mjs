@@ -76,6 +76,20 @@ function sameDomain(a, b, what) {
 	assert.equal(b._solid.gw, a._solid.gw);
 }
 
+// Root cells (populations, ρ, u, barrier) and the root stream / interior sets.
+function sameRoot(a, b, what) {
+	for (let k = 0; k < a.cells.length; k++) {
+		for (const key of KEYS) {
+			if (!Object.is(a.cells[k][key], b.cells[k][key])) {
+				assert.fail(`${what}: root cell ${k % a.width},${Math.floor(k / a.width)} ${key}: js ${a.cells[k][key]} wasm ${b.cells[k][key]}`);
+			}
+		}
+	}
+	const at = (bm, list) => list.map(c => bm.cells.indexOf(c));
+	assert.deepEqual(at(b, b.streamCells), at(a, a.streamCells), `${what}: root stream cells`);
+	assert.deepEqual(at(b, b.interiorCells), at(a, a.interiorCells), `${what}: root interior cells`);
+}
+
 // A noisy mask: blobs, holes and diagonal-only contacts.
 function noisyMask(d, seed, fill) {
 	const r = rng(seed);
@@ -138,6 +152,62 @@ test('wasm domain topology, fill, slide and setMask match JS bit for bit', { ski
 	dj.injectFromCoarse(js);
 	dw.injectFromCoarse(wa);
 	sameDomain(dj, dw, 'injectFromCoarse on new parent flow');
+
+	// Restriction (the list is built in sim-core) and the root edges.
+	dj.domains[0].averageToCoarse(dj);
+	dw.domains[0].averageToCoarse(dw);
+	dj.averageToCoarse(js);
+	dw.averageToCoarse(wa);
+	sameDomain(dj, dw, 'level 1 after restriction');
+	sameRoot(js, wa, 'root after restriction');
+	js.setBoundaries();
+	wa.setBoundaries();
+	sameRoot(js, wa, 'root after setBoundaries');
+});
+
+// Same-level overlap: the later sibling writes (_ownsWrite), a nested level
+// beats both, and the root stream set is the union's.
+test('wasm restriction lists and stream sets follow the overlap rule like JS', { skip }, async () => {
+	const be = await createWasmRootBackend(readFileSync(WASM));
+	const js = make(null, 60, 48);
+	const wa = make(be, 60, 48);
+	seedFlow(js, 21);
+	seedFlow(wa, 21);
+	for (const bm of [js, wa]) {
+		bm.addDomain(10, 10, 30, 30);
+		bm.addDomain(20, 14, 40, 34);
+		bm.addDomain(16, 20, 34, 40);
+		bm.domains[0].setDisk(20, 20, 8);
+		bm.domains[1].setMask(noisyMask(bm.domains[1], 7, 0.7));
+		bm.domains[2].setDisk(25, 30, 7);
+		bm.domains[1].addDomain(10, 10, 30, 30);
+		bm.domains[1].domains[0].setDisk(20, 20, 6);
+		bm._rebuildInteriorCells();
+	}
+	sameRoot(js, wa, 'three windows');
+	for (let i = 0; i < 3; i++) sameDomain(js.domains[i], wa.domains[i], `window ${i}`);
+	for (let round = 0; round < 3; round++) {
+		seedFlow(js, 30 + round);
+		seedFlow(wa, 30 + round);
+		for (let i = 0; i < 3; i++) {
+			if (js.domains[i].domains.length) {
+				js.domains[i].domains[0].averageToCoarse(js.domains[i]);
+				wa.domains[i].domains[0].averageToCoarse(wa.domains[i]);
+			}
+			js.domains[i].averageToCoarse(js);
+			wa.domains[i].averageToCoarse(wa);
+		}
+		sameRoot(js, wa, `restriction round ${round}`);
+		// Masks change under the overlap: leavers restricted by their owner only.
+		js.domains[1].setMask(noisyMask(js.domains[1], 50 + round, 0.6));
+		wa.domains[1].setMask(noisyMask(wa.domains[1], 50 + round, 0.6));
+		js.domains[0].shiftBy(js, 1, round % 2 ? -1 : 1);
+		wa.domains[0].shiftBy(wa, 1, round % 2 ? -1 : 1);
+		js._rebuildInteriorCells();
+		wa._rebuildInteriorCells();
+		sameRoot(js, wa, `setMask and slide round ${round}`);
+		for (let i = 0; i < 3; i++) sameDomain(js.domains[i], wa.domains[i], `window ${i} round ${round}`);
+	}
 });
 
 test('replaced and reset windows free their sim-core memory', { skip }, async () => {

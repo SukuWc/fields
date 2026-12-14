@@ -21,6 +21,7 @@
 pub mod amr;
 pub mod kernel;
 pub mod topo;
+pub mod tree;
 
 pub use amr::Amr;
 pub use kernel::Lattice;
@@ -92,7 +93,7 @@ pub unsafe extern "C" fn lat_curl(p: *mut Lattice) {
 /// Bumped when the export set or the memory layout changes.
 #[no_mangle]
 pub extern "C" fn sim_core_abi() -> u32 {
-    3
+    4
 }
 
 // ---------- phase 2a: refinement-domain hot path (amr.rs) ----------
@@ -357,4 +358,166 @@ pub unsafe extern "C" fn amr_slide(
     let d = &mut *dom;
     let g = geo(cx0, cy0, cx0, cy0, d.w as u32, d.h as u32, pw, ph);
     topo::slide(&g, d, &mut *par, scale, di as i64, dj as i64);
+}
+
+// --- Phase 2b-2: the refinement tree (tree.rs) ---
+
+/// Scratch for the tree shape JS passes with each tree call.
+static mut TREE: Vec<u32> = Vec::new();
+
+fn tree() -> &'static [u32] {
+    unsafe { &*core::ptr::addr_of!(TREE) }
+}
+
+/// Tree-shape buffer for `n` words, for JS to fill before a tree call.
+#[no_mangle]
+pub extern "C" fn tree_buf(n: u32) -> *mut u32 {
+    unsafe {
+        let t = &mut *core::ptr::addr_of_mut!(TREE);
+        if t.len() < n as usize {
+            t.resize(n as usize, 0);
+        }
+        t.as_mut_ptr()
+    }
+}
+
+/// Tree buffer [idx + 1, me subtree, siblings list] → restriction context.
+fn with_ctx<R>(dims: (usize, usize, usize, usize), f: impl FnOnce(&tree::Ctx) -> R) -> R {
+    let buf = tree();
+    let idx = buf[0] as i64 - 1;
+    let mut pos = 1;
+    let me = tree::parse(buf, &mut pos);
+    let sibs = tree::parse_list(buf, &mut pos);
+    let c = tree::Ctx {
+        me: &me,
+        sibs: &sibs,
+        idx,
+        w: dims.0 as i64,
+        h: dims.1 as i64,
+        pw: dims.2 as i64,
+        ph: dims.3 as i64,
+    };
+    f(&c)
+}
+
+/// averageToCoarse: list the masked, owned cells and restrict them.
+///
+/// # Safety
+/// Lattices live and distinct; the tree buffer holds live Amr pointers.
+#[no_mangle]
+pub unsafe extern "C" fn amr_restrict_tree(dom: *mut Lattice, par: *mut Lattice, scale: f64) {
+    let dims = ((*dom).w, (*dom).h, (*par).w, (*par).h);
+    let (d, p) = (&mut *dom, &mut *par);
+    with_ctx(dims, |c| tree::restrict_pick(c, tree::Pick::All, d, p, scale));
+}
+
+/// _restrictLeaving for a slide by (di, dj) fine nodes.
+///
+/// # Safety
+/// As amr_restrict_tree.
+#[no_mangle]
+pub unsafe extern "C" fn amr_restrict_leaving(dom: *mut Lattice, par: *mut Lattice, scale: f64, di: i32, dj: i32) {
+    let dims = ((*dom).w, (*dom).h, (*par).w, (*par).h);
+    let (d, p) = (&mut *dom, &mut *par);
+    with_ctx(dims, |c| {
+        tree::restrict_pick(c, tree::Pick::Leaving(di as i64, dj as i64), d, p, scale)
+    });
+}
+
+/// setMask's next mask buffer.
+///
+/// # Safety
+/// `a` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_next_buf(a: *mut Amr, n: u32) -> *mut u8 {
+    let a = &mut *a;
+    a.next.clear();
+    a.next.resize(n as usize, 0);
+    a.next.as_mut_ptr()
+}
+
+/// setMask's cell pass (leavers restricted, enterers filled).
+///
+/// # Safety
+/// As amr_restrict_tree; the next buffer holds the window's cw*ch bytes.
+#[no_mangle]
+pub unsafe extern "C" fn amr_set_mask(dom: *mut Lattice, par: *mut Lattice, rscale: f64, fscale: f64) {
+    let dims = ((*dom).w, (*dom).h, (*par).w, (*par).h);
+    let (d, p) = (&mut *dom, &mut *par);
+    with_ctx(dims, |c| tree::set_mask(c, d, p, rscale, fscale));
+}
+
+/// _syncStreamCells; the tree buffer is [children list]. Returns the count.
+///
+/// # Safety
+/// `a`, `dom` live; the tree buffer holds live Amr pointers.
+#[no_mangle]
+pub unsafe extern "C" fn amr_domain_stream(a: *mut Amr, dom: *mut Lattice) -> u32 {
+    let mut pos = 0;
+    let kids = tree::parse_list(tree(), &mut pos);
+    tree::domain_stream(&mut *a, &kids, &mut *dom) as u32
+}
+
+/// # Safety
+/// `a` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_stream_ptr(a: *mut Amr) -> *const u32 {
+    (*a).stream.as_ptr()
+}
+
+/// Root _rebuildInteriorCells; the tree buffer is [domains list].
+///
+/// # Safety
+/// `lat` live; the tree buffer holds live Amr pointers.
+#[no_mangle]
+pub unsafe extern "C" fn lat_root_stream(lat: *mut Lattice) {
+    let mut pos = 0;
+    let doms = tree::parse_list(tree(), &mut pos);
+    tree::root_stream(&mut *lat, &doms);
+}
+
+/// # Safety
+/// `lat` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn lat_stream_ptr(lat: *mut Lattice) -> *const u32 {
+    (*lat).stream.as_ptr()
+}
+
+/// # Safety
+/// `lat` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn lat_stream_len(lat: *mut Lattice) -> u32 {
+    (*lat).stream.len() as u32
+}
+
+/// # Safety
+/// `lat` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn lat_interior_ptr(lat: *mut Lattice) -> *const u32 {
+    (*lat).interior.as_ptr()
+}
+
+/// # Safety
+/// `lat` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn lat_interior_len(lat: *mut Lattice) -> u32 {
+    (*lat).interior.len() as u32
+}
+
+/// _refreshBarriersLattice.
+///
+/// # Safety
+/// Lattices live and distinct.
+#[no_mangle]
+pub unsafe extern "C" fn amr_refresh_barriers(dom: *mut Lattice, par: *mut Lattice, cx0: i32, cy0: i32, margin: u32) {
+    tree::refresh_barriers(&mut *dom, &*par, cx0 as i64, cy0 as i64, margin as usize);
+}
+
+/// Boltzmann.setBoundaries with the JS-computed (DMath) edge velocity.
+///
+/// # Safety
+/// `lat` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn lat_set_boundaries(lat: *mut Lattice, hs: f64, vs: f64) {
+    tree::set_boundaries(&mut *lat, hs, vs);
 }

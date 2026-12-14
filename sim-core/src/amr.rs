@@ -38,6 +38,17 @@ pub struct Amr {
     pub fluid: Vec<u32>,
     /// Cells to fill from the parent (setMask enterers).
     pub list: Vec<u32>,
+    /// Phase 2b-2 (tree.rs): the window as of the last classify (corners in
+    /// parent cells, cx1 / cy1 exclusive; has_mask false = whole rectangle)
+    /// and its stream list.
+    pub cx0: i64,
+    pub cy0: i64,
+    pub cx1: i64,
+    pub cy1: i64,
+    pub has_mask: bool,
+    pub stream: Vec<u32>,
+    /// setMask's next mask, uploaded before amr_set_mask.
+    pub next: Vec<u8>,
 }
 
 impl Amr {
@@ -52,6 +63,13 @@ impl Amr {
             ghost: Vec::new(),
             fluid: Vec::new(),
             list: Vec::new(),
+            cx0: 0,
+            cy0: 0,
+            cx1: 0,
+            cy1: 0,
+            has_mask: false,
+            stream: Vec::new(),
+            next: Vec::new(),
         }
     }
     pub fn ghosts(&self) -> usize {

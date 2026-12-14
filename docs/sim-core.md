@@ -1,6 +1,6 @@
 # sim-core: native sim core (Rust → WASM)
 
-Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1: roles, ghost plan, fill, slide, teardown), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
+Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1 #290: roles, ghost plan, fill, slide, teardown; 2b-2: the refinement tree, restriction lists, stream sets, barriers, root edges), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
 
 ## What runs where
 
@@ -8,16 +8,19 @@ Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the gold
 |---|---|---|
 | Root lattice: collide, stream, bounce, consolidate (`physics_model_step`) | JS `SimulationCell` objects | Rust kernel on WASM memory |
 | Root curl (`computeCurl`) | JS | Rust |
-| Root boundaries (`setBoundaries`), energy injection, sampling | JS | JS, through view cells |
+| Root boundaries (`setBoundaries`) | JS | Rust (phase 2b-2); the edge velocity still comes from JS `DMath` |
+| Energy injection, sampling | JS | JS, through view cells |
 | Refinement domains: collide/stream of every level, curl | JS | Rust (phase 2a), same kernels as the root |
 | Ghost injection along the interface (`injectFromCoarse`: f_neq decomposition, Eq. 34 copy, bilinear centre, Eq. 38/39 cubic, Eq. 29 write) | JS | Rust (phase 2a), from a per-domain plan that Rust builds (phase 2b-1) |
 | Ghost t-state snapshot, restore and t+½ interpolation (`saveCoarseBoundary`, §3.5) | JS | Rust (phase 2a) |
-| Restriction (`averageToCoarse`: Eq. 33 average, moment strip, Eq. 30 write) | JS | Rust (phase 2a); JS lists the cells a domain masks and owns |
-| Barrier refresh after a move, same-level overlap sync (`syncPair`) | JS | JS on the typed arrays (no accessors) |
+| Restriction (`averageToCoarse`: Eq. 33 average, moment strip, Eq. 30 write) | JS | Rust (phase 2a); since 2b-2 Rust also lists the cells a domain masks and owns |
+| Barrier refresh after a move (`_refreshBarriersLattice`) | JS | Rust (phase 2b-2) |
+| Same-level overlap sync (`syncPair`) | JS | JS on the typed arrays (no accessors) |
 | Node roles, dilated mask, ghost locations, fluid list (`_buildSolid`, `_squareInside`, `_onH/VBoundary`, `_classifyNodes`) and the ghost plan | JS | Rust (phase 2b-1); JS turns the index lists into its cell arrays |
 | Domain create (initial fill from the parent), slide (storage shift + fill of the uncovered strip), cells a new mask brings in | JS | Rust (phase 2b-1) |
 | Teardown: replaced windows, `resetTracking`, dropped field windows, root rebuild | GC | explicit `free()` of the domain's lattice and AMR state (phase 2b-1) |
-| Mask building (`closeDiagonalContacts`, disk / curl masks), `setMask` bookkeeping, stream-cell sync, `domainTrack`, energy / gust injection, root `setBoundaries` | JS | JS, through view cells (rest of phase 2b) |
+| Refinement tree: `_maskAt`, `levelAt`, `_ownsWrite`; `setMask`'s leavers (restricted) and enterers (filled); `_restrictLeaving`; stream sets (`_syncStreamCells`, root `_rebuildInteriorCells`) and the kernel stream mask | JS | Rust (phase 2b-2) |
+| Mask building (`closeDiagonalContacts`, disk / curl masks), `domainTrack`, energy / gust injection | JS | JS, through view cells (rest of phase 2b) |
 | Boats, rules, wind, race | JS | JS |
 
 With the wasm backend the root populations live in WASM memory, structure of arrays, one `Float64Array` per field (`f0..fSW`, the eight `*_in` buffers, `rho`, `ux`, `uy`, `curl`, plus `barrier` and the stream mask as bytes). Each root cell is a `ViewCell` (src/boltzmann.js): its fields are accessors that read and write those arrays at its index, and it has `SimulationCell`'s methods. So refinement, boats, snapshots and hashing read and write root cells exactly as before, and the root step runs in WASM with no copying.
@@ -37,6 +40,16 @@ With the wasm backend every refinement domain gets a sim-core lattice and its ce
 - `RefinementDomain.free()` releases the domain's lattice and AMR state (and its children's) at teardown: a replaced window (`replaceDomain`), every window on `resetTracking`, a field window that `trackBoats` drops for good (a boat's own window is kept while she is untracked), and the old windows when the root is rebuilt (`setResolution`). A freed lattice's views are emptied, so a stale reference reads `undefined` instead of writing into memory the next allocation reuses. The FinalizationRegistry stays as the backstop.
 
 The ABI is 3. `test/wasm-topology.test.mjs` compares a JS and a WASM root side by side on noisy sheared flow with barriers: the constructor fill, noisy masks with holes and diagonal contacts, a disk, a nested level, slides in eight directions of level 1 (carrying level 2) and of level 2 on its own, and an injection on new parent flow; every cell (populations, ρ, u, barrier) must match with `Object.is`, and so must the roles, ghost locations, fluid / stream lists and the dilated mask. It also checks the frees. `cargo test` covers classify on a rectangle, an empty mask and a single cell.
+
+### Phase 2b-2: the refinement tree
+
+`sim-core/src/tree.rs` answers the tree questions JS used to ask cell by cell through `_maskAt`, `levelAt` and `_ownsWrite`. Each window's geometry (corners, mask) is what its last `amr_classify` saw; JS only changes a mask or origin right before that classify, so the copy is never stale when the tree is asked. JS passes the tree's shape with each call as a short word list (Amr pointer and child count per window, preorder), built from the live `domains` arrays, so there is no second registry to keep in sync. A window that was classified in JS, or freed, makes the call fall back to the JS loop.
+
+- Restriction lists: `averageToCoarse` (`amr_restrict_tree`), `_restrictLeaving` on a slide (`amr_restrict_leaving`) and `setMask`'s owned leavers (`amr_set_mask`, which then fills the enterers, the JS order) build the (fi0, fj0, parent index) list in Rust with `_restrictCell`'s range checks and run 2a's restriction on it. `_amrRestrict` no longer uploads a list.
+- Stream sets: `_syncStreamCells` (fluid minus what one child masks with its four neighbours) and the root `_rebuildInteriorCells` (stream and interior from the union of the level-1 masks) come back as index lists that JS turns into the same cell arrays, and Rust writes the kernel's stream mask with them, so `syncMask` does not rebuild it (`adoptMask`).
+- `_refreshBarriersLattice` and the root `setBoundaries` edges run in Rust. The edge velocity is still computed in JS with `DMath.cos/sin`, then written as `f_eq(1, u)` exactly like `setEquil`.
+
+ABI 4. `test/wasm-topology.test.mjs` adds restriction after the slides, three overlapping level-1 windows (a later sibling writes, a nested level beats both) with mask changes and slides under the overlap, the root stream / interior sets and `setBoundaries`, all compared with the JS backend bit for bit. Flipping the same-level tie rule or the deep-cover test in `tree.rs` makes it fail.
 
 ### Why the parity test is meaningful with AMR still on JS
 

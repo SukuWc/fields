@@ -9,7 +9,7 @@
 export const FIELDS = ['f0', 'fN', 'fS', 'fE', 'fW', 'fNE', 'fSE', 'fNW', 'fSW',
   'fN_in', 'fS_in', 'fE_in', 'fW_in', 'fNE_in', 'fSE_in', 'fNW_in', 'fSW_in',
   'rho', 'ux', 'uy', 'curl'];
-export const SIM_CORE_ABI = 3;
+export const SIM_CORE_ABI = 4;
 export const KERNELS = { ref: 0, fused: 1 };
 
 /**
@@ -39,6 +39,14 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
       const lat = ref.deref();
       if (lat) lat._views(); else live.delete(ref);
     }
+  }
+
+  // Phase 2b-2 (sim-core/src/tree.rs): the tree shape for one call, as
+  // words (Amr pointers and child counts, see tree.rs).
+  function putTree(words) {
+    const p = ex.tree_buf(words.length);
+    refresh();
+    new Uint32Array(memory.buffer, p, words.length).set(words);
   }
 
   class RootLattice {
@@ -95,6 +103,28 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
     }
 
     curl() { ex.lat_curl(this.ptr); }
+
+    // Root _rebuildInteriorCells on sim-core. `words` is [n, n domain
+    // subtrees]. Writes the stream mask (the kernel's) and returns the stream
+    // and interior index lists, valid until the next sim-core call.
+    rootStream(words) {
+      putTree(words);
+      ex.lat_root_stream(this.ptr);
+      refresh();
+      return {
+        stream: new Uint32Array(memory.buffer, ex.lat_stream_ptr(this.ptr), ex.lat_stream_len(this.ptr)),
+        interior: new Uint32Array(memory.buffer, ex.lat_interior_ptr(this.ptr), ex.lat_interior_len(this.ptr)),
+      };
+    }
+
+    // The mask sim-core wrote is the one syncMask would build from `cells`.
+    adoptMask(cells) {
+      this._maskSrc = cells;
+      this._maskLen = cells.length;
+      this._ordered = true;
+    }
+
+    setBoundaries(hs, vs) { ex.lat_set_boundaries(this.ptr, hs, vs); }
 
     free() {
       if (!this.ptr) return;
@@ -179,6 +209,33 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
     }
     slide(dom, par, scale, di, dj, cx0, cy0, pw, ph) {
       ex.amr_slide(dom.ptr, par.ptr, scale, di, dj, cx0, cy0, pw, ph);
+    }
+    // Phase 2b-2. `words` = [idx + 1, this subtree, siblings list] (tree.rs).
+    restrictTree(words, dom, par, scale) {
+      putTree(words);
+      ex.amr_restrict_tree(dom.ptr, par.ptr, scale);
+    }
+    restrictLeaving(words, dom, par, scale, di, dj) {
+      putTree(words);
+      ex.amr_restrict_leaving(dom.ptr, par.ptr, scale, di, dj);
+    }
+    setMask(words, next, dom, par, rscale, fscale) {
+      const p = ex.amr_next_buf(this.ptr, next.length);
+      refresh();
+      new Uint8Array(memory.buffer, p, next.length).set(next);
+      putTree(words);
+      ex.amr_set_mask(dom.ptr, par.ptr, rscale, fscale);
+    }
+    // _syncStreamCells: `words` = [children list]. Returns the stream index
+    // list (valid until the next sim-core call); also writes dom's mask.
+    domainStream(words, dom) {
+      putTree(words);
+      const n = ex.amr_domain_stream(this.ptr, dom.ptr);
+      refresh();
+      return new Uint32Array(memory.buffer, ex.amr_stream_ptr(this.ptr), n);
+    }
+    refreshBarriers(dom, par, cx0, cy0, margin) {
+      ex.amr_refresh_barriers(dom.ptr, par.ptr, cx0, cy0, margin);
     }
     free() {
       if (!this.ptr) return;

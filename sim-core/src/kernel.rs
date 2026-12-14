@@ -34,6 +34,9 @@ pub struct Lattice {
     pub barrier: Vec<u8>,
     /// 1 = in the JS `streamCells` list (collided and streamed this step).
     pub mask: Vec<u8>,
+    /// Root stream / interior lists from tree::root_stream (phase 2b-2).
+    pub stream: Vec<u32>,
+    pub interior: Vec<u32>,
 }
 
 /// Raw field pointers for the duration of one step (21 disjoint arrays).
@@ -59,6 +62,8 @@ impl Lattice {
             fields: (0..NFIELDS).map(|_| vec![0.0; n]).collect(),
             barrier: vec![0; n],
             mask: vec![0; n],
+            stream: Vec::new(),
+            interior: Vec::new(),
         }
     }
 
