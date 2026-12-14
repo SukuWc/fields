@@ -9,3 +9,6 @@ brand-kit
 .DS_Store
 Dockerfile
 .dockerignore
+sim-core/target
+sim-core/pkg
+public/sim_core.wasm*

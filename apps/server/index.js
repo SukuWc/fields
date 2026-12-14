@@ -45,6 +45,8 @@ import {
   Room,
 } from './room.js';
 import { telemetryFromEnv } from './telemetry.js';
+// Installs the SIM_BACKEND sim backend (js by default, wasm = sim-core) before any room builds a sim.
+import { simBackend } from '../../src/sim-backend-node.js';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -350,6 +352,7 @@ if (isMain) {
     rtcPortRange: arg('rtc-ports', process.env.RTC_PORTS || '') ? String(arg('rtc-ports', process.env.RTC_PORTS)).split('-').map(Number) : null,
     rtcAnnounceIp: arg('rtc-ip', process.env.RTC_IP || null),
   });
+  console.info(`sim backend: ${simBackend.name}${simBackend.sha256 ? ` (sim_core.wasm sha256 ${simBackend.sha256.slice(0, 16)})` : ''}`);
   // Docker/Coolify stop sends SIGTERM: close sockets and the HTTP server,
   // then exit (forced after 5 s).
   let stopping = false;
