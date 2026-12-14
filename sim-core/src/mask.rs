@@ -532,6 +532,20 @@ pub fn child_shell_floor(w: &Win, child: &Amr, n: i64) -> Option<Vec<u8>> {
     let mut out = vec![0u8; (cw * ch) as usize];
     let ccw = child.cx1 - child.cx0;
     let cch = child.cy1 - child.cy0;
+    // The round dilation's offsets, in JS's (oy, ox) order (the order does
+    // not change the result: every hit only sets a bit).
+    let mut offs: Vec<(i64, i64)> = Vec::new();
+    let mut oy = -n;
+    while oy <= n {
+        let mut ox = -n;
+        while ox <= n {
+            if ox * ox + oy * oy <= n * n {
+                offs.push((ox, oy));
+            }
+            ox += 1;
+        }
+        oy += 1;
+    }
     let mut any = false;
     for ly in 0..cch {
         for lx in 0..ccw {
@@ -540,20 +554,17 @@ pub fn child_shell_floor(w: &Win, child: &Amr, n: i64) -> Option<Vec<u8>> {
             }
             let fi = child.cx0 + lx;
             let fj = child.cy0 + ly;
-            for oy in -n..=n {
-                for ox in -n..=n {
-                    if ox * ox + oy * oy > n * n {
-                        continue;
-                    }
-                    // domain.coarseX(f) = (domain.cx0 - 1) + f * 0.5
-                    let x = ((w.cx0 - 1) as f64 + (fi + ox) as f64 * 0.5).floor() as i64 - w.cx0;
-                    let y = ((w.cy0 - 1) as f64 + (fj + oy) as f64 * 0.5).floor() as i64 - w.cy0;
-                    if x < 0 || y < 0 || x >= cw || y >= ch {
-                        continue;
-                    }
-                    out[(x + y * cw) as usize] = 1;
-                    any = true;
+            for &(ox, oy) in &offs {
+                // floor(domain.coarseX(f)) - domain.cx0 with
+                // coarseX(f) = (cx0 - 1) + f * 0.5: integers, so
+                // floor(f / 2) - 1 (an arithmetic shift is floor division).
+                let x = ((fi + ox) >> 1) - 1;
+                let y = ((fj + oy) >> 1) - 1;
+                if x < 0 || y < 0 || x >= cw || y >= ch {
+                    continue;
                 }
+                out[(x + y * cw) as usize] = 1;
+                any = true;
             }
         }
     }
