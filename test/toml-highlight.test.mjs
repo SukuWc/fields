@@ -15,8 +15,10 @@ import {
 } from '../src/room-config.js';
 import {
   collectNonDefaultPaths,
+  backdropHtml,
   highlightTomlHtml,
   installTomlHighlight,
+  scrollbarInset,
   tomlValuesEqual,
 } from '../src/toml-highlight.js';
 
@@ -158,5 +160,44 @@ test('installTomlHighlight paints into the backdrop pre', () => {
     assert.ok(calls.some((c) => c[0] === 'on' && c[1] === 'scroll'));
   } finally {
     globalThis.document = prev;
+  }
+});
+
+// Caret / selection drift (textarea drawn one line off the backdrop text).
+test('backdropHtml keeps the empty last line a trailing newline makes in the textarea', () => {
+  // A textarea shows "a\n" as two lines; a <pre> collapses the final newline,
+  // so its scroll range is a line short and everything paints one line low
+  // once scrolled to the bottom.
+  const withNl = backdropHtml('a = 1\n', DEV_CONFIG_DEFAULTS, null);
+  assert.ok(withNl.endsWith('\n '), 'placeholder after the trailing newline');
+  assert.equal(backdropHtml('a = 1', DEV_CONFIG_DEFAULTS, null), highlightTomlHtml('a = 1', DEV_CONFIG_DEFAULTS, null));
+  const text = stringifyDevConfig(DEV_CONFIG_DEFAULTS);
+  assert.ok(text.endsWith('\n'));
+  const lines = backdropHtml(text, DEV_CONFIG_DEFAULTS, null).split('\n');
+  assert.equal(lines.length, text.split('\n').length, 'one backdrop line per textarea line');
+  assert.equal(lines[lines.length - 1], ' ');
+});
+
+test('scrollbarInset is the width a classic scrollbar takes from the textarea text', () => {
+  assert.equal(scrollbarInset({ offsetWidth: 266, clientWidth: 264, clientLeft: 1 }), 0, 'overlay scrollbar');
+  assert.equal(scrollbarInset({ offsetWidth: 266, clientWidth: 249, clientLeft: 1 }), 15, 'classic scrollbar');
+  assert.equal(scrollbarInset({}), 0);
+  assert.equal(scrollbarInset({ offsetWidth: NaN, clientWidth: 1 }), 0);
+});
+
+test('textarea and backdrop share every text-layout property in index.html', () => {
+  const m = /#settings \.toml-box, #settings \.toml-highlight \{([^}]*)\}/.exec(html);
+  assert.ok(m, 'shared rule for #settings .toml-box and .toml-highlight');
+  const body = m[1];
+  for (const decl of ['tab-size: 2', 'letter-spacing: 0', 'text-size-adjust: 100%', 'white-space: pre-wrap',
+    'overflow-wrap: break-word', 'word-break: normal', 'font-variant-ligatures: none']) {
+    assert.ok(body.includes(decl), decl);
+  }
+  // Same font, size, line height and padding on both layers.
+  const box = /^\s*#settings \.toml-box \{([^}]*)\}/m.exec(html)[1];
+  const pre = /^\s*#settings \.toml-highlight \{([^}]*)\}/m.exec(html)[1];
+  const pick = (css, re) => (re.exec(css) || [])[1];
+  for (const re of [/font-family:\s*([^;]+);/, /font-size:\s*([^;]+);/, /line-height:\s*([^;]+);/, /padding:\s*([^;]+);/]) {
+    assert.equal(pick(pre, re), pick(box, re), String(re));
   }
 });
