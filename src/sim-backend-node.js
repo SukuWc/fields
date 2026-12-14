@@ -1,0 +1,53 @@
+// Node entry for the sim backend: SIM_BACKEND=js (default) | wasm |
+// wasm-fused | wasm-ref. Importing this module installs the backend
+// (top-level await), so a server, test or bench imports it before building
+// a sim. sim_core.wasm is looked up at SIM_CORE_WASM, next to this module
+// (the server bundle copies it to dist-server/), then sim-core/pkg/.
+// Build it with `npm run build:wasm`.
+import { readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { createWasmRootBackend } from './sim-core-wasm.js';
+import { setRootBackend } from './sim-backend.js';
+
+export const SIM_BACKENDS = ['js', 'wasm', 'wasm-fused', 'wasm-ref'];
+
+export function wasmCandidates() {
+  const list = [];
+  if (process.env.SIM_CORE_WASM) list.push(process.env.SIM_CORE_WASM);
+  list.push(fileURLToPath(new URL('./sim_core.wasm', import.meta.url)));
+  list.push(fileURLToPath(new URL('../sim-core/pkg/sim_core.wasm', import.meta.url)));
+  return list;
+}
+
+export function findWasm() {
+  return wasmCandidates().find((p) => existsSync(p)) || null;
+}
+
+// Loads sim_core.wasm and installs it as the root backend. Returns
+// { name, path, sha256 }. Throws with a build hint when the file is missing
+// or its .sha256 sidecar does not match.
+export async function installWasmBackend(name = 'wasm') {
+  const path = findWasm();
+  if (!path) throw new Error(`SIM_BACKEND=${name}: sim_core.wasm not found (looked in ${wasmCandidates().join(', ')}). Run \`npm run build:wasm\`.`);
+  const bytes = readFileSync(path);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  if (existsSync(path + '.sha256')) {
+    const want = readFileSync(path + '.sha256', 'utf8').trim().split(/\s+/)[0];
+    if (want !== sha256) throw new Error(`sim_core.wasm sha256 ${sha256} does not match ${path}.sha256 (${want})`);
+  }
+  const kernel = name === 'wasm' ? undefined : name.slice('wasm-'.length);
+  const backend = await createWasmRootBackend(bytes, { kernel });
+  setRootBackend(backend);
+  return { name: backend.name, path, sha256 };
+}
+
+export async function installFromEnv(env = process.env) {
+  const name = env.SIM_BACKEND || 'js';
+  if (!SIM_BACKENDS.includes(name)) throw new Error(`SIM_BACKEND=${name} is not a backend (known: ${SIM_BACKENDS.join(', ')})`);
+  if (name === 'js') { setRootBackend(null); return { name: 'js' }; }
+  return installWasmBackend(name);
+}
+
+export const simBackend = await installFromEnv();

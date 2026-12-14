@@ -1,6 +1,29 @@
 # SailZone server image (Coolify at sailzone.app, see docs/deploy-coolify.md).
 # Build stage: npm ci, build:app (landing + game -> dist-app/) and
 # build:server (esbuild bundle incl. ws -> dist-server/server.mjs).
+# sim-core stage: Rust, pinned by rust-toolchain.toml, builds sim_core.wasm
+# (native sim core, docs/sim-core.md). The toolchain layer only rebuilds when
+# rust-toolchain.toml changes, so the Docker layer cache keeps repeat builds
+# short. rustup-init is pinned by version and sha256.
+FROM debian:bookworm-slim AS simcore
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+ARG RUSTUP_VERSION=1.28.2
+ARG RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
+RUN curl -fsSL https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init -o /tmp/rustup-init \
+    && echo "$RUSTUP_SHA256  /tmp/rustup-init" | sha256sum -c - \
+    && chmod +x /tmp/rustup-init && /tmp/rustup-init -y --profile minimal --default-toolchain none --no-modify-path \
+    && rm /tmp/rustup-init
+WORKDIR /src
+COPY rust-toolchain.toml ./
+# Channel, profile and the wasm32 target come from rust-toolchain.toml.
+RUN rustup toolchain install
+COPY sim-core ./sim-core
+RUN rm -rf sim-core/target sim-core/pkg && cd sim-core && cargo build --locked --release --target wasm32-unknown-unknown \
+    && mkdir -p /out && cp target/wasm32-unknown-unknown/release/sim_core.wasm /out/ \
+    && cd /out && sha256sum sim_core.wasm > sim_core.wasm.sha256
+
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -15,6 +38,10 @@ ARG GIT_COMMIT=
 ENV SOURCE_COMMIT=$SOURCE_COMMIT \
     COMMIT_SHA=$COMMIT_SHA \
     GIT_COMMIT=$GIT_COMMIT
+# sim_core.wasm from the simcore stage: build:server copies it next to
+# server.mjs (SIM_BACKEND=wasm), vite copies public/ into the static app.
+COPY --from=simcore /out/ ./sim-core/pkg/
+COPY --from=simcore /out/ ./public/
 RUN npm run build:app && npm run build:server
 
 # Runtime: the bundle needs no node_modules.

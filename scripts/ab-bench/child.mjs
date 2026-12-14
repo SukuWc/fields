@@ -5,6 +5,7 @@
 // state hashes for the hash gate.
 //   node --import <root>/test/register.mjs scripts/ab-bench/child.mjs --root <dir> --fixture <file> [--warmup 300] [--ticks N]
 import { readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -20,6 +21,10 @@ const limit = Math.min(record.ticks, Number(arg('ticks', record.ticks)));
 
 const mod = (p) => import(pathToFileURL(join(root, p)).href);
 await mod('test/dom-stub.mjs');
+// Installs the SIM_BACKEND backend (refs from before phase 1 only have JS).
+let backendName = 'js';
+if (existsSync(join(root, 'src/sim-backend-node.js'))) backendName = (await mod('src/sim-backend-node.js')).simBackend.name;
+else if ((process.env.SIM_BACKEND || 'js') !== 'js') throw new Error(`${root} has no SIM_BACKEND support`);
 const { ReplayStepper } = await mod('src/replay-stepper.js');
 
 const log = console.log;
@@ -38,7 +43,7 @@ const wallMs = performance.now() - t0;
 const cpu = cpu0 ? process.cpuUsage(cpu0) : { user: 0, system: 0 };
 console.log = log;
 process.stdout.write(JSON.stringify({
-  backend: process.env.SIM_BACKEND || 'js',
+  backend: backendName,
   node: process.version,
   ticks: limit,
   warmup,

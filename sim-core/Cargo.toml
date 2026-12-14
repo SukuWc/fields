@@ -1,0 +1,20 @@
+[package]
+name = "sim_core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "SailZone native sim core: D2Q9 root lattice (phase 1), compiled to one wasm32-unknown-unknown module with raw extern C exports"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+overflow-checks = false
+debug = false

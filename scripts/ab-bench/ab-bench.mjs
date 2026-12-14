@@ -29,9 +29,10 @@ import { compare } from './stats.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..', '..');
-// Backends the sim can run on. Only the JS sim exists today; the Rust/WASM
-// core (plan phase 1+) adds 'wasm', selected through SIM_BACKEND.
-export const KNOWN_BACKENDS = ['js'];
+// Backends the sim can run on, selected through SIM_BACKEND
+// (src/sim-backend-node.js): the JS reference, and the Rust/WASM root
+// lattice (sim-core/) with its default kernel or a named one.
+export const KNOWN_BACKENDS = ['js', 'wasm', 'wasm-fused', 'wasm-ref'];
 
 function args(argv) {
   const o = { refs: [], backends: [], reps: 10, warmup: 300, ticks: null, fixture: join(ROOT, 'test/fixtures/golden-race.json'), pin: null, out: null, maxLoad: 1.5, keep: false, alpha: 0.05, minChange: 0.03 };
@@ -82,6 +83,15 @@ function worktreeFor(sha, made) {
   return dir;
 }
 
+// A worktree whose variants use a WASM backend needs sim_core.wasm built
+// from its own sim-core/ (each ref benches its own Rust).
+function buildWasm(dir) {
+  if (existsSync(join(dir, 'sim-core/pkg/sim_core.wasm'))) return;
+  if (!existsSync(join(dir, 'scripts/build-sim-core.mjs'))) throw new Error(`${dir}: this ref has no sim-core, so it has no wasm backend`);
+  const r = spawnSync(process.execPath, [join(dir, 'scripts/build-sim-core.mjs')], { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] });
+  if (r.status !== 0) throw new Error('sim-core build failed in ' + dir);
+}
+
 function runOnce(variant, o) {
   const childArgs = ['--import', join(variant.dir, 'test/register.mjs'), join(HERE, 'child.mjs'), '--root', variant.dir, '--fixture', o.fixture, '--warmup', String(o.warmup)];
   if (o.ticks) childArgs.push('--ticks', String(o.ticks));
@@ -123,6 +133,7 @@ function main() {
   };
   try {
     for (const v of variants) v.dir = worktreeFor(v.sha, made);
+    for (const v of variants) if (v.backend !== 'js') buildWasm(v.dir);
     const runs = variants.map(() => []);
     for (let r = 0; r < o.reps; r++) {
       for (let k = 0; k < variants.length; k++) {
