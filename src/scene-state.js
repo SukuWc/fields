@@ -218,9 +218,13 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
   // leg / mode ('upwind' | 'reach' | 'downwind' | 'round') on boats sailed by
   // a CourseBot while it has an aim; absent for human boats, parked or
   // stopped bots. Drawn by the client when the Dev setting bot_aim_point is on.
-  if (sim.raceBots && sim.raceBots.length) {
+  // Helm bots (Sim._stepHelmBots: a player boat set to Bot in Input mapping)
+  // are CourseBots too, kept in sim.helmBots (Map boatId → CourseBot) instead
+  // of sim.raceBots; both feed the same lookup, keyed by boat id.
+  const helmBots = sim.helmBots && typeof sim.helmBots.values === 'function' ? [...sim.helmBots.values()] : [];
+  if ((sim.raceBots && sim.raceBots.length) || helmBots.length) {
     const byId = new Map();
-    for (const bot of sim.raceBots) {
+    for (const bot of [...(sim.raceBots || []), ...helmBots]) {
       if (!bot || typeof bot.aimPoint !== 'function') continue;
       const a = bot.aimPoint();
       if (a && Number.isFinite(a.x) && Number.isFinite(a.y)) byId.set(bot.boatId, bot);
