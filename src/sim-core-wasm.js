@@ -9,7 +9,7 @@
 export const FIELDS = ['f0', 'fN', 'fS', 'fE', 'fW', 'fNE', 'fSE', 'fNW', 'fSW',
   'fN_in', 'fS_in', 'fE_in', 'fW_in', 'fNE_in', 'fSE_in', 'fNW_in', 'fSW_in',
   'rho', 'ux', 'uy', 'curl'];
-export const SIM_CORE_ABI = 6;
+export const SIM_CORE_ABI = 7;
 export const KERNELS = { ref: 0, fused: 1 };
 
 /**
@@ -149,6 +149,25 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
     // False (nothing written) where DMath would use the built-in.
     setBoundariesDir(direction, speed) { return ex.lat_set_boundaries_dir(this.ptr, direction, speed) === 1; }
 
+    // Phase 2b-4b (sim-core/src/deposit.rs): one deposit on this root
+    // lattice. kind 0 apply_energy (a = [wx, wy, fx, fy], drop), 1
+    // apply_energy_segment (a = [x0, y0, x1, y1, fx, fy]), 2
+    // injectEllipticalKernel (a = [cx, cy, fx, fy, ax, ay, cxu, cyu,
+    // alongSigma, crossSigma, scale]). `words` is the window list
+    // [n, (amr ptr, lattice ptr, child count, children...)...]. Returns
+    // { n, out }: the fine kicks, 5 per kick (preorder window index, fi, fj,
+    // fx, fy), valid until the next deposit call.
+    deposit(kind, a, drop, res, words) {
+      putTree(words);
+      const p = new Float64Array(memory.buffer, ex.dep_params(), 20);
+      p[0] = res;
+      for (let i = 0; i < a.length; i++) p[1 + i] = a[i];
+      p[12] = drop ? 1 : 0;
+      const r = ex.lat_deposit(this.ptr, kind);
+      refresh();
+      const len = ex.dep_out_len();
+      return { r, n: len / 5, out: new Float64Array(memory.buffer, ex.dep_out(), len) };
+    }
     free() {
       if (!this.ptr) return;
       live.delete(this._ref);
@@ -343,6 +362,7 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
       log2: ex.dm_log2,
       pow: ex.dm_pow,
       hypot: ex.dm_hypot,
+      exp: ex.dm_exp,
       round: ex.dm_round,
     },
   };

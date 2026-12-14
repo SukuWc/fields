@@ -547,3 +547,60 @@ pub fn hypot2(a: f64, b: f64) -> f64 {
     s += r1 * r1;
     m * s.sqrt()
 }
+
+// ---- exp (e_exp.c), as src/det-math.js ----
+const EXP_LN2HI: f64 = 6.93147180369123816490e-01;
+const EXP_LN2LO: f64 = 1.90821492927058770002e-10;
+const EXP_INVLN2: f64 = 1.44269504088896338700e+00;
+
+/// DMath.exp.
+#[allow(clippy::many_single_char_names)]
+pub fn exp(mut x: f64) -> f64 {
+    let h = hi(x);
+    let xsb = (h >> 31) & 1;
+    let hx = h & 0x7fffffff;
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if hx >= 0x40862e42 {
+        if hx >= 0x7ff00000 {
+            return if xsb == 0 { x } else { 0.0 };
+        }
+        if x > 7.09782712893383973096e+02 {
+            return f64::INFINITY;
+        }
+        if x < -7.45133219101941108420e+02 {
+            return 0.0;
+        }
+    }
+    let mut hi_ = 0.0;
+    let mut lo_ = 0.0;
+    let mut k: i32 = 0;
+    if hx > 0x3fd62e42 {
+        if hx < 0x3ff0a2b2 {
+            hi_ = x - if xsb == 1 { -EXP_LN2HI } else { EXP_LN2HI };
+            lo_ = if xsb == 1 { -EXP_LN2LO } else { EXP_LN2LO };
+            k = 1 - xsb - xsb;
+        } else {
+            let t = EXP_INVLN2 * x + if xsb == 1 { -0.5 } else { 0.5 };
+            // JS `| 0` (ToInt32)
+            k = t as i64 as i32;
+            let kf = k as f64;
+            hi_ = x - kf * EXP_LN2HI;
+            lo_ = kf * EXP_LN2LO;
+        }
+        x = hi_ - lo_;
+    } else if hx < 0x3e300000 {
+        return 1.0 + x;
+    }
+    let t = x * x;
+    let c = x - t * (P1 + t * (P2 + t * (P3 + t * (P4 + t * P5))));
+    if k == 0 {
+        return 1.0 - ((x * c) / (c - 2.0) - x);
+    }
+    let y = 1.0 - ((lo_ - (x * c) / (2.0 - c)) - hi_);
+    if k >= -1021 {
+        return with_hi(y, hi(y).wrapping_add(k.wrapping_shl(20)));
+    }
+    with_hi(y, hi(y).wrapping_add((k + 1000).wrapping_shl(20))) * TWOM1000
+}

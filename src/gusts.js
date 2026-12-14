@@ -184,6 +184,12 @@ export function injectEllipticalKernel(bm, cx, cy, fx, fy, along, cross, alongSi
   if (!Number.isFinite(fx) || !Number.isFinite(fy)) return 0;
   if (!(alongSigma > 0) || !(crossSigma > 0)) return 0;
   const ax = along.x, ay = along.y, cxu = cross.x, cyu = cross.y;
+  // Phase 2b-4b: the kernel and its deposits on sim-core, when the root and
+  // every window are there (null otherwise).
+  if (bm.gustKernelNative && Number.isFinite(bm.width) && Number.isFinite(bm.height)) {
+    const n = bm.gustKernelNative(cx, cy, fx, fy, along, cross, alongSigma, crossSigma, gustLatticeScale(bm));
+    if (n !== null) return n;
+  }
   // World sample step = one root cell. Large σ used to sparsify with
   // min(σ)/2, which left deposits on a sparse Cartesian lattice and looked
   // checkerboard on the field overlay; keep every root cell inside the
