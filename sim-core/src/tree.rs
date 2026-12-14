@@ -11,8 +11,12 @@
 
 use crate::amr::restrict;
 use crate::amr::Amr;
+use crate::amr::ROLE_FLUID;
 use crate::kernel::set_equil;
 use crate::kernel::Lattice;
+use crate::kernel::RHO;
+use crate::kernel::UX;
+use crate::kernel::UY;
 use crate::topo::fill_list;
 use crate::topo::Geo;
 
@@ -343,6 +347,62 @@ pub fn set_boundaries(lat: &mut Lattice, hs: f64, vs: f64) {
         for y in 1..h.saturating_sub(1) {
             set_equil(&p, y * w, hs, vs, 1.0);
             set_equil(&p, (w - 1) + y * w, hs, vs, 1.0);
+        }
+    }
+}
+
+/// coveredByChild(d, fi, fj).
+fn covered(n: &Node, fi: i64, fj: i64) -> bool {
+    n.kids.iter().any(|k| mask_at(k.amr(), fi, fj))
+}
+
+/// syncPair for two same-level windows A and B (A's node offset (ox, oy)
+/// in B's nodes): on every node fluid in both, the owner's populations and
+/// macros go to the other. `a_later`: A is the later domain (wins ties).
+/// The lattices must be distinct.
+pub fn sync_pair(an: &Node, bn: &Node, la: &mut Lattice, lb: &mut Lattice, ox: i64, oy: i64, a_later: bool) {
+    const SYNC: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, RHO, UX, UY];
+    let (aw, ah, bw, bh) = (la.w as i64, la.h as i64, lb.w as i64, lb.h as i64);
+    let i0 = 0.max(-ox);
+    let i1 = aw.min(bw - ox);
+    let j0 = 0.max(-oy);
+    let j1 = ah.min(bh - oy);
+    if !(i1 > i0 && j1 > j0) {
+        return;
+    }
+    let (ra, rb) = (&an.amr().role, &bn.amr().role);
+    let fluid = |r: &Vec<u8>, w: i64, h: i64, i: i64, j: i64| {
+        i >= 0 && j >= 0 && i < w && j < h && !r.is_empty() && r[(i + j * w) as usize] == ROLE_FLUID
+    };
+    let pa = la.ptrs();
+    let pb = lb.ptrs();
+    for fj in j0..j1 {
+        for fi in i0..i1 {
+            if !fluid(ra, aw, ah, fi, fj) {
+                continue;
+            }
+            let (gi, gj) = (fi + ox, fj + oy);
+            if !fluid(rb, bw, bh, gi, gj) {
+                continue;
+            }
+            let ca = covered(an, fi, fj);
+            let cb = covered(bn, gi, gj);
+            let a_owns = if ca != cb { ca } else { a_later };
+            let ka = (fi + fj * aw) as usize;
+            let kb = (gi + gj * bw) as usize;
+            let (sp, dp, ks, kd, sbar, dbar) = if a_owns {
+                (&pa, &pb, ka, kb, la.barrier[ka], lb.barrier[kb])
+            } else {
+                (&pb, &pa, kb, ka, lb.barrier[kb], la.barrier[ka])
+            };
+            if sbar != 0 || dbar != 0 {
+                continue;
+            }
+            unsafe {
+                for &f in SYNC.iter() {
+                    dp.s(f, kd, sp.g(f, ks));
+                }
+            }
         }
     }
 }

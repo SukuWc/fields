@@ -1,6 +1,6 @@
 # sim-core: native sim core (Rust → WASM)
 
-Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1 #290: roles, ghost plan, fill, slide, teardown; 2b-2: the refinement tree, restriction lists, stream sets, barriers, root edges), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
+Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1 #290: roles, ghost plan, fill, slide, teardown; 2b-2 #291: the refinement tree, restriction lists, stream sets, barriers, root edges; 2b-3: DMath ports, the fine energy kick, overlap sync, the edge velocity), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
 
 ## What runs where
 
@@ -8,19 +8,21 @@ Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the gold
 |---|---|---|
 | Root lattice: collide, stream, bounce, consolidate (`physics_model_step`) | JS `SimulationCell` objects | Rust kernel on WASM memory |
 | Root curl (`computeCurl`) | JS | Rust |
-| Root boundaries (`setBoundaries`) | JS | Rust (phase 2b-2); the edge velocity still comes from JS `DMath` |
-| Energy injection, sampling | JS | JS, through view cells |
+| Root boundaries (`setBoundaries`) | JS | Rust (phase 2b-2), edge velocity from Rust's `DMath` port (phase 2b-3) |
+| Fine energy kick (`_applyForceFineCell` per pending injection, each substep; 0.32 speed cap and the root's tallies) | JS | Rust (phase 2b-3) |
+| Energy deposit (`apply_energy`, `apply_energy_segment`, `depositBilinear`, gust kernels), root kicks, sampling | JS | JS, through view cells |
 | Refinement domains: collide/stream of every level, curl | JS | Rust (phase 2a), same kernels as the root |
 | Ghost injection along the interface (`injectFromCoarse`: f_neq decomposition, Eq. 34 copy, bilinear centre, Eq. 38/39 cubic, Eq. 29 write) | JS | Rust (phase 2a), from a per-domain plan that Rust builds (phase 2b-1) |
 | Ghost t-state snapshot, restore and t+½ interpolation (`saveCoarseBoundary`, §3.5) | JS | Rust (phase 2a) |
 | Restriction (`averageToCoarse`: Eq. 33 average, moment strip, Eq. 30 write) | JS | Rust (phase 2a); since 2b-2 Rust also lists the cells a domain masks and owns |
 | Barrier refresh after a move (`_refreshBarriersLattice`) | JS | Rust (phase 2b-2) |
-| Same-level overlap sync (`syncPair`) | JS | JS on the typed arrays (no accessors) |
+| Same-level overlap sync (`syncPair`) | JS | Rust (phase 2b-3) |
 | Node roles, dilated mask, ghost locations, fluid list (`_buildSolid`, `_squareInside`, `_onH/VBoundary`, `_classifyNodes`) and the ghost plan | JS | Rust (phase 2b-1); JS turns the index lists into its cell arrays |
 | Domain create (initial fill from the parent), slide (storage shift + fill of the uncovered strip), cells a new mask brings in | JS | Rust (phase 2b-1) |
 | Teardown: replaced windows, `resetTracking`, dropped field windows, root rebuild | GC | explicit `free()` of the domain's lattice and AMR state (phase 2b-1) |
 | Refinement tree: `_maskAt`, `levelAt`, `_ownsWrite`; `setMask`'s leavers (restricted) and enterers (filled); `_restrictLeaving`; stream sets (`_syncStreamCells`, root `_rebuildInteriorCells`) and the kernel stream mask | JS | Rust (phase 2b-2) |
-| Mask building (`closeDiagonalContacts`, disk / curl masks), `domainTrack`, energy / gust injection | JS | JS, through view cells (rest of phase 2b) |
+| `DMath` `sin`, `cos`, `log`, `log2`, `pow`, `hypot` and JS's half-up `Math.round` | JS | ported to Rust (phase 2b-3), checked against JS on vectors; used by the edge velocity and the kick |
+| Mask building (`closeDiagonalContacts`, disk / curl masks), `domainTrack` placement, energy deposit / gust kernels | JS | JS (not ported; see Phase 2b-3) |
 | Boats, rules, wind, race | JS | JS |
 
 With the wasm backend the root populations live in WASM memory, structure of arrays, one `Float64Array` per field (`f0..fSW`, the eight `*_in` buffers, `rho`, `ux`, `uy`, `curl`, plus `barrier` and the stream mask as bytes). Each root cell is a `ViewCell` (src/boltzmann.js): its fields are accessors that read and write those arrays at its index, and it has `SimulationCell`'s methods. So refinement, boats, snapshots and hashing read and write root cells exactly as before, and the root step runs in WASM with no copying.
@@ -50,6 +52,17 @@ The ABI is 3. `test/wasm-topology.test.mjs` compares a JS and a WASM root side b
 - `_refreshBarriersLattice` and the root `setBoundaries` edges run in Rust. The edge velocity is still computed in JS with `DMath.cos/sin`, then written as `f_eq(1, u)` exactly like `setEquil`.
 
 ABI 4. `test/wasm-topology.test.mjs` adds restriction after the slides, three overlapping level-1 windows (a later sibling writes, a nested level beats both) with mask changes and slides under the overlap, the root stream / interior sets and `setBoundaries`, all compared with the JS backend bit for bit. Flipping the same-level tie rule or the deep-cover test in `tree.rs` makes it fail.
+
+### Phase 2b-3: DMath, the fine kick, overlap sync, edge velocity
+
+- `sim-core/src/dmath.rs` ports `src/det-math.js`'s `sin`, `cos` (fdlibm `__rem_pio2` small/medium path and the `k_sin` / `k_cos` kernels), `log`, `log2` (exact on powers of two, else `log(x) / Math.LN2`), `pow` (openlibm `e_pow.c` with the y = 2, 3, 4 shortcuts and JS's `(±1) ** ±∞ = NaN`), two-argument `hypot`, and JS's `Math.round` (ties toward +∞, -0 kept). High/low word arithmetic wraps like JS's int32 operators. Past |x| > 2^19·π/2 `DMath.sin/cos` call the engine's built-in; Rust reports that case and JS does the work. `test/wasm-dmath.test.mjs` compares every port with the JS function bit for bit on edge cases (±0, subnormals, ±∞, NaN, multiples of π/2, ties) and about 200k random vectors.
+- The root `setBoundaries` edge velocity (`DMath.cos/sin(direction / 180 · π) · speed`) is computed in Rust (`lat_set_boundaries_dir`).
+- The fine energy kick: each fine substep `step` applies every pending injection (`_applyForceFineCell`: the `latticeCell` range test, barrier, `1/dx` scale, 0.32 speed cap via `hypot`, `addMomentum`). On sim-core JS uploads the pending list and `sim-core/src/force.rs` runs the same kicks in the same order; the root's `forceApplies` / `capHits` come back as counts. Where the injections come from (`apply_energy`'s routing to the finest window and `depositBilinear`) is still JS.
+- `syncPair` (`_syncBoatOverlaps`, same-level overlap sync between boat windows) runs in `tree.rs`: same overlap rectangle, both-fluid test, owner rule (refined further, else the later boat) and barrier test, copying the 9 populations, ρ and u.
+
+ABI 5. `test/wasm-topology.test.mjs` adds three overlapping disk windows with a nested level each: 300 random kicks per round, including fast cells so the cap fires, applied twice, then different flow per window and `_syncBoatOverlaps`, compared with the JS backend bit for bit (populations, macros, `forceApplies`, `capHits`), plus `setBoundaries` at several directions including one past the reduction range. Flipping the owner tie rule in `sync_pair` or miscounting caps makes it fail.
+
+Not ported in phase 2b: `domainTrack.js` (boat placement, window moves, field windows) and its mask builders (`closeDiagonalContacts`, `buildClosedDiskMask`, `stepCurlMask`), the energy deposit (`apply_energy` routing, `depositBilinear`) and the gust kernel. They run once per tick, or per deposit sample calling back into JS objects (window routing, the `accept` / `push` callbacks), so they need their own interface rather than a kernel swap; their share of a tick is not measured here. The DMath / `Math.round` ports they need are in place for that move.
 
 ### Why the parity test is meaningful with AMR still on JS
 

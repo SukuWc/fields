@@ -242,3 +242,74 @@ test('replaced and reset windows free their sim-core memory', { skip }, async ()
 	bm.setResolution(bm.resolution, bm.stepsPerFrame);
 	assert.equal(d._lat.ptr, 0, 'setResolution frees the old windows');
 });
+
+// Phase 2b-3: the fine energy kick (pending injections, speed cap and the
+// root's tallies), same-level overlap sync and the root edge velocity.
+test('wasm energy kicks, overlap sync and edge velocity match JS bit for bit', { skip }, async () => {
+	const be = await createWasmRootBackend(readFileSync(WASM));
+	const js = make(null, 64, 52);
+	const wa = make(be, 64, 52);
+	seedFlow(js, 41);
+	seedFlow(wa, 41);
+	for (const bm of [js, wa]) {
+		bm.addDomain(10, 10, 32, 32);
+		bm.addDomain(20, 14, 42, 36);
+		bm.addDomain(14, 22, 36, 44);
+		bm.domains[0].setDisk(21, 21, 9);
+		bm.domains[1].setDisk(31, 25, 9);
+		bm.domains[2].setDisk(25, 33, 9);
+		for (let i = 0; i < 3; i++) {
+			const d = bm.domains[i];
+			const cx = Math.round((d.cx0 + d.cx1) / 2);
+			const cy = Math.round((d.cy0 + d.cy1) / 2);
+			const fx = (cx - (d.cx0 - 1)) * 2;
+			const fy = (cy - (d.cy0 - 1)) * 2;
+			d.addDomain(fx - 10, fy - 10, fx + 10, fy + 10);
+			d.domains[0].setDisk(fx + i - 1, fy - i + 1, 7);
+		}
+		bm._rebuildInteriorCells();
+	}
+	assert.ok(wa.domains.every(d => d._amr && d.disk));
+	const all = (bm) => {
+		const out = [];
+		for (const d of bm.domains) { out.push(d); for (const c of d.domains) out.push(c); }
+		return out;
+	};
+	const r = rng(42);
+	for (let round = 0; round < 4; round++) {
+		// Kicks everywhere, some on fast cells (the 0.32 cap) and on walls.
+		const kicks = [];
+		for (let i = 0; i < 300; i++) {
+			kicks.push([(r() - 0.5) * 40, (r() - 0.5) * 34, (r() - 0.5) * 0.4, (r() - 0.5) * 0.4]);
+		}
+		for (const bm of [js, wa]) {
+			for (const d of all(bm)) d.pendingInjections.length = 0;
+			// A few fast cells, so the speed cap scales some kicks.
+			for (const d of all(bm)) {
+				for (let k = 7 * round; k < d.cells.length; k += 53) { d.cells[k].ux = 0.3; d.cells[k].uy = -0.2; }
+			}
+			for (const [x, y, fx, fy] of kicks) bm.apply_energy(x, y, fx, fy);
+			for (const d of all(bm)) { d._applyInjections(); d._applyInjections(); }
+		}
+		assert.equal(wa.forceApplies, js.forceApplies, `round ${round}: force applies`);
+		assert.equal(wa.capHits, js.capHits, `round ${round}: cap hits`);
+		assert.ok(js.capHits > 0 && js.forceApplies > js.capHits);
+		const dj = all(js), dw = all(wa);
+		for (let i = 0; i < dj.length; i++) sameDomain(dj[i], dw[i], `round ${round} kicks, window ${i}`);
+		// Different flow per window, then the overlap sync.
+		for (let i = 0; i < dj.length; i++) { seedFlow(dj[i], 60 + i + round); seedFlow(dw[i], 60 + i + round); }
+		js._syncBoatOverlaps();
+		wa._syncBoatOverlaps();
+		for (let i = 0; i < dj.length; i++) sameDomain(dj[i], dw[i], `round ${round} overlap sync, window ${i}`);
+		sameRoot(js, wa, `round ${round} root`);
+	}
+	// Edge velocity on sim-core (DMath cos / sin) and, past the reduction
+	// range, the JS fallback.
+	for (const dir of [0, 90, 180, 270, 45, 33.3, -721.5, 4000.25, 1e8]) {
+		js.direction = dir;
+		wa.direction = dir;
+		js.setBoundaries();
+		wa.setBoundaries();
+		sameRoot(js, wa, `setBoundaries direction ${dir}`);
+	}
+});

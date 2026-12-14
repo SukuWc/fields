@@ -940,9 +940,7 @@ export class RefinementDomain {
 		// omitted: the child writes them, and streaming them would leak the
 		// pre-correction state. The child's overlap ring stays, so a neighbour
 		// pulls post-collision populations.
-		for (const inj of this.pendingInjections) {
-			this._applyForceFineCell(inj.fi, inj.fj, inj.fx, inj.fy);
-		}
+		this._applyInjections();
 		this._restoreGhostFromSnapshot();
 		if (!this._lat || !this._lat.step(this.streamCells, this.omega_f)) collideAndStream(this.streamCells, this.omega_f);
 		this._countUpdates();
@@ -956,9 +954,7 @@ export class RefinementDomain {
 		// after all domain steps, so recursive child calls also see the injections.
 		this.injectFromCoarse(parent);
 		this._interpolateGhostCells(0.5); // t+½ from ρ, u, f_neq at t and t+1
-		for (const inj of this.pendingInjections) {
-			this._applyForceFineCell(inj.fi, inj.fj, inj.fx, inj.fy);
-		}
+		this._applyInjections();
 		if (!this._lat || !this._lat.step(this.streamCells, this.omega_f)) collideAndStream(this.streamCells, this.omega_f);
 		this._countUpdates();
 
@@ -2289,6 +2285,28 @@ export class RefinementDomain {
 		return true;
 	}
 
+	// Every pending injection, once per fine substep. On sim-core
+	// (src/sim-core-wasm.js applyInjections) the same kicks in the same order
+	// run in sim-core/src/force.rs; the tallies come back as counts.
+	_applyInjections() {
+		const list = this.pendingInjections;
+		if (!list.length) return;
+		if (this._amr && this._lat) {
+			this._amr.putInjections(list);
+			const n = this._amr.applyInjections(this._lat, this.dx);
+			if (n) {
+				let p = this;
+				while (p.parent) p = p.parent;
+				p.forceApplies = (p.forceApplies || 0) + n;
+				p.capHits = (p.capHits || 0) + this._amr.caps;
+			}
+			return;
+		}
+		for (const inj of list) {
+			this._applyForceFineCell(inj.fi, inj.fj, inj.fx, inj.fy);
+		}
+	}
+
 	// Once per fine substep. The stored (fx, fy) is this node's share of the
 	// coarse-cell impulse. This level takes 1/dx substeps, and a node stands
 	// for area dx², so multiplying by 1/dx deposits physical momentum equal
@@ -2407,6 +2425,14 @@ function syncPair(ea, eb) {
 	const j0 = Math.max(0, -oy), j1 = Math.min(A.height, B.height - oy);
 	if (!(i1 > i0 && j1 > j0)) return;
 	const aLater = ea.order > eb.order;
+	// sim-core (tree.rs sync_pair): the same loop, owner rule and barrier test.
+	if (A._lat && B._lat && A._amr && B._amr) {
+		const words = [];
+		if (amrTreeWords(A, words) && amrTreeWords(B, words)) {
+			A._amr.syncPair(words, A._lat, B._lat, ox, oy, aLater);
+			return;
+		}
+	}
 	for (let fj = j0; fj < j1; fj++) {
 		for (let fi = i0; fi < i1; fi++) {
 			if (!A._isFluid(fi, fj)) continue;
@@ -2986,6 +3012,8 @@ export class Boltzmann {
 	// Enforce Dirichlet inlet/outlet BCs on all four edges: f_i = f_i^eq(rho=1, u=u_wind).
 	// Eq. 3: equilibrium distribution used to prescribe the boundary state each step.
 	setBoundaries() {
+		// sim-core computes the edge velocity with its DMath port (dmath.rs).
+		if (this._lat && this._lat.setBoundariesDir(this.direction, this.speed)) return;
 		const hspeed = DMath.cos(this.direction / 180 * Math.PI) * this.speed;
 		const vspeed = DMath.sin(this.direction / 180 * Math.PI) * this.speed;
 		if (this._lat) { this._lat.setBoundaries(hspeed, vspeed); return; }
