@@ -18,6 +18,7 @@ A sim change that is meant to change results (physics, AMR, rules) breaks the te
 ```sh
 npm run golden:regen                     # 4 boats, 1500 ticks
 npm run golden:regen -- --boats 4 --ticks 1500 --out test/fixtures/golden-race.json
+npm run golden:regen -- --amr            # the three short AMR parity cases (test/fixtures/amr-*.json, see sim-core.md)
 ```
 
 ## A/B benchmark
