@@ -20,6 +20,7 @@
 
 pub mod amr;
 pub mod kernel;
+pub mod topo;
 
 pub use amr::Amr;
 pub use kernel::Lattice;
@@ -91,7 +92,7 @@ pub unsafe extern "C" fn lat_curl(p: *mut Lattice) {
 /// Bumped when the export set or the memory layout changes.
 #[no_mangle]
 pub extern "C" fn sim_core_abi() -> u32 {
-    2
+    3
 }
 
 // ---------- phase 2a: refinement-domain hot path (amr.rs) ----------
@@ -186,4 +187,174 @@ pub unsafe extern "C" fn amr_interp(a: *mut Amr, dom: *mut Lattice, alpha: f64) 
 #[no_mangle]
 pub unsafe extern "C" fn amr_restrict(a: *mut Amr, n: u32, dom: *mut Lattice, par: *mut Lattice, scale: f64) {
     amr::restrict(&*a, n as usize, &mut *dom, &mut *par, scale);
+}
+
+// --- Phase 2b: topology (topo.rs) ---
+
+#[allow(clippy::too_many_arguments)]
+fn geo(cx0: i32, cy0: i32, cx1: i32, cy1: i32, w: u32, h: u32, pw: u32, ph: u32) -> topo::Geo {
+    topo::Geo {
+        cx0: cx0 as i64,
+        cy0: cy0 as i64,
+        cx1: cx1 as i64,
+        cy1: cy1 as i64,
+        w: w as usize,
+        h: h as usize,
+        pw: pw as i64,
+        ph: ph as i64,
+    }
+}
+
+/// Mask buffer (parent cells of the window, row-major) for JS to fill
+/// before amr_classify.
+///
+/// # Safety
+/// `a` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_mask_buf(a: *mut Amr, n: u32) -> *mut u8 {
+    let a = &mut *a;
+    a.mask.clear();
+    a.mask.resize(n as usize, 0);
+    a.mask.as_mut_ptr()
+}
+
+/// _classifyNodes + the ghost plan. Returns the ghost count; roles, ghost
+/// and fluid lists and the dilated mask are read back through the
+/// pointers below until the next call that may grow memory.
+///
+/// # Safety
+/// `a` must be live; with `has_mask` the mask buffer holds (cx1-cx0)*(cy1-cy0) bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn amr_classify(
+    a: *mut Amr,
+    cx0: i32,
+    cy0: i32,
+    cx1: i32,
+    cy1: i32,
+    has_mask: u32,
+    w: u32,
+    h: u32,
+    pw: u32,
+    ph: u32,
+) -> u32 {
+    let a = &mut *a;
+    let g = geo(cx0, cy0, cx1, cy1, w, h, pw, ph);
+    topo::classify(a, &g, has_mask != 0);
+    a.ghost.len() as u32
+}
+
+/// # Safety
+/// `a` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_nfluid(a: *mut Amr) -> u32 {
+    (*a).fluid.len() as u32
+}
+
+/// # Safety
+/// `a` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_ghost_ptr(a: *mut Amr) -> *const u32 {
+    (*a).ghost.as_ptr()
+}
+
+/// # Safety
+/// `a` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_fluid_ptr(a: *mut Amr) -> *const u32 {
+    (*a).fluid.as_ptr()
+}
+
+/// # Safety
+/// `a` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_role_ptr(a: *mut Amr) -> *const u8 {
+    (*a).role.as_ptr()
+}
+
+/// # Safety
+/// `a` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_solid_ptr(a: *mut Amr) -> *const u8 {
+    (*a).solid.as_ptr()
+}
+
+/// Fill list capacity for `n` cell indices.
+///
+/// # Safety
+/// `a` must be live.
+#[no_mangle]
+pub unsafe extern "C" fn amr_list_buf(a: *mut Amr, n: u32) -> *mut u32 {
+    let a = &mut *a;
+    if a.list.len() < n as usize {
+        a.list.resize(n as usize, 0);
+    }
+    a.list.as_mut_ptr()
+}
+
+/// The constructor's fill from the parent (every node).
+///
+/// # Safety
+/// Pointers live; `dom` and `par` distinct; `dom` is w*h.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn amr_fill_all(
+    dom: *mut Lattice,
+    par: *mut Lattice,
+    scale: f64,
+    cx0: i32,
+    cy0: i32,
+    cx1: i32,
+    cy1: i32,
+    pw: u32,
+    ph: u32,
+) {
+    let d = &mut *dom;
+    let g = geo(cx0, cy0, cx1, cy1, d.w as u32, d.h as u32, pw, ph);
+    topo::fill_all(&g, d, &mut *par, scale);
+}
+
+/// Fill the first `n` cells of the fill list from the parent.
+///
+/// # Safety
+/// Pointers live; `dom` and `par` distinct; list holds `n` indices < w*h.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn amr_fill_list(
+    a: *mut Amr,
+    n: u32,
+    dom: *mut Lattice,
+    par: *mut Lattice,
+    scale: f64,
+    cx0: i32,
+    cy0: i32,
+    pw: u32,
+    ph: u32,
+) {
+    let d = &mut *dom;
+    let g = geo(cx0, cy0, cx0, cy0, d.w as u32, d.h as u32, pw, ph);
+    topo::fill_list(&*a, n as usize, &g, d, &mut *par, scale);
+}
+
+/// _slideAndRebuild's storage shift by (di, dj) fine nodes, then the
+/// uncovered nodes from the parent at the new origin (cx0, cy0).
+///
+/// # Safety
+/// Pointers live; `dom` and `par` distinct.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn amr_slide(
+    dom: *mut Lattice,
+    par: *mut Lattice,
+    scale: f64,
+    di: i32,
+    dj: i32,
+    cx0: i32,
+    cy0: i32,
+    pw: u32,
+    ph: u32,
+) {
+    let d = &mut *dom;
+    let g = geo(cx0, cy0, cx0, cy0, d.w as u32, d.h as u32, pw, ph);
+    topo::slide(&g, d, &mut *par, scale, di as i64, dj as i64);
 }

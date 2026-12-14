@@ -1100,6 +1100,7 @@ export function trackBoats(bm, players) {
 	let same = next.length === bm.domains.length;
 	for (let i = 0; same && i < next.length; i++) if (next[i] !== bm.domains[i]) same = false;
 	if (!same || shifted) {
+		freeDropped(bm.domains, next, players);
 		bm.domains = next;
 		bm._rebuildInteriorCells();
 	}
@@ -1123,10 +1124,25 @@ export function forgetBoatWindow(player) {
 	if (player && player._amrDomain) setDomainOf(player, null);
 }
 
+// Windows that leave bm.domains for good (a field island coarsened away)
+// release their sim-core memory now. A boat keeps its window while it is
+// not tracked (no position this frame), so those stay.
+function freeDropped(prev, next, players) {
+	if (!prev || prev.length === 0) return;
+	const keep = new Set(next);
+	if (players) for (const p of players) if (p._amrDomain) keep.add(p._amrDomain);
+	for (const d of prev) if (!keep.has(d) && typeof d.free === 'function') d.free();
+}
+
 // Forget every window and field-island hold for this lattice. A resolution
 // change rebuilds the root grid; old windows point at freed cells. Boats keep
 // their window (_amrDomain), so pass the live players to drop theirs too.
 export function resetTracking(bm, players) {
+	// Every window goes: free its sim-core memory now rather than at GC.
+	const gone = new Set(bm && bm.domains ? bm.domains : []);
+	if (bm && bm._trackState && bm._trackState.domains) for (const d of bm._trackState.domains) gone.add(d);
+	if (players) for (const p of players) if (p._amrDomain) gone.add(p._amrDomain);
+	for (const d of gone) if (typeof d.free === 'function') d.free();
 	if (bm && bm._trackState) bm._trackState = null;
 	if (players) for (const p of players) if (p._amrDomain) p._amrDomain = null;
 	if (bm) {

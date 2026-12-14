@@ -2,8 +2,8 @@
 //! WASM lattices: coarse→fine ghost injection (injectFromCoarse: Eq. 29/34/
 //! 38/39 with the f_neq decomposition), the t-state ghost snapshot, its
 //! restore and the t+½ interpolation (§3.5), and fine→coarse restriction
-//! (averageToCoarse: Eq. 30/33). Topology (masks, roles, ghost locations,
-//! which coarse cells a domain owns) stays in JS, which uploads it as plans.
+//! (averageToCoarse: Eq. 30/33). Since phase 2b the ghost plan comes from
+//! topo.rs (classify); which coarse cells a domain owns is still a JS list.
 //!
 //! Same rule as kernel.rs: every expression keeps the JS operand order,
 //! including JS's `x + 0` terms (they turn -0 into +0), so results are
@@ -30,11 +30,29 @@ pub struct Amr {
     pub snap: Vec<f64>,
     pub role: Vec<u8>,
     pub rlist: Vec<u32>,
+    /// Phase 2b topology (topo.rs): the JS mask (parent cells of the window),
+    /// its one-cell dilation, and the ghost / fluid cell lists from classify.
+    pub mask: Vec<u8>,
+    pub solid: Vec<u8>,
+    pub ghost: Vec<u32>,
+    pub fluid: Vec<u32>,
+    /// Cells to fill from the parent (setMask enterers).
+    pub list: Vec<u32>,
 }
 
 impl Amr {
     pub fn new() -> Self {
-        Amr { plan: Vec::new(), snap: Vec::new(), role: Vec::new(), rlist: Vec::new() }
+        Amr {
+            plan: Vec::new(),
+            snap: Vec::new(),
+            role: Vec::new(),
+            rlist: Vec::new(),
+            mask: Vec::new(),
+            solid: Vec::new(),
+            ghost: Vec::new(),
+            fluid: Vec::new(),
+            list: Vec::new(),
+        }
     }
     pub fn ghosts(&self) -> usize {
         self.plan.len() / PLAN
@@ -118,64 +136,70 @@ unsafe fn write_decomposed(p: &P, k: usize, s: &[f64; 12], scale: f64) {
     p.s(UY, k, uy);
 }
 
-/// injectFromCoarse along the interface, from the plan built by
-/// RefinementDomain._amrPlan (JS).
+/// injectFromCoarse along the interface, from the ghost plan (built by
+/// topo::classify, or uploaded by RefinementDomain._amrBuildPlan).
 pub fn inject(a: &Amr, dom: &mut Lattice, par: &mut Lattice, scale: f64) {
     let d = dom.ptrs();
     let pp = par.ptrs();
     unsafe {
         for e in a.plan.chunks_exact(PLAN) {
-            let k = e[0] as usize;
-            let kind = e[1] as u32;
-            let mut out = [0.0f64; 12];
-            if kind == 0 {
-                out = decompose(&pp, e[2]);
-            } else if kind == 1 {
-                let s00 = decompose(&pp, e[2]);
-                let s10 = decompose(&pp, e[3]);
-                let s01 = decompose(&pp, e[4]);
-                let s11 = decompose(&pp, e[5]);
-                let (hx, hy) = (e[6], e[7]);
-                for q in 0..12 {
-                    out[q] = s00[q] * (1.0 - hx) * (1.0 - hy) + s10[q] * hx * (1.0 - hy)
-                        + s01[q] * (1.0 - hx) * hy + s11[q] * hx * hy;
-                }
-            } else {
-                // _cubic1d: a0..a3 are the samples at i-1, i, i+1, i+2; < -1.5 = not on the interface.
-                let (ha, hb, hc, hd) = (e[2] > -1.5, e[3] > -1.5, e[4] > -1.5, e[5] > -1.5);
-                let sm = if ha { decompose(&pp, e[2]) } else { [0.0; 12] };
-                let s0 = if hb { decompose(&pp, e[3]) } else { [0.0; 12] };
-                let s1 = if hc { decompose(&pp, e[4]) } else { [0.0; 12] };
-                let sp = if hd { decompose(&pp, e[5]) } else { [0.0; 12] };
-                if ha && hb && hc && hd {
-                    for q in 0..12 {
-                        out[q] = 9.0 / 16.0 * s0[q] + 9.0 / 16.0 * s1[q] + -1.0 / 16.0 * sm[q] + -1.0 / 16.0 * sp[q];
-                    }
-                } else if hb && hc && hd {
-                    for q in 0..12 {
-                        out[q] = 3.0 / 8.0 * s0[q] + 3.0 / 4.0 * s1[q] + -1.0 / 8.0 * sp[q] + 0.0;
-                    }
-                } else if ha && hb && hc {
-                    for q in 0..12 {
-                        out[q] = 3.0 / 4.0 * s0[q] + 3.0 / 8.0 * s1[q] + -1.0 / 8.0 * sm[q] + 0.0;
-                    }
-                } else if hb && hc {
-                    for q in 0..12 {
-                        out[q] = 0.5 * s0[q] + 0.5 * s1[q] + 0.0 + 0.0;
-                    }
-                } else if hb {
-                    for q in 0..12 {
-                        out[q] = 1.0 * s0[q] + 0.0 + 0.0 + 0.0;
-                    }
-                } else if hc {
-                    for q in 0..12 {
-                        out[q] = 1.0 * s1[q] + 0.0 + 0.0 + 0.0;
-                    }
-                }
-            }
-            write_decomposed(&d, k, &out, scale);
+            inject_one(&pp, &d, e, scale);
         }
     }
+}
+
+/// _injectGhostCell for one plan entry [cell, kind, a0..a3, hx, hy].
+#[inline(always)]
+pub(crate) unsafe fn inject_one(pp: &P, d: &P, e: &[f64], scale: f64) {
+    let k = e[0] as usize;
+    let kind = e[1] as u32;
+    let mut out = [0.0f64; 12];
+    if kind == 0 {
+        out = decompose(pp, e[2]);
+    } else if kind == 1 {
+        let s00 = decompose(pp, e[2]);
+        let s10 = decompose(pp, e[3]);
+        let s01 = decompose(pp, e[4]);
+        let s11 = decompose(pp, e[5]);
+        let (hx, hy) = (e[6], e[7]);
+        for q in 0..12 {
+            out[q] = s00[q] * (1.0 - hx) * (1.0 - hy) + s10[q] * hx * (1.0 - hy)
+                + s01[q] * (1.0 - hx) * hy + s11[q] * hx * hy;
+        }
+    } else {
+        // _cubic1d: a0..a3 are the samples at i-1, i, i+1, i+2; < -1.5 = not on the interface.
+        let (ha, hb, hc, hd) = (e[2] > -1.5, e[3] > -1.5, e[4] > -1.5, e[5] > -1.5);
+        let sm = if ha { decompose(pp, e[2]) } else { [0.0; 12] };
+        let s0 = if hb { decompose(pp, e[3]) } else { [0.0; 12] };
+        let s1 = if hc { decompose(pp, e[4]) } else { [0.0; 12] };
+        let sp = if hd { decompose(pp, e[5]) } else { [0.0; 12] };
+        if ha && hb && hc && hd {
+            for q in 0..12 {
+                out[q] = 9.0 / 16.0 * s0[q] + 9.0 / 16.0 * s1[q] + -1.0 / 16.0 * sm[q] + -1.0 / 16.0 * sp[q];
+            }
+        } else if hb && hc && hd {
+            for q in 0..12 {
+                out[q] = 3.0 / 8.0 * s0[q] + 3.0 / 4.0 * s1[q] + -1.0 / 8.0 * sp[q] + 0.0;
+            }
+        } else if ha && hb && hc {
+            for q in 0..12 {
+                out[q] = 3.0 / 4.0 * s0[q] + 3.0 / 8.0 * s1[q] + -1.0 / 8.0 * sm[q] + 0.0;
+            }
+        } else if hb && hc {
+            for q in 0..12 {
+                out[q] = 0.5 * s0[q] + 0.5 * s1[q] + 0.0 + 0.0;
+            }
+        } else if hb {
+            for q in 0..12 {
+                out[q] = 1.0 * s0[q] + 0.0 + 0.0 + 0.0;
+            }
+        } else if hc {
+            for q in 0..12 {
+                out[q] = 1.0 * s1[q] + 0.0 + 0.0 + 0.0;
+            }
+        }
+    }
+    write_decomposed(d, k, &out, scale);
 }
 
 /// saveCoarseBoundary's snapshot: 9 populations (POP order), rho, ux, uy per ghost.
