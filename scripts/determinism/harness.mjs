@@ -32,15 +32,23 @@ export function roomConfig(seed = DEFAULT_SEED) {
   return cfg;
 }
 
-// A SimCore set up like a server room after a config apply (Room._create,
-// Room._roomCommand 'config', _reseedGustsFromRoomSeed, _restart).
-export function buildCore(seed = DEFAULT_SEED) {
+// SimCore constructor options for the room default (the replay record keeps
+// them as start.opts).
+export function coreOptions(seed = DEFAULT_SEED) {
   const cfg0 = roomConfig(seed);
-  const core = new SimCore({
+  return {
     mapW: cfg0.map_width_m, mapH: cfg0.map_height_m,
     windAngle: cfg0.wind_angle_deg, windSpeed: cfg0.wind_speed_mps,
     simRes: settingDefault('simRes'), texture: undefined,
-  });
+  };
+}
+
+// Applies the room config to a fresh core like a server room after a config
+// apply (Room._create, Room._roomCommand 'config', _reseedGustsFromRoomSeed,
+// _restart). Every step goes through core.command, so a RaceRecorder attached
+// before this call records it.
+export function configureCore(core, seed = DEFAULT_SEED) {
+  const cfg0 = roomConfig(seed);
   const v = validateRoomConfig(cfg0, { core, random: () => 0 });
   if (v.error) throw new Error('room config: ' + v.error);
   let layout;
@@ -54,6 +62,11 @@ export function buildCore(seed = DEFAULT_SEED) {
   if (scenario !== CUSTOM_SCENARIO) throw new Error('expected the custom race course, got ' + scenario);
   core.command({ type: 'restart', scenario, layout });
   return core;
+}
+
+// A SimCore set up like a server room after a config apply.
+export function buildCore(seed = DEFAULT_SEED) {
+  return configureCore(new SimCore(coreOptions(seed)), seed);
 }
 
 // Scripted, tick-stamped command log. Entries (sorted by t, then order):
@@ -93,7 +106,7 @@ export function commandLog(ticks, nBoats = 3) {
     .map(({ i, ...e }) => e);
 }
 
-const SERVER_VIEW = { camera_position_x: 0, camera_position_y: 0, show_forces: false, show_fields: false, omitLadder: true };
+export const SERVER_VIEW = { camera_position_x: 0, camera_position_y: 0, show_forces: false, show_fields: false, omitLadder: true };
 
 // A run of `ticks` ticks, stepped in chunks (run.step(n)) so a browser page
 // can report progress; hashes every `every` ticks (and the last one).
