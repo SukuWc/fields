@@ -28,7 +28,7 @@ pub struct Node {
 
 impl Node {
     #[inline(always)]
-    fn amr(&self) -> &Amr {
+    pub fn amr(&self) -> &Amr {
         unsafe { &*self.a }
     }
 }

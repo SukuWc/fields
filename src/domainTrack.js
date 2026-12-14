@@ -35,6 +35,7 @@ import {
 	buildClosedDiskMask,
 	closeDiagonalContacts,
 	fineIndex,
+	RefinementDomain,
 } from './boltzmann.js';
 
 export const DOMAIN_HALF = 20;
@@ -708,10 +709,69 @@ function childShellFloor(domain, n) {
 	return any ? out : null;
 }
 
-function installSensorMask(domain, centerX, centerY, radius, cap, curlNorm, params, shell = 0) {
+// The window's topology as sim-core last saw it (amr_classify) is current.
+function amrCurrent(d) {
+	return !!(d && d._amr && d._amrGeo && d._amrX === d.cx0 && d._amrY === d.cy0);
+}
+
+// installSensorMask on sim-core (sim-core/src/mask.rs amr_sensor_mask): the
+// disk floor, shell, curl sample and stepCurlMask in one call. `curl` is
+// { bm } for the root curl or { parent, speed, cellSize } for the parent's
+// fluid curl. False when some window's topology is not on sim-core.
+function installSensorMaskNative(domain, centerX, centerY, radius, cap, curl, params, shell) {
+	if (!amrCurrent(domain)) return false;
+	const parent = domain.parent;
+	const nested = parent instanceof RefinementDomain;
+	let allow = 0;
+	if (nested && parent.mask) {
+		if (!amrCurrent(parent)) return false;
+		allow = 1;
+	}
+	let lat, par = null, curlDx, speed, curlMode;
+	if (curl.bm) {
+		lat = curl.bm._lat;
+		speed = curl.bm.speed;
+		curlDx = params.curlDx;
+		curlMode = 0;
+	} else {
+		if (!amrCurrent(curl.parent)) return false;
+		lat = curl.parent._lat;
+		speed = curl.speed;
+		curlDx = curl.parent.dx * curl.cellSize;
+		curlMode = 1;
+	}
+	if (!lat) return false;
+	if (allow === 1 || curlMode === 1) par = parent._amr;
+	let child = null;
+	if (shell > 0) {
+		const c = domain.domains && domain.domains[0];
+		if (c && c.mask) {
+			if (!amrCurrent(c)) return false;
+			child = c._amr;
+		}
+	}
+	const r = domain._amr.sensorMask({
+		cx0: domain.cx0, cy0: domain.cy0, cx1: domain.cx1, cy1: domain.cy1,
+		centerX, centerY, radius, cap,
+		hold: params.hold, tauOn: tauOnNow(), tauOff: tauOffNow(), seedMin: params.seedMin,
+		shell, speed, curlDx, floor: 1, allow, curl: curlMode,
+	}, lat, par, child, domain._curlAbove, domain._curlBelow, null);
+	domain._curlAbove = r.above;
+	domain._curlBelow = r.below;
+	domain.setMask(r.mask, { cx: centerX, cy: centerY, radius });
+	return true;
+}
+
+function sampleCurl(curl, domain) {
+	return curl.bm ? sampleRootCurl(curl.bm, domain) : sampleParentFluidCurl(curl.parent, domain, curl.speed, curl.cellSize);
+}
+
+function installSensorMask(domain, centerX, centerY, radius, cap, curl, params, shell = 0) {
 	const cw = domain.cx1 - domain.cx0;
 	const ch = domain.cy1 - domain.cy0;
 	if (!(cw * ch > 0)) return;
+	if (installSensorMaskNative(domain, centerX, centerY, radius, cap, curl, params, shell)) return;
+	const curlNorm = sampleCurl(curl, domain);
 	const allow = (cx, cy) => domain._parentAllows(cx, cy);
 	const floor = buildClosedDiskMask(
 		domain.cx0, domain.cy0, domain.cx1, domain.cy1,
@@ -804,7 +864,7 @@ function trackOne(bm, player) {
 
 	const L = P.levels;
 	const shellOf = (i) => (P.auto && i < L.length - 1 ? P.shell : 0);
-	installSensorMask(level1, boatCx, boatCy, L[0].radius, L[0].cap, sampleRootCurl(bm, level1), P, shellOf(0));
+	installSensorMask(level1, boatCx, boatCy, L[0].radius, L[0].cap, { bm }, P, shellOf(0));
 
 	// Nested levels, each a disk floor plus curl inside its parent's mask.
 	let parent = level1;
@@ -816,7 +876,7 @@ function trackOne(bm, player) {
 		const placed = placeChild(parent, parentShifted, fx, fy, L[i].half, P.maxShift);
 		const child = placed.domain;
 		if (!child) break;
-		installSensorMask(child, fx, fy, L[i].radius, L[i].cap, sampleParentFluidCurl(parent, child, bm.speed, P.cellSize), P, shellOf(i));
+		installSensorMask(child, fx, fy, L[i].radius, L[i].cap, { parent, speed: bm.speed, cellSize: P.cellSize }, P, shellOf(i));
 		parentShifted = parentShifted || placed.shifted;
 		parent = child;
 		px = fx; py = fy;
@@ -855,6 +915,13 @@ function updateFieldHolds(bm, boats) {
 	const fieldDomains = state.domains;
 	const U = bm.speed;
 	const P = amrParams(bm);
+	if (bm._lat && typeof bm._lat.fieldHolds === 'function') {
+		const rects = [];
+		for (const d of boats) rects.push(d.cx0, d.cy0, d.cx1, d.cy1);
+		for (const d of fieldDomains) rects.push(d.cx0, d.cy0, d.cx1, d.cy1);
+		bm._lat.fieldHolds(rects, fieldAbove, fieldBelow, U, P.curlDx, tauOnNow(), tauOffNow(), P.hold);
+		return;
+	}
 	for (let y = 0; y < bm.height; y++) {
 		for (let x = 0; x < bm.width; x++) {
 			const i = x + y * bm.width;
@@ -1004,10 +1071,35 @@ function fieldCentroid(bm, domain) {
 	return { x: sx / n, y: sy / n };
 }
 
+// installFieldMask on sim-core: the centroid, root curl sample and
+// stepCurlMask with the boat-mask allow test in one call. Null when some
+// window's topology is not on sim-core.
+function installFieldMaskNative(bm, domain, boats) {
+	if (!bm._lat || !amrCurrent(domain)) return null;
+	const words = [boats.length];
+	for (let i = 0; i < boats.length; i++) {
+		if (!amrCurrent(boats[i])) return null;
+		words.push(boats[i]._amr.ptr, 0);
+	}
+	const P = amrParams(bm);
+	const r = domain._amr.sensorMask({
+		cx0: domain.cx0, cy0: domain.cy0, cx1: domain.cx1, cy1: domain.cy1,
+		centerX: 0, centerY: 0, radius: 0, cap: P.fieldCap,
+		hold: P.hold, tauOn: tauOnNow(), tauOff: tauOffNow(), seedMin: P.seedMin,
+		shell: 0, speed: bm.speed, curlDx: P.curlDx, floor: 0, allow: 2, curl: 0,
+	}, bm._lat, null, null, domain._curlAbove, domain._curlBelow, words);
+	domain._curlAbove = r.above;
+	domain._curlBelow = r.below;
+	domain.setMask(r.mask, null);
+	return countOnes(r.mask) > 0;
+}
+
 function installFieldMask(bm, domain, boats) {
 	const cw = domain.cx1 - domain.cx0;
 	const ch = domain.cy1 - domain.cy0;
 	if (!(cw * ch > 0)) return false;
+	const native = installFieldMaskNative(bm, domain, boats);
+	if (native !== null) return native;
 	const floor = new Uint8Array(cw * ch);
 	const allow = (cx, cy) => {
 		for (let i = 0; i < boats.length; i++) if (boats[i]._maskAt(cx, cy)) return false;

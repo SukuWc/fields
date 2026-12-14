@@ -22,6 +22,7 @@ pub mod amr;
 pub mod dmath;
 pub mod force;
 pub mod kernel;
+pub mod mask;
 pub mod topo;
 pub mod tree;
 
@@ -95,7 +96,7 @@ pub unsafe extern "C" fn lat_curl(p: *mut Lattice) {
 /// Bumped when the export set or the memory layout changes.
 #[no_mangle]
 pub extern "C" fn sim_core_abi() -> u32 {
-    5
+    6
 }
 
 // ---------- phase 2a: refinement-domain hot path (amr.rs) ----------
@@ -616,4 +617,141 @@ pub extern "C" fn dm_hypot(a: f64, b: f64) -> f64 {
 #[no_mangle]
 pub extern "C" fn dm_round(x: f64) -> f64 {
     dmath::js_round(x)
+}
+
+// --- Phase 2b-4: mask building (mask.rs) ---
+
+/// Number options of one mask step (see `amr_sensor_mask`).
+static mut MASKP: [f64; 24] = [0.0; 24];
+/// Holds in, holds and mask out: [above n][below n][mask n].
+static mut MASKIO: Vec<u8> = Vec::new();
+/// Rectangles for `lat_field_holds` ([cx0, cy0, cx1, cy1] each).
+static mut RECTS: Vec<i32> = Vec::new();
+
+#[no_mangle]
+pub extern "C" fn mask_params() -> *mut f64 {
+    unsafe { (*core::ptr::addr_of_mut!(MASKP)).as_mut_ptr() }
+}
+
+/// The mask I/O buffer for `n` bytes.
+#[no_mangle]
+pub extern "C" fn mask_io(n: u32) -> *mut u8 {
+    unsafe {
+        let v = &mut *core::ptr::addr_of_mut!(MASKIO);
+        if v.len() < n as usize {
+            v.resize(n as usize, 0);
+        }
+        v.as_mut_ptr()
+    }
+}
+
+/// Rectangle buffer for `n` rectangles.
+#[no_mangle]
+pub extern "C" fn rects_buf(n: u32) -> *mut i32 {
+    unsafe {
+        let v = &mut *core::ptr::addr_of_mut!(RECTS);
+        v.clear();
+        v.resize(n as usize * 4, 0);
+        v.as_mut_ptr()
+    }
+}
+
+/// One frame of a window's mask: installSensorMask's floor (disk, closed,
+/// plus the auto shell from `child`) or a field island's empty floor and
+/// curl centroid, the curl sample, then stepCurlMask. Options in
+/// `mask_params`:
+///   0..4 window cx0, cy0, cx1, cy1; 4, 5 centre; 6 disk radius; 7 cap;
+///   8 hold; 9 tauOn; 10 tauOff; 11 seedMin; 12 shell (0 none);
+///   13 speed; 14 curl dx; 15 floor (0 field: empty + centroid, 1 disk);
+///   16 allow (0 all, 1 parent mask `par`, 2 boat masks: tree buffer list);
+///   17 curl (0 root lattice `lat`, 1 parent fluid: `par` on `lat`).
+/// `a` is the window (its mask is `prev`). The holds come in the mask I/O
+/// buffer and go back there with the mask. Returns the mask's cell count.
+///
+/// # Safety
+/// Live pointers; `par` / `child` may be null when unused; the I/O buffer
+/// holds 3·n bytes.
+#[no_mangle]
+pub unsafe extern "C" fn amr_sensor_mask(a: *const Amr, lat: *const Lattice, par: *const Amr, child: *const Amr) -> u32 {
+    let p = &*core::ptr::addr_of!(MASKP);
+    let (cx0, cy0, cx1, cy1) = (p[0] as i64, p[1] as i64, p[2] as i64, p[3] as i64);
+    let cw = (cx1 - cx0).max(0) as usize;
+    let ch = (cy1 - cy0).max(0) as usize;
+    let n = cw * ch;
+    let a = &*a;
+    let lat = &*lat;
+    let mut w = mask::Win {
+        cw,
+        ch,
+        cx0,
+        cy0,
+        center_x: p[4],
+        center_y: p[5],
+        cap: p[7],
+        hold: mask::clamp_hold(p[8]),
+        tau_on: p[9],
+        tau_off: p[10],
+        seed_min: p[11],
+    };
+    let nodes;
+    let allow = match p[16] as u32 {
+        1 => mask::Allow::Parent(&*par),
+        2 => {
+            let mut pos = 0;
+            nodes = tree::parse_list(tree(), &mut pos);
+            mask::Allow::Boats(nodes.iter().map(|k| k.amr()).collect())
+        }
+        _ => mask::Allow::All,
+    };
+    let prev = if a.has_mask && a.mask.len() == n { Some(&a.mask[..]) } else { None };
+    let curl = if p[17] as u32 == 1 {
+        mask::parent_fluid_curl(&*par, lat, &w, p[13], p[14])
+    } else {
+        mask::root_curl(lat, &w, p[13], p[14])
+    };
+    let floor = if p[15] as u32 == 1 {
+        let mut f = mask::closed_disk(&w, p[6], &allow);
+        let shell = p[12] as i64;
+        if shell > 0 && !child.is_null() {
+            if let Some(extra) = mask::child_shell_floor(&w, &*child, shell) {
+                for ly in 0..ch {
+                    for lx in 0..cw {
+                        let i = lx + ly * cw;
+                        if extra[i] == 1 && f[i] != 1 && allow.ok(cx0 + lx as i64, cy0 + ly as i64) {
+                            f[i] = 1;
+                        }
+                    }
+                }
+            }
+        }
+        f
+    } else {
+        let (x, y) = mask::field_centroid(&w, &curl, prev, cx1, cy1);
+        w.center_x = x;
+        w.center_y = y;
+        vec![0u8; n]
+    };
+    let io = &mut *core::ptr::addr_of_mut!(MASKIO);
+    let (above, rest) = io.split_at_mut(n);
+    let (below, out) = rest.split_at_mut(n);
+    let m = mask::step_curl_mask(&w, &floor, prev, &curl, above, below, &allow);
+    out[..n].copy_from_slice(&m);
+    m.iter().filter(|&&v| v == 1).count() as u32
+}
+
+/// updateFieldHolds; the holds (root size) are in the mask I/O buffer
+/// ([above][below]), the covering windows in the rectangle buffer.
+/// Options: mask_params 8 hold, 9 tauOn, 10 tauOff, 13 speed, 14 curl dx.
+///
+/// # Safety
+/// `lat` live; the I/O buffer holds 2·w·h bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lat_field_holds(lat: *const Lattice) {
+    let p = &*core::ptr::addr_of!(MASKP);
+    let lat = &*lat;
+    let n = lat.w * lat.h;
+    let io = &mut *core::ptr::addr_of_mut!(MASKIO);
+    let (above, rest) = io.split_at_mut(n);
+    let rects = &*core::ptr::addr_of!(RECTS);
+    mask::field_holds(lat, rects, above, &mut rest[..n], p[13], p[14], p[9], p[10], p[8]);
 }
