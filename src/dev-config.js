@@ -127,8 +127,33 @@ export const PANEL_LAYOUT_FIELDS = [
   { key: 'chart_columns', max: CHART_STRIP_IDS.length },
 ];
 
-export const DEV_CONFIG_KEYS = DEV_TOML_FIELDS.map((f) => f.key).concat(PANEL_LAYOUT_FIELDS.map((f) => f.key));
-export const DEV_DISPLAY_KEYS = DEV_TOML_FIELDS.filter((f) => isReplayDisplaySetting(f.id)).map((f) => f.key).concat(PANEL_LAYOUT_FIELDS.map((f) => f.key));
+// Wind speed plot colours (no registry setting, not in the URL). This page
+// only, applied on Apply through the 'plot' command. Colours are on-screen
+// sRGB hex strings; boltzmann.js converts them to the stored linear bytes
+// the field texture holds.
+//   wind_palette        list of "#RRGGBB" stops spaced evenly from the
+//                       weakest wind (first) to the strongest (last), or
+//                       stops with positions: { at = 0..1, color = "#RRGGBB" }
+//   wind_palette_blend  "screen": blend the on-screen colours (default blue
+//                       ramp); "linear": blend the stored bytes, as the jet
+//                       colormap did before the blue default
+//   wind_speed_scale    palette position = position x scale + offset, clamped
+//   wind_speed_offset   to 0..1. scale < 1 or offset < 0 lightens the typical
+//                       water; scale > 1 or offset > 0 darkens it.
+// A bad value falls back to that key's default with a warning.
+export const WIND_PALETTE_FIELDS = [
+  { key: 'wind_palette' },
+  { key: 'wind_palette_blend' },
+  { key: 'wind_speed_scale' },
+  { key: 'wind_speed_offset' },
+];
+export const WIND_PALETTE_DEFAULT = Object.freeze(['#B8C7D6', '#1E3A78']);
+export const WIND_BLENDS = ['screen', 'linear'];
+export const WIND_SCALE_RANGE = [0.05, 20];
+export const WIND_OFFSET_RANGE = [-1, 1];
+
+export const DEV_CONFIG_KEYS = DEV_TOML_FIELDS.map((f) => f.key).concat(PANEL_LAYOUT_FIELDS.map((f) => f.key), WIND_PALETTE_FIELDS.map((f) => f.key));
+export const DEV_DISPLAY_KEYS = DEV_TOML_FIELDS.filter((f) => isReplayDisplaySetting(f.id)).map((f) => f.key).concat(PANEL_LAYOUT_FIELDS.map((f) => f.key), WIND_PALETTE_FIELDS.map((f) => f.key));
 const KNOWN_KEYS = new Set(DEV_CONFIG_KEYS);
 const FIELD_BY_ID = new Map(DEV_TOML_FIELDS.map((f) => [f.id, f]));
 
@@ -149,6 +174,12 @@ const HEADER = [
   '#   tiles: ' + READOUT_TILE_IDS.join(', '),
   '#   strips: ' + CHART_STRIP_IDS.join(', '),
   '# readout_columns / chart_columns: 0 = automatic (default), N = N columns on desktop and tablet; phones keep two rows.',
+  '# wind_palette: speed-plot colours as on-screen "#RRGGBB", weakest wind first, strongest last (default ["#B8C7D6", "#1E3A78"]: grayish light blue to dark blue). Plain strings are spaced evenly; { at = 0..1, color = "#RRGGBB" } places a stop. A middle colour, e.g. ["#B8C7D6", "#6B80A7", "#1E3A78"].',
+  '# wind_palette_blend: "screen" (default) blends the on-screen colours; "linear" blends the stored texture bytes, as the old jet colormap did.',
+  '# wind_speed_scale / wind_speed_offset (defaults 1 / 0): palette position = position x scale + offset, clamped to 0..1. Below 1 / below 0 lightens typical water; above darkens it. Scale 0.05..20, offset -1..1.',
+  '# A bad wind colour value falls back to its default (a warning is shown). To compare with the old jet colormap, replace the wind_palette and wind_palette_blend lines with these two:',
+  '# wind_palette = [{ at = 0.0, color = "#0000BC" }, { at = 0.125, color = "#0000FF" }, { at = 0.375, color = "#00FFFF" }, { at = 0.625, color = "#FFFF00" }, { at = 0.875, color = "#FF0000" }, { at = 1.0, color = "#BC0000" }]',
+  '# wind_palette_blend = "linear"',
   '# autopilot_holdoff_ms: after Left / Right is released, heading hold engages on the then-current heading after this many ms (default 500; 0 = at once, -1 = never). Up / Down never disengage the autopilot.',
   '',
 ].join('\n');
@@ -161,14 +192,13 @@ function defaultValue(field) {
 
 export const DEV_CONFIG_DEFAULTS = Object.freeze(Object.fromEntries(
   DEV_TOML_FIELDS.map((f) => [f.key, defaultValue(f)])
-    .concat(PANEL_LAYOUT_FIELDS.map((f) => [f.key, f.ids ? f.ids : 0])),
+    .concat(PANEL_LAYOUT_FIELDS.map((f) => [f.key, f.ids ? f.ids : 0]))
+    .concat([['wind_palette', [...WIND_PALETTE_DEFAULT]], ['wind_palette_blend', 'screen'], ['wind_speed_scale', 1], ['wind_speed_offset', 0]]),
 ));
 
 /** Equal dev values: plain === or, for the layout lists, the same ids in order. */
 export function sameDevValue(a, b) {
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
-  }
+  if ((a && typeof a === 'object') || (b && typeof b === 'object')) return JSON.stringify(a) === JSON.stringify(b);
   return a === b;
 }
 
@@ -254,14 +284,41 @@ const DISPLAY_HEADER = [
   '#   tiles: ' + READOUT_TILE_IDS.join(', '),
   '#   strips: ' + CHART_STRIP_IDS.join(', '),
   '# readout_columns / chart_columns: 0 = automatic (default), N = N columns on desktop and tablet; phones keep two rows.',
+  '# wind_palette: speed-plot colours as on-screen "#RRGGBB", weakest wind first, strongest last (default ["#B8C7D6", "#1E3A78"]: grayish light blue to dark blue). Plain strings are spaced evenly; { at = 0..1, color = "#RRGGBB" } places a stop. A middle colour, e.g. ["#B8C7D6", "#6B80A7", "#1E3A78"].',
+  '# wind_palette_blend: "screen" (default) blends the on-screen colours; "linear" blends the stored texture bytes, as the old jet colormap did.',
+  '# wind_speed_scale / wind_speed_offset (defaults 1 / 0): palette position = position x scale + offset, clamped to 0..1. Below 1 / below 0 lightens typical water; above darkens it. Scale 0.05..20, offset -1..1.',
+  '# A bad wind colour value falls back to its default (a warning is shown). To compare with the old jet colormap, replace the wind_palette and wind_palette_blend lines with these two:',
+  '# wind_palette = [{ at = 0.0, color = "#0000BC" }, { at = 0.125, color = "#0000FF" }, { at = 0.375, color = "#00FFFF" }, { at = 0.625, color = "#FFFF00" }, { at = 0.875, color = "#FF0000" }, { at = 1.0, color = "#BC0000" }]',
+  '# wind_palette_blend = "linear"',
   '',
 ].join('\n');
+
+// Old jet colormap (before the blue default) as it looked on screen, with
+// the blend it used. Commented out directly above wind_palette.
+const JET_COMMENT_LINES = [
+  '# wind_palette = [{ at = 0.0, color = "#0000BC" }, { at = 0.125, color = "#0000FF" }, { at = 0.375, color = "#00FFFF" }, { at = 0.625, color = "#FFFF00" }, { at = 0.875, color = "#FF0000" }, { at = 1.0, color = "#BC0000" }]',
+  '# wind_palette_blend = "linear"',
+].join('\n');
+
+function tomlInline(v) {
+  if (Array.isArray(v)) return '[' + v.map(tomlInline).join(', ') + ']';
+  if (v && typeof v === 'object') return '{ ' + Object.keys(v).map((k) => k + ' = ' + tomlInline(v[k])).join(', ') + ' }';
+  return JSON.stringify(v);
+}
 
 export function stringifyDevConfig(cfg, { keys = DEV_CONFIG_KEYS, header } = {}) {
   const ordered = {};
   for (const key of keys) if (key in cfg || DEV_CONFIG_DEFAULTS[key] !== undefined) ordered[key] = key in cfg ? cfg[key] : DEV_CONFIG_DEFAULTS[key];
   const head = header !== undefined ? header : (keys === DEV_DISPLAY_KEYS ? DISPLAY_HEADER : HEADER);
-  return head + stringifyToml(ordered).trim() + '\n';
+  // wind_palette stays one line (smol-toml would spread positioned stops
+  // over [[wind_palette]] tables), with the old jet lines commented above it.
+  const wind = {};
+  for (const f of WIND_PALETTE_FIELDS) if (f.key in ordered) { wind[f.key] = ordered[f.key]; delete ordered[f.key]; }
+  let body = stringifyToml(ordered).trim();
+  if ('wind_palette' in wind) {
+    body += (body ? '\n' : '') + JET_COMMENT_LINES + '\n' + WIND_PALETTE_FIELDS.filter((f) => f.key in wind).map((f) => f.key + ' = ' + tomlInline(wind[f.key])).join('\n');
+  }
+  return head + body + '\n';
 }
 
 export function parseDevConfigToml(text) {
@@ -286,6 +343,74 @@ export function parseDevConfigToml(text) {
  * Validate a full config object. Returns { config } or { error }.
  * Does not read the sim and does not apply anything.
  */
+const HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+/** "#abc" / "#AABBCC" → "#AABBCC" upper case, or null. */
+export function normalizeHexColor(v) {
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  if (!HEX_RE.test(t)) return null;
+  const h = t.slice(1);
+  return ('#' + (h.length === 3 ? h.split('').map((c) => c + c).join('') : h)).toUpperCase();
+}
+
+// One wind key → value. A bad value becomes the default and adds a warning,
+// so the rest of the document still applies.
+function validateWindValue(key, v, warnings) {
+  const def = DEV_CONFIG_DEFAULTS[key];
+  const bad = (why) => {
+    warnings.push(key + ' ' + why + '; using the default');
+    return Array.isArray(def) ? def.map((x) => (x && typeof x === 'object' ? { ...x } : x)) : def;
+  };
+  if (key === 'wind_palette') {
+    if (!Array.isArray(v) || v.length < 2) return bad('must be a list of at least 2 colours');
+    if (v.every((x) => typeof x === 'string')) {
+      const hexes = v.map(normalizeHexColor);
+      if (hexes.some((h) => h === null)) return bad('colours must be "#RRGGBB"');
+      return hexes;
+    }
+    if (v.every((x) => x && typeof x === 'object' && !Array.isArray(x))) {
+      const stops = [];
+      for (const x of v) {
+        const color = normalizeHexColor(x.color);
+        if (typeof x.at !== 'number' || !Number.isFinite(x.at) || x.at < 0 || x.at > 1 || color === null
+          || Object.keys(x).some((k) => k !== 'at' && k !== 'color')) {
+          return bad('stops must be { at = 0..1, color = "#RRGGBB" }');
+        }
+        stops.push({ at: x.at, color });
+      }
+      for (let i = 1; i < stops.length; i++) if (!(stops[i].at > stops[i - 1].at)) return bad('stop positions must increase');
+      return stops;
+    }
+    return bad('must be a list of "#RRGGBB" or of { at, color } stops');
+  }
+  if (key === 'wind_palette_blend') {
+    return WIND_BLENDS.includes(v) ? v : bad('must be ' + WIND_BLENDS.join(' or '));
+  }
+  const [lo, hi] = key === 'wind_speed_scale' ? WIND_SCALE_RANGE : WIND_OFFSET_RANGE;
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) return bad('must be ' + lo + '..' + hi);
+  return v;
+}
+
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+
+/**
+ * Normalized wind palette for boltzmann.js setWindPalette, from a validated
+ * dev config: { stops: [{ at, rgb }], blend, scale, offset }.
+ */
+export function windPaletteSpec(cfg = DEV_CONFIG_DEFAULTS) {
+  const list = Array.isArray(cfg.wind_palette) ? cfg.wind_palette : WIND_PALETTE_DEFAULT;
+  const stops = list.map((x, i) => (typeof x === 'string'
+    ? { at: i / (list.length - 1), rgb: hexRgb(normalizeHexColor(x) || '#000000') }
+    : { at: x.at, rgb: hexRgb(normalizeHexColor(x.color) || '#000000') }));
+  return {
+    stops,
+    blend: WIND_BLENDS.includes(cfg.wind_palette_blend) ? cfg.wind_palette_blend : 'screen',
+    scale: typeof cfg.wind_speed_scale === 'number' ? cfg.wind_speed_scale : 1,
+    offset: typeof cfg.wind_speed_offset === 'number' ? cfg.wind_speed_offset : 0,
+  };
+}
+
 export function validateDevConfig(cfg) {
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return { error: 'config must be an object' };
   const unknown = Object.keys(cfg).filter((k) => !KNOWN_KEYS.has(k) && !k.startsWith('_'));
@@ -323,6 +448,7 @@ export function validateDevConfig(cfg) {
       throw field.key + ' is not a dev setting';
     }
     for (const field of PANEL_LAYOUT_FIELDS) out[field.key] = validateLayoutValue(field, cfg[field.key], warnings);
+    for (const field of WIND_PALETTE_FIELDS) out[field.key] = validateWindValue(field.key, cfg[field.key], warnings);
   } catch (msg) {
     return { error: typeof msg === 'string' ? msg : String(msg) };
   }
@@ -389,6 +515,7 @@ export function devClientEffects(cfg) {
     showRefinement: cfg.show_refinement,
     perf: cfg.perf_overlay,
     plotType: PLOT_TOKENS.indexOf(cfg.plot),
+    windPalette: windPaletteSpec(cfg),
     contrastExp: cfg.contrast,
     boatTrails: cfg.boat_trails,
     trailInterval: cfg.trail_interval_s,

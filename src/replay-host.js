@@ -36,6 +36,7 @@
 // every frame and on pause, seek progress and errors.
 import { createReplayWorker } from './replay-worker-core.js';
 import { FieldPainter } from './fieldPainter.js';
+import { setWindPalette } from './boltzmann.js';
 
 const ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 
@@ -185,6 +186,7 @@ export class ReplayHost {
   _applyPlot(c) {
     if (Number.isFinite(c.plotType)) this._plotType = c.plotType;
     if ('contrastExp' in c) this._contrastExp = Number(c.contrastExp);
+    if (c.windPalette) setWindPalette(c.windPalette);   // Dev TOML wind palette, this page only
     if (this.lastField && this._painter) this._painter.paintGrids(this.lastField, this._contrastExp);
   }
 

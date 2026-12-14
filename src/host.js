@@ -25,7 +25,7 @@
 //                           view: camera position and drawing toggles
 //   query(q)                Promise: { type: 'fieldVelocity' | 'wind', x, y }
 //   setPerf(on)             include perf counters in frames
-import { Boltzmann } from './boltzmann.js';
+import { Boltzmann, setWindPalette } from './boltzmann.js';
 import { FieldPainter } from './fieldPainter.js';
 import { Map } from './map.js';
 import { FluidWind, ConstantWind } from './wind.js';
@@ -116,6 +116,11 @@ export class SimCore {
     if (c.type === 'plot') {
       if (Number.isFinite(c.plotType)) this.plot.plotType = c.plotType;
       if ('contrastExp' in c) this.plot.contrastExp = c.contrastExp;
+      // Dev TOML wind palette (dev-config.js windPaletteSpec): this page only.
+      if (c.windPalette) {
+        setWindPalette(c.windPalette);
+        if (this.bm && typeof this.bm.paintTexture === "function") this.bm.paintTexture();
+      }
       return undefined;
     }
     // Atomic room TOML apply (room-config.js): validate, expand, apply in order.
