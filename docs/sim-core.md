@@ -67,7 +67,7 @@ Not ported in phase 2b: `domainTrack.js` (boat placement, window moves, field wi
 
 ### Phase 2b-4a: per-frame mask building
 
-The 2b-3 profile put about 24% of a wasm tick in JS under `trackBoats`, almost all of it building masks. `sim-core/src/mask.rs` now does that work in one call per window and frame (`amr_sensor_mask`):
+In the 2b-3 profile (wasm golden race, 1500 ticks), `trackBoats` took 34.4% of the sim step, most of its JS part in the mask builders; after 2b-4a it takes 26.8%. `sim-core/src/mask.rs` now does that work in one call per window and frame (`amr_sensor_mask`):
 
 - Boat windows (`installSensorMask`): the closed disk floor, the auto grading shell from the window's child (`childShellFloor`), the curl sample (root curl for level 1, the parent's fluid, non-rind curl for nested levels), then `stepCurlMask`: the holds, one grown layer, island seeding, one eroded layer, the cap trim (`anchorDistance` with JS's `Int16Array` stores), `closeDiagonalContacts` and `fillEnclosed`. The `allow` test (`_parentAllows`) reads the parent's mask as sim-core last classified it.
 - Field windows (`installFieldMask`): the curl centroid (`fieldCentroid`), the root curl, the empty floor and the boat-mask allow test (the boat windows go in the tree buffer).
