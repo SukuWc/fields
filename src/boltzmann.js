@@ -718,6 +718,23 @@ export function closeDiagonalContacts(mask, cx0, cy0, cw, ch, centerX, centerY, 
 	return mask;
 }
 
+// sim-core tree shape (sim-core/src/tree.rs): a window's subtree as
+// [Amr pointer, child count, children...]. False when some window's
+// topology is not on sim-core (no _amr, or classified in JS).
+function amrTreeWords(d, out) {
+	if (!d._amr || !d._amrGeo) return false;
+	out.push(d._amr.ptr, d.domains.length);
+	for (let i = 0; i < d.domains.length; i++) if (!amrTreeWords(d.domains[i], out)) return false;
+	return true;
+}
+
+// [n, n subtrees].
+function amrListWords(domains, out) {
+	out.push(domains.length);
+	for (let i = 0; i < domains.length; i++) if (!amrTreeWords(domains[i], out)) return false;
+	return true;
+}
+
 // next[local] = src[local + delta] keeps each bit on the same world cell.
 function slideLattice(src, cw, ch, dpx, dpy) {
 	const next = new Uint8Array(cw * ch);
@@ -1303,9 +1320,24 @@ export class RefinementDomain {
 		this._amrY = this.cy0;
 	}
 
+	// [index in parent.domains + 1, this subtree, the parent's domains] for the
+	// tree calls (_ownsWrite in sim-core); null: use the JS loops.
+	_amrCtxWords() {
+		const sibs = this.parent && this.parent.domains;
+		if (!sibs) return null;
+		const out = [sibs.indexOf(this) + 1];
+		if (!amrTreeWords(this, out) || !amrListWords(sibs, out)) return null;
+		return out;
+	}
+
 	// averageToCoarse: the cells to restrict (same loop, mask and owner tests,
 	// and _restrictCell's lattice-range checks) go to sim-core as a list.
 	_amrRestrict(parent) {
+		const words = this._amrCtxWords();
+		if (words) {
+			this._amr.restrictTree(words, this._lat, parent._lat, (2 * this.omega_f) / this.omega_c);
+			return;
+		}
 		const cap = Math.max(0, (this.cx1 - this.cx0) * (this.cy1 - this.cy0));
 		let list = this._amr.rlist(cap);
 		let n = 0;
@@ -1466,6 +1498,11 @@ export class RefinementDomain {
 	_restrictLeaving(parent, rootDx, rootDy) {
 		const di = this._indexDelta(rootDx);
 		const dj = this._indexDelta(rootDy);
+		const words = this._amr && parent._lat ? this._amrCtxWords() : null;
+		if (words) {
+			this._amr.restrictLeaving(words, this._lat, parent._lat, (2 * this.omega_f) / this.omega_c, di, dj);
+			return;
+		}
 		for (let cy = this.cy0; cy < this.cy1; cy++) {
 			for (let cx = this.cx0; cx < this.cx1; cx++) {
 				if (!this._maskAt(cx, cy)) continue;
@@ -1527,6 +1564,7 @@ export class RefinementDomain {
 	// _setBarrierFromParent over every node, on the sim-core barrier bytes.
 	// `margin` 1 skips the outer ring (the constructor leaves it clear).
 	_refreshBarriersLattice(parent, margin = 0) {
+		if (this._amr) { this._amr.refreshBarriers(this._lat, parent._lat, this.cx0, this.cy0, margin); return; }
 		const pb = parent._lat.barrier;
 		const b = this._lat.barrier;
 		const W = parent.width;
@@ -1785,6 +1823,15 @@ export class RefinementDomain {
 		if (this.mask && masksEqual(this.mask, next)) return;
 
 		const parent = this.parent;
+		const words = this._amr && parent && parent._lat ? this._amrCtxWords() : null;
+		if (words) {
+			// sim-core: owned leavers restricted, then enterers filled (same order).
+			this._amr.setMask(words, next, this._lat, parent._lat,
+				(2 * this.omega_f) / this.omega_c, this.omega_c / (2 * this.omega_f));
+			this.mask = new Uint8Array(next);
+			this._afterMaskChange(parent);
+			return;
+		}
 		const entered = [];
 		for (let cy = this.cy0; cy < this.cy1; cy++) {
 			for (let cx = this.cx0; cx < this.cx1; cx++) {
@@ -1799,6 +1846,10 @@ export class RefinementDomain {
 		else for (let i = 0; i < entered.length; i++) {
 			this._injectCoarseCell(parent, entered[i].cx, entered[i].cy);
 		}
+		this._afterMaskChange(parent);
+	}
+
+	_afterMaskChange(parent) {
 		this._refreshBarriers(parent);
 		this._classifyNodes();
 		this.injectFromCoarse(parent);
@@ -1905,6 +1956,7 @@ export class RefinementDomain {
 	_classifyNodes() {
 		const parent = this.parent;
 		if (this._amr && parent && parent._lat) { this._classifyNodesNative(parent); return; }
+		this._amrGeo = false;
 		this._buildSolid();
 		const w = this.width;
 		const h = this.height;
@@ -1970,6 +2022,20 @@ export class RefinementDomain {
 	// together with its four neighbours is the child's deep interior: this
 	// grid must not stream it. The child's overlap ring stays.
 	_syncStreamCells() {
+		const words = [];
+		if (this._amr && this._amrGeo && amrListWords(this.domains, words)) {
+			// sim-core: same list, and the kernel mask written with it.
+			const idx = this._amr.domainStream(words, this._lat);
+			const fluid = this.fluidCells;
+			if (idx.length === fluid.length) this.streamCells = fluid;
+			else {
+				const out = new Array(idx.length);
+				for (let i = 0; i < idx.length; i++) out[i] = this.cells[idx[i]];
+				this.streamCells = out;
+			}
+			this._lat.adoptMask(this.streamCells);
+			return;
+		}
 		const fluid = this.fluidCells || [];
 		if (!this.domains || this.domains.length === 0) {
 			this.streamCells = fluid;
@@ -2020,6 +2086,7 @@ export class RefinementDomain {
 		this._amrLoc = locs;
 		this._amrX = this.cx0;
 		this._amrY = this.cy0;
+		this._amrGeo = true;
 		this._syncStreamCells();
 	}
 
@@ -2028,6 +2095,7 @@ export class RefinementDomain {
 	free() {
 		for (const child of this.domains) child.free();
 		if (this._amr) { this._amr.free(); this._amr = null; }
+		this._amrGeo = false;
 		if (this._lat) this._lat.free();
 		this._freed = true;
 	}
@@ -2715,6 +2783,20 @@ export class Boltzmann {
 	// at the end of the step replaces that ring, and also writes a sampling copy
 	// under the patch that does not participate in the next stream.
 	_rebuildInteriorCells() {
+		const words = [];
+		if (this._lat && amrListWords(this.domains, words)) {
+			// sim-core: the same two lists, and the root kernel mask.
+			const r = this._lat.rootStream(words);
+			const cells = this.cells;
+			const stream = new Array(r.stream.length);
+			for (let i = 0; i < stream.length; i++) stream[i] = cells[r.stream[i]];
+			const interior = new Array(r.interior.length);
+			for (let i = 0; i < interior.length; i++) interior[i] = cells[r.interior[i]];
+			this.streamCells = stream;
+			this.interiorCells = interior;
+			this._lat.adoptMask(stream);
+			return;
+		}
 		const covered = (x, y) => {
 			for (let i = 0; i < this.domains.length; i++) {
 				if (this.domains[i]._maskAt(x, y)) return true;
@@ -2906,6 +2988,7 @@ export class Boltzmann {
 	setBoundaries() {
 		const hspeed = DMath.cos(this.direction / 180 * Math.PI) * this.speed;
 		const vspeed = DMath.sin(this.direction / 180 * Math.PI) * this.speed;
+		if (this._lat) { this._lat.setBoundaries(hspeed, vspeed); return; }
 
 		for (var x = 0; x < this.width; x++) {
 			this.cells[x + 0                     * this.width].setEquil(hspeed, vspeed, 1);

@@ -244,6 +244,11 @@ pub fn classify(a: &mut Amr, g: &Geo, has_mask: bool) {
     a.snap.clear();
     a.snap.resize(n * 12, 0.0);
     a.solid = solid;
+    a.cx0 = g.cx0;
+    a.cy0 = g.cy0;
+    a.cx1 = g.cx1;
+    a.cy1 = g.cy1;
+    a.has_mask = has_mask;
 }
 
 /// _injectGhostCell(parent, fi, fj) with no interface, for cell index k.
