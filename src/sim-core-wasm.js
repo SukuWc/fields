@@ -9,7 +9,7 @@
 export const FIELDS = ['f0', 'fN', 'fS', 'fE', 'fW', 'fNE', 'fSE', 'fNW', 'fSW',
   'fN_in', 'fS_in', 'fE_in', 'fW_in', 'fNE_in', 'fSE_in', 'fNW_in', 'fSW_in',
   'rho', 'ux', 'uy', 'curl'];
-export const SIM_CORE_ABI = 5;
+export const SIM_CORE_ABI = 6;
 export const KERNELS = { ref: 0, fused: 1 };
 
 /**
@@ -125,6 +125,26 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
     }
 
     setBoundaries(hs, vs) { ex.lat_set_boundaries(this.ptr, hs, vs); }
+    // Phase 2b-4: updateFieldHolds over this (root) lattice. `rects` is a
+    // flat [cx0, cy0, cx1, cy1, ...] list of the windows; the hold arrays
+    // (w·h bytes) are updated in place.
+    fieldHolds(rects, above, below, speed, curlDx, tauOn, tauOff, hold) {
+      const nr = rects.length / 4;
+      const rp = ex.rects_buf(nr);
+      const io = ex.mask_io(2 * this.n);
+      refresh();
+      new Int32Array(memory.buffer, rp, rects.length).set(rects);
+      const b = new Uint8Array(memory.buffer, io, 2 * this.n);
+      b.set(above, 0);
+      b.set(below, this.n);
+      const p = new Float64Array(memory.buffer, ex.mask_params(), 24);
+      p[8] = hold; p[9] = tauOn; p[10] = tauOff; p[13] = speed; p[14] = curlDx;
+      ex.lat_field_holds(this.ptr);
+      refresh();
+      const r = new Uint8Array(memory.buffer, io, 2 * this.n);
+      above.set(r.subarray(0, this.n));
+      below.set(r.subarray(this.n, 2 * this.n));
+    }
     // Phase 2b-3: the edge velocity from DMath.cos / DMath.sin on sim-core.
     // False (nothing written) where DMath would use the built-in.
     setBoundariesDir(direction, speed) { return ex.lat_set_boundaries_dir(this.ptr, direction, speed) === 1; }
@@ -261,6 +281,39 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
       const n = ex.amr_apply_injections(this.ptr, dom.ptr, dx);
       this.caps = ex.amr_caps(this.ptr);
       return n;
+    }
+    // Phase 2b-4 (sim-core/src/mask.rs): one frame of this window's mask
+    // (amr_sensor_mask; `opts` are its mask_params, by name). `above` /
+    // `below` are the window's holds (any length; zeros when they do not
+    // match the window, as stepCurlMask does). `words` = the boat list for
+    // the field allow test, or null. Returns { mask, above, below } as new
+    // arrays, or the input hold arrays updated in place when they matched.
+    sensorMask(o, lat, par, child, above, below, words) {
+      const cw = o.cx1 - o.cx0;
+      const ch = o.cy1 - o.cy0;
+      const n = cw * ch;
+      if (words) putTree(words);
+      const p = new Float64Array(memory.buffer, ex.mask_params(), 24);
+      p[0] = o.cx0; p[1] = o.cy0; p[2] = o.cx1; p[3] = o.cy1;
+      p[4] = o.centerX; p[5] = o.centerY; p[6] = o.radius; p[7] = o.cap;
+      p[8] = o.hold; p[9] = o.tauOn; p[10] = o.tauOff; p[11] = o.seedMin;
+      p[12] = o.shell; p[13] = o.speed; p[14] = o.curlDx;
+      p[15] = o.floor; p[16] = o.allow; p[17] = o.curl;
+      const io = ex.mask_io(3 * n);
+      refresh();
+      const okA = above && above.length === n;
+      const okB = below && below.length === n;
+      const b = new Uint8Array(memory.buffer, io, 3 * n);
+      if (okA) b.set(above, 0); else b.fill(0, 0, n);
+      if (okB) b.set(below, n); else b.fill(0, n, 2 * n);
+      ex.amr_sensor_mask(this.ptr, lat.ptr, par ? par.ptr : 0, child ? child.ptr : 0);
+      refresh();
+      const r = new Uint8Array(memory.buffer, io, 3 * n);
+      const outA = okA ? above : new Uint8Array(n);
+      const outB = okB ? below : new Uint8Array(n);
+      outA.set(r.subarray(0, n));
+      outB.set(r.subarray(n, 2 * n));
+      return { mask: r.slice(2 * n, 3 * n), above: outA, below: outB };
     }
     // syncPair: `words` = [A subtree, B subtree] (tree.rs); this is A's.
     syncPair(words, la, lb, ox, oy, aLater) {
