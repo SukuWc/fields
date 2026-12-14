@@ -100,12 +100,13 @@ redList[nColors+1] = 0; greenList[nColors+1] = 0; blueList[nColors+1] = 0;	// ba
 // The palette for clients that colour field values themselves (RemoteHost).
 export const PALETTE = { nColors, red: redList, green: greenList, blue: blueList };
 
-// Wind speed plot (plot 3) colours, the default race view: grayish light
-// blue where the wind is weakest (#B8C7D6 on screen at palette index 0),
-// straight to dark blue where it is strongest (#1E3A78 on screen at
-// nColors). Same index as the jet palette, so the normalization
-// (speed × 4 × contrast, clamped) is unchanged. The other plots (density,
-// x / y velocity, curl) keep jet.
+// Wind speed plot (plot 3) colours, the default race view: white where the
+// wind is weakest, dark blue (#1E3A78) in the middle and black where it is
+// strongest, with the default scale 2 and offset -0.1 (see below). The
+// previous default ran from grayish light blue (#B8C7D6) to dark blue. Same
+// index as the jet palette, so the normalization (speed × 4 × contrast,
+// clamped) is unchanged. The other plots (density, x / y velocity, curl)
+// keep jet.
 // The field texture is not colour managed, so the GPU reads these bytes as
 // linear and the screen shows them sRGB-encoded (lighter). The table stores
 // the decoded values, so the screen shows the colours below; WIND_STORED_*
@@ -131,12 +132,17 @@ export const WIND_PALETTE = { nColors, red: windRedList, green: windGreenList, b
 //          'linear' (blend the stored linear bytes, as the old jet did)
 //   scale, offset  palette position = clamp(index / nColors × scale + offset)
 // Anything missing or invalid falls back to the defaults.
+// Default speed-plot palette: white (weakest), dark blue #1E3A78 in the
+// middle, black (strongest), stops spaced evenly; scale 2 and offset -0.1.
+export const WIND_DEFAULT_SCALE = 2;
+export const WIND_DEFAULT_OFFSET = -0.1;
 export const WIND_PALETTE_DEFAULT_STOPS = Object.freeze([
-	Object.freeze({ at: 0, rgb: Object.freeze([...WIND_LIGHT_RGB]) }),
-	Object.freeze({ at: 1, rgb: Object.freeze([...WIND_DARK_RGB]) }),
+	Object.freeze({ at: 0, rgb: Object.freeze([255, 255, 255]) }),
+	Object.freeze({ at: 0.5, rgb: Object.freeze([...WIND_DARK_RGB]) }),
+	Object.freeze({ at: 1, rgb: Object.freeze([0, 0, 0]) }),
 ]);
-let windSpeedScale = 1;
-let windSpeedOffset = 0;
+let windSpeedScale = WIND_DEFAULT_SCALE;
+let windSpeedOffset = WIND_DEFAULT_OFFSET;
 
 function buildWindPalette(stops, blend) {
 	for (let c = 0; c <= nColors; c++) {
@@ -167,8 +173,8 @@ function validStops(stops) {
 export function setWindPalette(spec = {}) {
 	const stops = validStops(spec.stops) ? spec.stops : WIND_PALETTE_DEFAULT_STOPS;
 	const blend = spec.blend === 'linear' ? 'linear' : 'screen';
-	windSpeedScale = Number.isFinite(spec.scale) && spec.scale > 0 ? spec.scale : 1;
-	windSpeedOffset = Number.isFinite(spec.offset) ? spec.offset : 0;
+	windSpeedScale = Number.isFinite(spec.scale) && spec.scale > 0 ? spec.scale : WIND_DEFAULT_SCALE;
+	windSpeedOffset = Number.isFinite(spec.offset) ? spec.offset : WIND_DEFAULT_OFFSET;
 	buildWindPalette(stops, blend);
 	return getWindPalette();
 }
@@ -177,7 +183,7 @@ export function getWindPalette() {
 	return { stops: WIND_PALETTE_DEFAULT_STOPS, scale: windSpeedScale, offset: windSpeedOffset };
 }
 
-// Speed-plot palette index after the dev scale / offset (identity by default).
+// Speed-plot palette index after the dev scale / offset (default scale 2, offset -0.1).
 export function windSpeedIndex(c) {
 	if (windSpeedScale === 1 && windSpeedOffset === 0) return c;
 	const t = Math.max(0, Math.min(1, (c / nColors) * windSpeedScale + windSpeedOffset));
@@ -186,7 +192,7 @@ export function windSpeedIndex(c) {
 
 buildWindPalette(WIND_PALETTE_DEFAULT_STOPS, 'screen');
 
-// Palette for a plot type: the blue wind palette for the speed plot (3).
+// Palette for a plot type: the wind speed palette for the speed plot (3).
 export function paletteForPlot(plotType) {
 	return plotType === 3 ? WIND_PALETTE : PALETTE;
 }
