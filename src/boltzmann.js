@@ -120,14 +120,70 @@ export const WIND_STORED_DARK_RGB = WIND_DARK_RGB.map(srgbByteToLinearByte);
 var windRedList = new Array(nColors+2);
 var windGreenList = new Array(nColors+2);
 var windBlueList = new Array(nColors+2);
-for (var wc=0; wc<=nColors; wc++) {
-	var wt = wc / nColors;
-	windRedList[wc] = srgbByteToLinearByte(WIND_LIGHT_RGB[0] + (WIND_DARK_RGB[0] - WIND_LIGHT_RGB[0]) * wt);
-	windGreenList[wc] = srgbByteToLinearByte(WIND_LIGHT_RGB[1] + (WIND_DARK_RGB[1] - WIND_LIGHT_RGB[1]) * wt);
-	windBlueList[wc] = srgbByteToLinearByte(WIND_LIGHT_RGB[2] + (WIND_DARK_RGB[2] - WIND_LIGHT_RGB[2]) * wt);
-}
 windRedList[nColors+1] = 0; windGreenList[nColors+1] = 0; windBlueList[nColors+1] = 0;	// barriers are black
 export const WIND_PALETTE = { nColors, red: windRedList, green: windGreenList, blue: windBlueList };
+
+// Dev TOML wind_palette / wind_palette_blend / wind_speed_scale /
+// wind_speed_offset (dev-config.js). The spec is normalized there:
+//   stops  [{ at: 0..1, rgb: [r, g, b] on-screen sRGB bytes }], at ascending
+//   blend  'screen' (blend the on-screen colours, the default blue ramp) or
+//          'linear' (blend the stored linear bytes, as the old jet did)
+//   scale, offset  palette position = clamp(index / nColors × scale + offset)
+// Anything missing or invalid falls back to the defaults.
+export const WIND_PALETTE_DEFAULT_STOPS = Object.freeze([
+	Object.freeze({ at: 0, rgb: Object.freeze([...WIND_LIGHT_RGB]) }),
+	Object.freeze({ at: 1, rgb: Object.freeze([...WIND_DARK_RGB]) }),
+]);
+let windSpeedScale = 1;
+let windSpeedOffset = 0;
+
+function buildWindPalette(stops, blend) {
+	for (let c = 0; c <= nColors; c++) {
+		const t = c / nColors;
+		let k = 0;
+		while (k < stops.length - 2 && t > stops[k + 1].at) k++;
+		const a = stops[k], b = stops[Math.min(k + 1, stops.length - 1)];
+		let f = b.at > a.at ? (t - a.at) / (b.at - a.at) : 0;
+		f = f < 0 ? 0 : f > 1 ? 1 : f;
+		const out = [windRedList, windGreenList, windBlueList];
+		for (let ch = 0; ch < 3; ch++) {
+			out[ch][c] = blend === 'linear'
+				? Math.round(srgbByteToLinearByte(a.rgb[ch]) + (srgbByteToLinearByte(b.rgb[ch]) - srgbByteToLinearByte(a.rgb[ch])) * f)
+				: srgbByteToLinearByte(a.rgb[ch] + (b.rgb[ch] - a.rgb[ch]) * f);
+		}
+	}
+}
+
+function validStops(stops) {
+	if (!Array.isArray(stops) || stops.length < 2) return false;
+	return stops.every((s, i) => s && Number.isFinite(s.at) && s.at >= 0 && s.at <= 1
+		&& (i === 0 || s.at > stops[i - 1].at)
+		&& Array.isArray(s.rgb) && s.rgb.length === 3 && s.rgb.every((v) => Number.isInteger(v) && v >= 0 && v <= 255));
+}
+
+// Apply a normalized wind palette spec (or reset with nothing). Returns the
+// settings in effect.
+export function setWindPalette(spec = {}) {
+	const stops = validStops(spec.stops) ? spec.stops : WIND_PALETTE_DEFAULT_STOPS;
+	const blend = spec.blend === 'linear' ? 'linear' : 'screen';
+	windSpeedScale = Number.isFinite(spec.scale) && spec.scale > 0 ? spec.scale : 1;
+	windSpeedOffset = Number.isFinite(spec.offset) ? spec.offset : 0;
+	buildWindPalette(stops, blend);
+	return getWindPalette();
+}
+
+export function getWindPalette() {
+	return { stops: WIND_PALETTE_DEFAULT_STOPS, scale: windSpeedScale, offset: windSpeedOffset };
+}
+
+// Speed-plot palette index after the dev scale / offset (identity by default).
+export function windSpeedIndex(c) {
+	if (windSpeedScale === 1 && windSpeedOffset === 0) return c;
+	const t = Math.max(0, Math.min(1, (c / nColors) * windSpeedScale + windSpeedOffset));
+	return Math.round(t * nColors);
+}
+
+buildWindPalette(WIND_PALETTE_DEFAULT_STOPS, 'screen');
 
 // Palette for a plot type: the blue wind palette for the speed plot (3).
 export function paletteForPlot(plotType) {
@@ -138,6 +194,11 @@ export function get_color(cIndex, plotType){
 
 	if (cIndex < 0) cIndex = 0;
 	if (cIndex > nColors) cIndex = nColors;
+	if (plotType === 3) {
+		cIndex = windSpeedIndex(cIndex);
+		if (cIndex < 0) cIndex = 0;
+		if (cIndex > nColors) cIndex = nColors;
+	}
 
 	const pal = paletteForPlot(plotType);
 	return {red: pal.red[cIndex], green: pal.green[cIndex], blue: pal.blue[cIndex]};

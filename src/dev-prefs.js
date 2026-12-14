@@ -248,5 +248,5 @@ export function applyDevEffects(effects, { view, host, setTracerParams, setBoatT
   if (host && host.setLadder) host.setLadder(effects.ladderLines);
   if (host && host.setPerf) host.setPerf(effects.perf);
   if (setPerfOverlayOn) setPerfOverlayOn(effects.perf);
-  if (host && host.command) host.command({ type: 'plot', plotType: effects.plotType, contrastExp: effects.contrastExp });
+  if (host && host.command) host.command({ type: 'plot', plotType: effects.plotType, contrastExp: effects.contrastExp, windPalette: effects.windPalette });
 }
