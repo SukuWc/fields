@@ -36,6 +36,7 @@ import { updatePenaltyGhosts } from './penalty-ghost.js';
 import { settingDefault } from './settings-registry.js';
 import { validateAutopilotGains } from './dev-config.js';
 import { BOAT_ACTIONS } from './bot-driver.js';
+import { CourseBot } from './course-bot.js';
 
 const perfNow = (typeof performance !== 'undefined' && performance.now) ? () => performance.now() : () => Date.now();
 
@@ -203,6 +204,7 @@ export class Sim {
     this.startSequence = null;
     this.raceResults = null;
     this.raceBots = [];
+    this.helmBots = new Map();
     // Scenario 19: virtual boundary (boundary.js) and its boat script.
     this.boundary = null;
     this.boundaryScript = null;
@@ -277,7 +279,31 @@ export class Sim {
   _boatCommand(c) {
     const boat = c.boatId != null ? this.players.find((p) => p.spawnId === c.boatId) : this.players[c.boat];
     const act = BOAT_ACTIONS[c.type];
-    if (boat && act) act(boat, c);
+    // Computer helm: the bot owns the boat, a human's other commands are
+    // dropped (botHelm itself still gets through, to hand the boat back).
+    if (boat && act && !(boat.botHelm && c.type !== 'botHelm')) act(boat, c);
+  }
+
+  // Computer helm (botHelm command): one CourseBot per boat whose botHelm is
+  // set, found by boat id, stepped after the scenario's own bots. A boat that
+  // is gone or switched back drops its bot; the boat's heading autopilot then
+  // simply keeps its last target.
+  _stepHelmBots(stepped) {
+    const bots = this.helmBots || (this.helmBots = new Map());
+    const live = new Set();
+    for (const b of this.players) {
+      if (!b.botHelm) continue;
+      live.add(b.boatId);
+      const have = bots.get(b.boatId);
+      // A bot that stopped (its autopilot was switched off under it) starts
+      // afresh with the autopilot engaged again.
+      if (!have || have.stopped) {
+        if (have) b.autopilot_enabled = true;
+        bots.set(b.boatId, new CourseBot(b, { sim: this }));
+      }
+    }
+    for (const id of [...bots.keys()]) if (!live.has(id)) bots.delete(id);
+    if (stepped) for (const bot of bots.values()) bot.step();
   }
 
   command(c) {
@@ -632,6 +658,8 @@ export class Sim {
     if (stepped) {
       for (const bot of this.raceBots) bot.step(raceClock, windFrom, racingBoats(players), !!results && results.isFinished(bot.boat), results ? results.entries.length : 1);
     }
+    // Computer helm (botHelm): the player's own boats sailed by a CourseBot.
+    this._stepHelmBots(stepped);
     // Live leaderboard for any course.
     if (course) {
       if (!this.leaderboard || this.leaderboard.course !== course) this.leaderboard = new Leaderboard(course, { startSequence: startSeq, results });

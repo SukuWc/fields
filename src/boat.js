@@ -320,6 +320,8 @@ export class Boat{
     this.power_direction = 0;
 
     this.autopilot_enabled = false;
+    // Computer helm (input_bot_helm): the Sim runs a CourseBot for this boat.
+    this.botHelm = false;
     // Autopilot holdoff (stepHelmHoldoff): helm seen this tick, helm
     // seen last tick, sim seconds since the release (null = no holdoff running).
     this.autopilot_holdoff_ms = AUTOPILOT_HOLDOFF_MS;
@@ -1030,6 +1032,8 @@ export class Boat{
       twa: this.twa, bv1: this.autopilot_heading_best_vmg_1, bv2: this.autopilot_heading_best_vmg_2,
       ra: this.rudderAngleShown(), mba: this.mainsail_boom_angle_actual, jba: this.jib_boom_angle_actual,
       ...(this.jibBackwinded ? { jib_backwinded: 1 } : {}),
+      // bh: 1 while a CourseBot sails this boat (computer helm, botHelm).
+      ...(this.botHelm ? { bh: 1 } : {}),
       ...(this.rudderForceLimited ? { rudder_limited: 1, rudder_cmd_deg: this.rudder_angle } : {}),
       mf: flapScale, jf: this.jibFlap, ph: flapPhase, f,
       ...readoutFields(this),
@@ -1260,6 +1264,20 @@ export class Boat{
   // Absolute autopilot target (−TWA, degrees). Used by the Camera-Follow
   // drag handle so the target can swing through head-to-wind and dead
   // downwind (unlike Up / Down, which stay on the current tack).
+  // Computer helm (sim.js runs a CourseBot for a boat with botHelm set).
+  // on: true / false, or anything else to toggle. Turning it on engages the
+  // heading autopilot the bot steers through; turning it off leaves the
+  // autopilot on its last target, so the boat keeps sailing until the human
+  // takes the helm.
+  input_bot_helm(on){
+    const next = on === true || on === false ? on : !this.botHelm;
+    if (next && !this.botHelm) {
+      this._cancelPenaltyTurn();
+      this.autopilot_enabled = true;
+    }
+    this.botHelm = next;
+  }
+
   input_autopilot_heading_set(aht){
     if (!Number.isFinite(aht)) return;
     this._cancelPenaltyTurn();
