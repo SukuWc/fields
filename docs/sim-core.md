@@ -1,6 +1,6 @@
 # sim-core: native sim core (Rust → WASM)
 
-Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1 #290: roles, ghost plan, fill, slide, teardown; 2b-2 #291: the refinement tree, restriction lists, stream sets, barriers, root edges; 2b-3: DMath ports, the fine energy kick, overlap sync, the edge velocity), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
+Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1 #290: roles, ghost plan, fill, slide, teardown; 2b-2 #291: the refinement tree, restriction lists, stream sets, barriers, root edges; 2b-3 #292: DMath ports, the fine energy kick, overlap sync, the edge velocity; 2b-4a: per-frame mask building), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
 
 ## What runs where
 
@@ -22,7 +22,8 @@ Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the gold
 | Teardown: replaced windows, `resetTracking`, dropped field windows, root rebuild | GC | explicit `free()` of the domain's lattice and AMR state (phase 2b-1) |
 | Refinement tree: `_maskAt`, `levelAt`, `_ownsWrite`; `setMask`'s leavers (restricted) and enterers (filled); `_restrictLeaving`; stream sets (`_syncStreamCells`, root `_rebuildInteriorCells`) and the kernel stream mask | JS | Rust (phase 2b-2) |
 | `DMath` `sin`, `cos`, `log`, `log2`, `pow`, `hypot` and JS's half-up `Math.round` | JS | ported to Rust (phase 2b-3), checked against JS on vectors; used by the edge velocity and the kick |
-| Mask building (`closeDiagonalContacts`, disk / curl masks), `domainTrack` placement, energy deposit / gust kernels | JS | JS (not ported; see Phase 2b-3) |
+| Per-frame mask building: disk floor (`buildClosedDiskMask`, `closeDiagonalContacts`), auto shell (`childShellFloor`), curl samples (`sampleRootCurl`, `sampleParentFluidCurl`), `stepCurlMask` (holds, growth, island seeding, erosion, `anchorDistance` / `trimOneLayer`, `fillEnclosed`), field island centroid and allow test, root field holds (`updateFieldHolds`) | JS | Rust (phase 2b-4a) |
+| `domainTrack` orchestration (`trackBoats`, `trackOne`, `placeChild`, `shiftToward`, `largestHeldCluster`, window open / replace / free), energy deposit / gust kernels | JS | JS (see Phase 2b-4a) |
 | Boats, rules, wind, race | JS | JS |
 
 With the wasm backend the root populations live in WASM memory, structure of arrays, one `Float64Array` per field (`f0..fSW`, the eight `*_in` buffers, `rho`, `ux`, `uy`, `curl`, plus `barrier` and the stream mask as bytes). Each root cell is a `ViewCell` (src/boltzmann.js): its fields are accessors that read and write those arrays at its index, and it has `SimulationCell`'s methods. So refinement, boats, snapshots and hashing read and write root cells exactly as before, and the root step runs in WASM with no copying.
@@ -63,6 +64,20 @@ ABI 4. `test/wasm-topology.test.mjs` adds restriction after the slides, three ov
 ABI 5. `test/wasm-topology.test.mjs` adds three overlapping disk windows with a nested level each: 300 random kicks per round, including fast cells so the cap fires, applied twice, then different flow per window and `_syncBoatOverlaps`, compared with the JS backend bit for bit (populations, macros, `forceApplies`, `capHits`), plus `setBoundaries` at several directions including one past the reduction range. Flipping the owner tie rule in `sync_pair` or miscounting caps makes it fail.
 
 Not ported in phase 2b: `domainTrack.js` (boat placement, window moves, field windows) and its mask builders (`closeDiagonalContacts`, `buildClosedDiskMask`, `stepCurlMask`), the energy deposit (`apply_energy` routing, `depositBilinear`) and the gust kernel. They run once per tick, or per deposit sample calling back into JS objects (window routing, the `accept` / `push` callbacks), so they need their own interface rather than a kernel swap; their share of a tick is not measured here. The DMath / `Math.round` ports they need are in place for that move.
+
+### Phase 2b-4a: per-frame mask building
+
+The 2b-3 profile put about 24% of a wasm tick in JS under `trackBoats`, almost all of it building masks. `sim-core/src/mask.rs` now does that work in one call per window and frame (`amr_sensor_mask`):
+
+- Boat windows (`installSensorMask`): the closed disk floor, the auto grading shell from the window's child (`childShellFloor`), the curl sample (root curl for level 1, the parent's fluid, non-rind curl for nested levels), then `stepCurlMask`: the holds, one grown layer, island seeding, one eroded layer, the cap trim (`anchorDistance` with JS's `Int16Array` stores), `closeDiagonalContacts` and `fillEnclosed`. The `allow` test (`_parentAllows`) reads the parent's mask as sim-core last classified it.
+- Field windows (`installFieldMask`): the curl centroid (`fieldCentroid`), the root curl, the empty floor and the boat-mask allow test (the boat windows go in the tree buffer).
+- `updateFieldHolds` over the whole root (`lat_field_holds`).
+
+Same loops, visiting order and sort comparators as JS. JS keeps the hold arrays (`_curlAbove`, `_curlBelow`, `_trackState`), so snapshots and hashes are unchanged. They are copied in and out with each call. The new mask goes through `setMask` as before. The call is only made when every window it reads is on sim-core and classified at its current origin; otherwise the JS functions run. `childShellFloor` uses integer math (`floor(f / 2) - 1` equals `floor(coarseX(f)) - cx0` for integer `f`).
+
+ABI 6. `test/wasm-tracking.test.mjs` runs `trackBoats` and `advance_frame` on the JS and WASM backends side by side for 70 frames, with three moving boats, vortex blobs (so nested levels, shells and field islands all occur), auto and fixed modes and resolution 0.5. After each frame it compares every window's rectangle, mask, holds, disk and cells, the root cells and the field holds. The test also checks that the sim-core path ran, that a nested level and a field island opened, and that changing the centroid offset or the shell radius test in `mask.rs` makes it fail.
+
+Still JS after 2b-4a: the `domainTrack` orchestration (placing, sliding, replacing and freeing windows, `largestHeldCluster`), the JS half of `_classifyNodesNative` / `_rebuildInteriorCells` / `_syncStreamCells` (turning index lists into cell arrays), and the energy deposit and gust kernels.
 
 ### Why the parity test is meaningful with AMR still on JS
 
