@@ -341,7 +341,7 @@ export function crossingLead(me, o) {
 // an upwind Rule 10 crossing (course-bot.js crossChoice). 'tack' tacks when
 // canTack(); 'duck' bears away at most DUCK_MAX_TWA_DEG, and tacks (if safe)
 // or slows down when that is not enough.
-export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false, planTwa = null, choice = null } = {}) {
+export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () => false, planTwa = null, choice = null, pathAim = null } = {}) {
   const o = threat.other;
   const rule = threat.rule;
   // Rule 18.2 (outside, in the zone): head up / slow down / round wide (her
@@ -375,8 +375,17 @@ export function avoidAction(me, threat, s, windFromDeg, { upwind, canTack = () =
     const mag = upwind ? PINCH_TWA_DEG : HEAD_UP_DOWNWIND_TWA_DEG;
     return { kind: rule === 'Rule 11' ? 'avoid-11' : 'avoid-12', twa: s * mag, aim, depower: threat.t <= SLOW_WITHIN_S, tack: false };
   }
-  // Rule 10 / 13 / both keep clear: pass behind her.
-  const aim = sternPoint(o);
+  // Rule 10 / 13 / both keep clear: pass behind her. pathAim (course-bot.js):
+  // a point on the first leg of her planned path when that path wraps this
+  // boat's meeting circle (bot-path.js: her swept circle along her track at
+  // our arrival time), so the duck and the drawn path are one meeting model;
+  // otherwise (or when it ducks less deep) her stern point as it is now.
+  // Never a shallower duck than her stern point gives: the deeper of the two.
+  let aim = sternPoint(o);
+  if (pathAim && Number.isFinite(pathAim.x) && Number.isFinite(pathAim.y)) {
+    const depth = (q) => { const b = twaToward(p, q, windFromDeg); return s * b > 0 ? Math.abs(b) : 180; };
+    if (depth(pathAim) > depth(aim)) aim = pathAim;
+  }
   let beta = twaToward(p, aim, windFromDeg);
   if (upwind && choice === 'tack' && canTack()) return { kind: 'avoid-10-tack', twa: -s * 50, aim, depower: false, tack: true };
   // (A duck still tacks when ducking would need more than DUCK_MAX_TWA_DEG.)
