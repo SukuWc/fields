@@ -9,7 +9,7 @@
 export const FIELDS = ['f0', 'fN', 'fS', 'fE', 'fW', 'fNE', 'fSE', 'fNW', 'fSW',
   'fN_in', 'fS_in', 'fE_in', 'fW_in', 'fNE_in', 'fSE_in', 'fNW_in', 'fSW_in',
   'rho', 'ux', 'uy', 'curl'];
-export const SIM_CORE_ABI = 2;
+export const SIM_CORE_ABI = 3;
 export const KERNELS = { ref: 0, fused: 1 };
 
 /**
@@ -102,6 +102,11 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
       if (freeing) freeing.unregister(this);
       ex.lat_free(this.ptr);
       this.ptr = 0;
+      // A freed lattice's memory is reused by the next allocation. Views over
+      // it would write into that lattice; empty views read undefined instead.
+      this.v = FIELDS.map(() => new Float64Array(0));
+      this.barrier = new Uint8Array(0);
+      this.mask = new Uint8Array(0);
     }
   }
 
@@ -139,6 +144,42 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
     restore(dom) { ex.amr_restore(this.ptr, dom.ptr); }
     interp(dom, alpha) { ex.amr_interp(this.ptr, dom.ptr, alpha); }
     restrict(n, dom, par, scale) { ex.amr_restrict(this.ptr, n, dom.ptr, par.ptr, scale); }
+    // Phase 2b (sim-core/src/topo.rs). classify: _classifyNodes plus the
+    // ghost plan; the returned views are valid until the next sim-core call.
+    classify(cx0, cy0, cx1, cy1, mask, w, h, pw, ph) {
+      if (mask) {
+        const p = ex.amr_mask_buf(this.ptr, mask.length);
+        refresh();
+        new Uint8Array(memory.buffer, p, mask.length).set(mask);
+      }
+      const ng = ex.amr_classify(this.ptr, cx0, cy0, cx1, cy1, mask ? 1 : 0, w, h, pw, ph);
+      refresh();
+      this.ghosts = ng;
+      const nf = ex.amr_nfluid(this.ptr);
+      const gw = cx1 - cx0 + 2;
+      const gh = cy1 - cy0 + 2;
+      return {
+        ghost: new Uint32Array(memory.buffer, ex.amr_ghost_ptr(this.ptr), ng),
+        fluid: new Uint32Array(memory.buffer, ex.amr_fluid_ptr(this.ptr), nf),
+        role: new Uint8Array(memory.buffer, ex.amr_role_ptr(this.ptr), w * h),
+        solid: new Uint8Array(memory.buffer, ex.amr_solid_ptr(this.ptr), gw * gh),
+      };
+    }
+    fillAll(dom, par, scale, cx0, cy0, cx1, cy1, pw, ph) {
+      ex.amr_fill_all(dom.ptr, par.ptr, scale, cx0, cy0, cx1, cy1, pw, ph);
+    }
+    // Fill the listed fine cells (row-major indices) from the parent.
+    fillList(cells, dom, par, scale, cx0, cy0, pw, ph) {
+      const n = cells.length;
+      if (!n) return;
+      const p = ex.amr_list_buf(this.ptr, n);
+      refresh();
+      new Uint32Array(memory.buffer, p, n).set(cells);
+      ex.amr_fill_list(this.ptr, n, dom.ptr, par.ptr, scale, cx0, cy0, pw, ph);
+    }
+    slide(dom, par, scale, di, dj, cx0, cy0, pw, ph) {
+      ex.amr_slide(dom.ptr, par.ptr, scale, di, dj, cx0, cy0, pw, ph);
+    }
     free() {
       if (!this.ptr) return;
       if (amrFreeing) amrFreeing.unregister(this);

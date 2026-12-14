@@ -1,6 +1,6 @@
 # sim-core: native sim core (Rust → WASM)
 
-Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust and phase 2a moves the refinement-domain hot path**, compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
+Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1: roles, ghost plan, fill, slide, teardown), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
 
 ## What runs where
 
@@ -10,18 +10,33 @@ Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the gold
 | Root curl (`computeCurl`) | JS | Rust |
 | Root boundaries (`setBoundaries`), energy injection, sampling | JS | JS, through view cells |
 | Refinement domains: collide/stream of every level, curl | JS | Rust (phase 2a), same kernels as the root |
-| Ghost injection along the interface (`injectFromCoarse`: f_neq decomposition, Eq. 34 copy, bilinear centre, Eq. 38/39 cubic, Eq. 29 write) | JS | Rust (phase 2a), from a per-domain plan |
+| Ghost injection along the interface (`injectFromCoarse`: f_neq decomposition, Eq. 34 copy, bilinear centre, Eq. 38/39 cubic, Eq. 29 write) | JS | Rust (phase 2a), from a per-domain plan that Rust builds (phase 2b-1) |
 | Ghost t-state snapshot, restore and t+½ interpolation (`saveCoarseBoundary`, §3.5) | JS | Rust (phase 2a) |
 | Restriction (`averageToCoarse`: Eq. 33 average, moment strip, Eq. 30 write) | JS | Rust (phase 2a); JS lists the cells a domain masks and owns |
 | Barrier refresh after a move, same-level overlap sync (`syncPair`) | JS | JS on the typed arrays (no accessors) |
-| Domain topology: create, move/slide, masks, node roles, ghost locations, teardown, `domainTrack`; the new strip filled after a slide; energy injection | JS | JS, through view cells (phase 2b) |
+| Node roles, dilated mask, ghost locations, fluid list (`_buildSolid`, `_squareInside`, `_onH/VBoundary`, `_classifyNodes`) and the ghost plan | JS | Rust (phase 2b-1); JS turns the index lists into its cell arrays |
+| Domain create (initial fill from the parent), slide (storage shift + fill of the uncovered strip), cells a new mask brings in | JS | Rust (phase 2b-1) |
+| Teardown: replaced windows, `resetTracking`, dropped field windows, root rebuild | GC | explicit `free()` of the domain's lattice and AMR state (phase 2b-1) |
+| Mask building (`closeDiagonalContacts`, disk / curl masks), `setMask` bookkeeping, stream-cell sync, `domainTrack`, energy / gust injection, root `setBoundaries` | JS | JS, through view cells (rest of phase 2b) |
 | Boats, rules, wind, race | JS | JS |
 
 With the wasm backend the root populations live in WASM memory, structure of arrays, one `Float64Array` per field (`f0..fSW`, the eight `*_in` buffers, `rho`, `ux`, `uy`, `curl`, plus `barrier` and the stream mask as bytes). Each root cell is a `ViewCell` (src/boltzmann.js): its fields are accessors that read and write those arrays at its index, and it has `SimulationCell`'s methods. So refinement, boats, snapshots and hashing read and write root cells exactly as before, and the root step runs in WASM with no copying.
 
 ### Phase 2a: refinement domains
 
-With the wasm backend every refinement domain gets a sim-core lattice and its cells are view cells too. JS keeps the topology: masks, node roles, ghost locations, domain moves and `domainTrack`. After each `_classifyNodes` it uploads that topology as a **ghost plan**, one entry per ghost mirroring `_injectGhostCell(parent, fi, fj, true)`: the ghost index, the case (Eq. 34 copy, bilinear cell centre, or cubic along the interface), the parent sample indices (Math.round and clamping done in JS, so they are the same numbers), the Eq. 38/39 interface flags, and the bilinear weights. It also uploads the node roles. Each step, `injectFromCoarse`, `saveCoarseBoundary`, `_restoreGhostFromSnapshot`, `_interpolateGhostCells`, the domain collide/stream and `averageToCoarse` call sim-core (`sim-core/src/amr.rs`). They keep the JS operand order, including the JS `x + 0` terms in the cubic, which turn −0 into +0. The JS method names and signatures are unchanged, so callers (domainTrack, AMR following boats, sampling) are not touched.
+With the wasm backend every refinement domain gets a sim-core lattice and its cells are view cells too. In phase 2a JS kept the topology (masks, node roles, ghost locations, domain moves, `domainTrack`) and after each `_classifyNodes` uploaded it as a **ghost plan**, one entry per ghost mirroring `_injectGhostCell(parent, fi, fj, true)`: the ghost index, the case (Eq. 34 copy, bilinear cell centre, or cubic along the interface), the parent sample indices (Math.round and clamping done in JS, so they are the same numbers), the Eq. 38/39 interface flags, and the bilinear weights. It also uploaded the node roles; since phase 2b-1 Rust builds both (below). Each step, `injectFromCoarse`, `saveCoarseBoundary`, `_restoreGhostFromSnapshot`, `_interpolateGhostCells`, the domain collide/stream and `averageToCoarse` call sim-core (`sim-core/src/amr.rs`). They keep the JS operand order, including the JS `x + 0` terms in the cubic, which turn −0 into +0. The JS method names and signatures are unchanged, so callers (domainTrack, AMR following boats, sampling) are not touched.
+
+### Phase 2b-1: topology, fill, slide, teardown
+
+`sim-core/src/topo.rs` takes the per-layout work that the 2a profile showed next to the kernel (about 14% of the wasm run in `_classifyNodes`, `_squareInside`, `_buildSolid`, `_solidAt`, the boundary tests and the plan build, plus the JS fills behind `_decomposeNode` / `_writeDecomposed`):
+
+- `amr_classify`: JS passes the window corners, its mask (or none for the full rectangle) and the parent size. Rust dilates the mask (`_buildSolid`), classifies every fine node exactly like `_classifyNodes` and writes the ghost plan of 2a straight into the domain's AMR state, so nothing is uploaded. JS reads back the roles, the dilated mask and the ghost / fluid index lists and builds the same `_role`, `_solid`, `fluidCells`, `ghostCells` and `_ghostLoc` as before, so code that reads them (stream cells, `syncPair`, painting, tests) is unchanged.
+- `amr_fill_all`: the constructor's fill, `_injectGhostCell(parent, fi, fj)` off the interface for every node (every in-range parent sample counts in the cubic). It reuses 2a's bit-exact injection with a plan entry built on the fly.
+- `amr_slide`: `_slideAndRebuild`'s `new[fi] = old[fi + di]` for the populations and ρ, u (what `_packCell` carried), as row `copy_within`s ordered so no source is overwritten first, then the same off-interface fill for the uncovered strip at the new origin. Barrier bytes are not moved: `_refreshBarriers` rewrites every node right after, as it did in JS.
+- `amr_fill_list`: `setMask`'s enterers (`_injectCoarseCell`), after the leavers are restricted, as in JS.
+- `RefinementDomain.free()` releases the domain's lattice and AMR state (and its children's) at teardown: a replaced window (`replaceDomain`), every window on `resetTracking`, a field window that `trackBoats` drops for good (a boat's own window is kept while she is untracked), and the old windows when the root is rebuilt (`setResolution`). A freed lattice's views are emptied, so a stale reference reads `undefined` instead of writing into memory the next allocation reuses. The FinalizationRegistry stays as the backstop.
+
+The ABI is 3. `test/wasm-topology.test.mjs` compares a JS and a WASM root side by side on noisy sheared flow with barriers: the constructor fill, noisy masks with holes and diagonal contacts, a disk, a nested level, slides in eight directions of level 1 (carrying level 2) and of level 2 on its own, and an injection on new parent flow; every cell (populations, ρ, u, barrier) must match with `Object.is`, and so must the roles, ghost locations, fluid / stream lists and the dilated mask. It also checks the frees. `cargo test` covers classify on a rectangle, an empty mask and a single cell.
 
 ### Why the parity test is meaningful with AMR still on JS
 

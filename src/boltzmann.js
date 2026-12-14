@@ -847,7 +847,9 @@ export class RefinementDomain {
 
 		// Propagate barrier flags from the parent grid into fine cells.
 		// A fine cell is a barrier if any parent cell it overlaps is a barrier.
-		for (let fj = 1; fj < this.height - 1; fj++) {
+		const native = !!(this._amr && parent._lat);
+		if (native) this._refreshBarriersLattice(parent, 1);
+		else for (let fj = 1; fj < this.height - 1; fj++) {
 			for (let fi = 1; fi < this.width - 1; fi++) {
 				const cx = (cx0 - 1) + fi * 0.5;
 				const cy = (cy0 - 1) + fj * 0.5;
@@ -872,9 +874,14 @@ export class RefinementDomain {
 		// non-eq rescaling as ghost injection (Eq. 29). This ensures the fine grid starts
 		// consistent with the coarse flow state, preventing shockwaves when a domain is
 		// created or moved to a new position.
-		for (let fj = 0; fj < this.height; fj++) {
-			for (let fi = 0; fi < this.width; fi++) {
-				this._injectGhostCell(parent, fi, fj);
+		if (native) {
+			this._amr.fillAll(this._lat, parent._lat, this.omega_c / (2 * this.omega_f),
+				cx0, cy0, cx1, cy1, parent.width, parent.height);
+		} else {
+			for (let fj = 0; fj < this.height; fj++) {
+				for (let fi = 0; fi < this.width; fi++) {
+					this._injectGhostCell(parent, fi, fj);
+				}
 			}
 		}
 
@@ -1402,8 +1409,11 @@ export class RefinementDomain {
 		const box = normalizeDomainBox(cx0, cy0, cx1, cy1);
 		if (!box || !Number.isInteger(index) || index < 0) return null;
 		const domain = new RefinementDomain(this, box.cx0, box.cy0, box.cx1, box.cy1);
+		const old = index < this.domains.length ? this.domains[index] : null;
 		if (index < this.domains.length) this.domains[index] = domain;
 		else this.domains.push(domain);
+		// The replaced window is gone: release its sim-core memory now.
+		if (old && !this.domains.includes(old)) old.free();
 		this._rebuildInteriorCells();
 		return domain;
 	}
@@ -1515,16 +1525,17 @@ export class RefinementDomain {
 	}
 
 	// _setBarrierFromParent over every node, on the sim-core barrier bytes.
-	_refreshBarriersLattice(parent) {
+	// `margin` 1 skips the outer ring (the constructor leaves it clear).
+	_refreshBarriersLattice(parent, margin = 0) {
 		const pb = parent._lat.barrier;
 		const b = this._lat.barrier;
 		const W = parent.width;
 		const H = parent.height;
-		for (let fj = 0; fj < this.height; fj++) {
+		for (let fj = margin; fj < this.height - margin; fj++) {
 			const cy = this.coarseY(fj);
 			const by0 = Math.max(0, Math.floor(cy));
 			const by1 = Math.min(H - 1, Math.ceil(cy));
-			for (let fi = 0; fi < this.width; fi++) {
+			for (let fi = margin; fi < this.width - margin; fi++) {
 				const cx = this.coarseX(fi);
 				const bx0 = Math.max(0, Math.floor(cx));
 				const bx1 = Math.min(W - 1, Math.ceil(cx));
@@ -1544,8 +1555,9 @@ export class RefinementDomain {
 	_slideAndRebuild(parent, rootDx, rootDy, moveOrigin) {
 		const di = this._indexDelta(rootDx);
 		const dj = this._indexDelta(rootDy);
-		const snap = new Array(this.cells.length);
-		for (let k = 0; k < this.cells.length; k++) snap[k] = this._packCell(this.cells[k]);
+		const native = !!(this._amr && parent._lat);
+		const snap = native ? null : new Array(this.cells.length);
+		if (!native) for (let k = 0; k < this.cells.length; k++) snap[k] = this._packCell(this.cells[k]);
 
 		if (moveOrigin) {
 			const parentCell = (parent instanceof RefinementDomain) ? parent.dx : 1;
@@ -1556,7 +1568,12 @@ export class RefinementDomain {
 		}
 		this._syncRootOrigin(parent);
 
-		for (let fj = 0; fj < this.height; fj++) {
+		// sim-core: the same shift and parent fill in one call. Barrier bytes
+		// are left to _refreshBarriers below, which rewrites every node.
+		if (native) {
+			this._amr.slide(this._lat, parent._lat, this.omega_c / (2 * this.omega_f),
+				di, dj, this.cx0, this.cy0, parent.width, parent.height);
+		} else for (let fj = 0; fj < this.height; fj++) {
 			for (let fi = 0; fi < this.width; fi++) {
 				const si = fi + di;
 				const sj = fj + dj;
@@ -1778,7 +1795,8 @@ export class RefinementDomain {
 			}
 		}
 		this.mask = new Uint8Array(next);
-		for (let i = 0; i < entered.length; i++) {
+		if (this._amr && parent._lat) this._fillEnteredNative(parent, entered);
+		else for (let i = 0; i < entered.length; i++) {
 			this._injectCoarseCell(parent, entered[i].cx, entered[i].cy);
 		}
 		this._refreshBarriers(parent);
@@ -1788,6 +1806,24 @@ export class RefinementDomain {
 		// The parent stream set depends on this mask. A disk that replaces the
 		// full rectangle has to put those nodes back into the parent's collide.
 		if (parent && parent._rebuildInteriorCells) parent._rebuildInteriorCells();
+	}
+
+	// _injectCoarseCell for every enterer, as one sim-core fill list.
+	_fillEnteredNative(parent, entered) {
+		const cells = [];
+		for (let i = 0; i < entered.length; i++) {
+			const fi0 = fineIndex(this.cx0, entered[i].cx);
+			const fj0 = fineIndex(this.cy0, entered[i].cy);
+			for (let dj = 0; dj <= 1; dj++) {
+				for (let di = 0; di <= 1; di++) {
+					const fi = fi0 + di;
+					const fj = fj0 + dj;
+					if (fi >= 0 && fj >= 0 && fi < this.width && fj < this.height) cells.push(fi + fj * this.width);
+				}
+			}
+		}
+		this._amr.fillList(cells, this._lat, parent._lat, this.omega_c / (2 * this.omega_f),
+			this.cx0, this.cy0, parent.width, parent.height);
 	}
 
 	_injectCoarseCell(parent, cx, cy) {
@@ -1867,6 +1903,8 @@ export class RefinementDomain {
 	// two runs meet (ROLE_CORNER, Eq. 34). Both-half nodes are cell centers
 	// and are never ghosts — Fig. 9 forbids a node off a straight interface.
 	_classifyNodes() {
+		const parent = this.parent;
+		if (this._amr && parent && parent._lat) { this._classifyNodesNative(parent); return; }
 		this._buildSolid();
 		const w = this.width;
 		const h = this.height;
@@ -1951,6 +1989,47 @@ export class RefinementDomain {
 			}
 		}
 		this.streamCells = deep.size ? fluid.filter(cell => !deep.has(cell)) : fluid;
+	}
+
+	// _classifyNodes on sim-core (topo.rs), which also builds the ghost plan
+	// that _amrBuildPlan used to upload. JS keeps the same state: roles, the
+	// dilated mask, fluid / ghost cell arrays and ghost locations.
+	_classifyNodesNative(parent) {
+		const w = this.width;
+		const t = this._amr.classify(this.cx0, this.cy0, this.cx1, this.cy1, this.mask,
+			w, this.height, parent.width, parent.height);
+		const cells = this.cells;
+		const nf = t.fluid.length;
+		const ng = t.ghost.length;
+		const fluid = new Array(nf);
+		for (let i = 0; i < nf; i++) fluid[i] = cells[t.fluid[i]];
+		const ghosts = new Array(ng);
+		const locs = new Array(ng);
+		for (let i = 0; i < ng; i++) {
+			const k = t.ghost[i];
+			const fj = (k / w) | 0;
+			ghosts[i] = cells[k];
+			locs[i] = { fi: k - fj * w, fj };
+		}
+		this._role = new Uint8Array(t.role);
+		this._solid = { x0: this.cx0 - 1, y0: this.cy0 - 1, gw: this.cx1 - this.cx0 + 2, solid: new Uint8Array(t.solid) };
+		this.fluidCells = fluid;
+		this.ghostCells = ghosts;
+		this._ghostLoc = locs;
+		this.ghostSnapshot = new Float64Array(ng * 12);
+		this._amrLoc = locs;
+		this._amrX = this.cx0;
+		this._amrY = this.cy0;
+		this._syncStreamCells();
+	}
+
+	// Release this window's sim-core memory (and its children's) now rather
+	// than at garbage collection. The domain must not be stepped afterwards.
+	free() {
+		for (const child of this.domains) child.free();
+		if (this._amr) { this._amr.free(); this._amr = null; }
+		if (this._lat) this._lat.free();
+		this._freed = true;
 	}
 
 	_isFluid(fi, fj) {
@@ -2427,7 +2506,9 @@ export class Boltzmann {
 		this.height = Math.max(8, Math.round(this.worldHeight * resolution));
 
 		// Fine refinement domains (multi-domain AMR, Lagrava §3.5).
-		// Add domains via addDomain(cx0, cy0, cx1, cy1).
+		// Add domains via addDomain(cx0, cy0, cx1, cy1). A rebuild drops the
+		// old ones, which point at the old root: free their sim-core memory.
+		if (this.domains) for (const d of this.domains) d.free();
 		this.domains = [];
 
 		// Allocate root grid cells (views over a sim-core lattice when a
@@ -2592,8 +2673,11 @@ export class Boltzmann {
 		const box = normalizeDomainBox(cx0, cy0, cx1, cy1);
 		if (!box || !Number.isInteger(index) || index < 0) return null;
 		const domain = new RefinementDomain(this, box.cx0, box.cy0, box.cx1, box.cy1);
+		const old = index < this.domains.length ? this.domains[index] : null;
 		if (index < this.domains.length) this.domains[index] = domain;
 		else this.domains.push(domain);
+		// The replaced window is gone: release its sim-core memory now.
+		if (old && !this.domains.includes(old)) old.free();
 		this._rebuildInteriorCells();
 		return domain;
 	}
