@@ -6,3 +6,8 @@ dist-server
 dist-app
 node_modules
 ab-bench-results
+
+# sim-core build output (npm run build:wasm)
+sim-core/target
+sim-core/pkg
+public/sim_core.wasm*

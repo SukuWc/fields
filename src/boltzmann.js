@@ -1,4 +1,5 @@
 import { DMath } from './det-math.js';
+import { getRootBackend } from './sim-backend.js';
 import { DEFAULT_MAX_LEVEL, DEFAULT_BOAT_REFINE_RADIUS } from './sim-modes.js';
 
 // No DOM here: plot type and contrast come from the client's FieldPainter
@@ -309,6 +310,38 @@ class SimulationCell {
 		}
 	}
 }
+
+
+
+// A root cell whose state lives in a sim-core lattice (SIM_BACKEND=wasm,
+// src/sim-core-wasm.js): every field is a typed-array view at index k, so
+// the root step runs in WASM while refinement, boats and snapshots keep
+// using cell.f0, cell.barrier, ... unchanged. Methods are SimulationCell's.
+class ViewCell {
+	constructor(L, k) {
+		this.L = L;
+		this.k = k;
+		this.nbN = null; this.nbS = null; this.nbE = null; this.nbW = null;
+		this.nbNE = null; this.nbNW = null; this.nbSE = null; this.nbSW = null;
+	}
+}
+for (const name of Object.getOwnPropertyNames(SimulationCell.prototype)) {
+	if (name !== 'constructor') ViewCell.prototype[name] = SimulationCell.prototype[name];
+}
+['f0', 'fN', 'fS', 'fE', 'fW', 'fNE', 'fSE', 'fNW', 'fSW',
+	'fN_in', 'fS_in', 'fE_in', 'fW_in', 'fNE_in', 'fSE_in', 'fNW_in', 'fSW_in',
+	'rho', 'ux', 'uy', 'curl'].forEach((name, i) => {
+	Object.defineProperty(ViewCell.prototype, name, {
+		get() { return this.L.v[i][this.k]; },
+		set(x) { this.L.v[i][this.k] = x; },
+		enumerable: true,
+	});
+});
+Object.defineProperty(ViewCell.prototype, 'barrier', {
+	get() { return this.L.barrier[this.k] !== 0; },
+	set(x) { this.L.barrier[this.k] = x ? 1 : 0; },
+	enumerable: true,
+});
 
 
 
@@ -2009,6 +2042,9 @@ export class Boltzmann {
 	constructor(width, height, resolution, direction, speed, painter) {
 
 		this.painter = painter;
+		// Root lattice backend (src/sim-backend.js): null = JS cells.
+		this.rootBackend = getRootBackend();
+		this._lat = null;
 		// Fine-grid kicks that the 0.32 speed cap scaled down, and the kicks it saw.
 		this.capHits = 0;
 		this.forceApplies = 0;
@@ -2143,11 +2179,15 @@ export class Boltzmann {
 		// Add domains via addDomain(cx0, cy0, cx1, cy1).
 		this.domains = [];
 
-		// Allocate root grid cells
+		// Allocate root grid cells (views over a sim-core lattice when a
+		// native backend is installed).
+		if (this._lat) { this._lat.free(); this._lat = null; }
+		if (this.rootBackend) this._lat = this.rootBackend.createRootLattice(this.width, this.height);
 		this.cells = new Array(this.width * this.height);
 		for (var y = 0; y < this.height; y++) {
 			for (var x = 0; x < this.width; x++) {
-				this.cells[x + y * this.width] = new SimulationCell();
+				const k = x + y * this.width;
+				this.cells[k] = this._lat ? new ViewCell(this._lat, k) : new SimulationCell();
 			}
 		}
 
@@ -2460,7 +2500,7 @@ export class Boltzmann {
 		// Deep covered nodes are absent. The overlap ring collides from the
 		// previous restriction and streams outward; averageToCoarse then
 		// replaces that ring from the fine grid.
-		this.collideAndStream(this.streamCells, omega_c);
+		if (!this._lat || !this._lat.step(this.streamCells, omega_c)) this.collideAndStream(this.streamCells, omega_c);
 		this.setBoundaries();
 
 		if (this._lvlUpdTick) this._lvlUpdTick[0] = (this._lvlUpdTick[0] || 0) + this.streamCells.length;
@@ -2732,7 +2772,8 @@ export class Boltzmann {
 				for (let x = 1; x < w - 1; x++) cells[x + y * w].calculate_curl();
 			}
 		};
-		curlGrid(this.cells, this.width, this.height);
+		if (this._lat) this._lat.curl();
+		else curlGrid(this.cells, this.width, this.height);
 		const walk = (ds) => {
 			for (const d of ds) {
 				curlGrid(d.cells, d.width, d.height);
