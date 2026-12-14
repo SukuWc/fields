@@ -83,7 +83,7 @@ import { setupTouchControls } from './touch-controls.js';
 import { scenarioChatLines } from './scenario-chat.js';
 import { setupStartAudio } from './start-audio.js';
 import { setupGamepad } from './gamepad.js';
-import { setupInputMap } from './input-map.js';
+import { setupInputMap, createBotHelmSync } from './input-map.js';
 import { setupPinchZoom } from './pinch-zoom.js';
 import { setupWheelZoom } from './wheel-zoom.js';
 import { setupChat } from './chat-panel.js';
@@ -358,7 +358,7 @@ function startClient() {
   setupTouchControls();
   setupGamepad();
   // Preferences tab → Input mapping: which boat the keyboard and each pad drive.
-  setupInputMap();
+  const inputMapUi = setupInputMap();
   // After the WebGL canvas exists (#sim_canvas): two-finger pinch zooms the client camera.
   setupPinchZoom(view);
   // Mouse wheel / trackpad scroll over the race view zooms; panels still scroll.
@@ -510,8 +510,11 @@ function startClient() {
     const m = boatStatusChatMessage(ev, lastFrame && lastFrame.state, lastFrame && (lastFrame.statics || host.statics));
     if (m) chat.addRule(m);
   });
+  // Bot column of Input mapping: keep each boat's computer helm in step with its box.
+  const syncBotHelm = createBotHelmSync(host, inputMapUi);
   host.onFrame((frame) => {
     lastFrame = frame;
+    if (frame.state) syncBotHelm(frame.state.boats, host.kind === 'remote' ? ownBoatIds : null);
     devMode = frame.devMode;
     // In a remote room with an own boat, follow that one.
     // With two own boats the camera sits at the midpoint of the two.

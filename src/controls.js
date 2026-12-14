@@ -186,9 +186,13 @@ export function heldCommands() {
 //             arrows / Space / Enter / Q E / X, for that boat; W / S zoom)
 //   pads[i]:  'boat1' / 'boat2' for gamepad i + 1 (defaults: pad 1 → boat 1,
 //             pad 2 → boat 2)
+// 'none' (keyboard or a pad) drives no boat when two are bound: the boat is
+// sailed by the other device or by the computer helm. input-map.js builds
+// this from the per-boat table (one row per boat: Keyboard / Gamepad 1 /
+// Gamepad 2 / Bot).
 // With one boat bound, every device drives it; with none (spectating), none.
-export const KEYBOARD_TARGETS = ['split', 'boat1', 'boat2'];
-export const PAD_TARGETS = ['boat1', 'boat2'];
+export const KEYBOARD_TARGETS = ['split', 'boat1', 'boat2', 'none'];
+export const PAD_TARGETS = ['boat1', 'boat2', 'none'];
 export const MAX_PADS = 2;
 export const DEFAULT_INPUT_MAP = Object.freeze({ keyboard: 'split', pads: Object.freeze(['boat1', 'boat2']) });
 
@@ -203,6 +207,7 @@ export function normalizeInputMap(m) {
 export function targetBoat(target, boats) {
   if (!(boats >= 1)) return -1;
   if (boats === 1) return 0;
+  if (target === 'none') return -1;
   return target === 'boat2' ? 1 : 0;
 }
 
@@ -304,6 +309,7 @@ export function keyBindings(boats, keyboard = 'split') {
   if (!split) {
     // One full layout for one boat: arrows, Space, Enter, Q / E, X.
     const b = targetBoat(keyboard, boats);
+    if (b < 0) return list;
     P(37, 39, { type: "helm", boat: b, dir: -1 });
     P(39, 37, { type: "helm", boat: b, dir: +1 });
     P(40, 38, { type: "headingTarget", boat: b, dir: +1 });
