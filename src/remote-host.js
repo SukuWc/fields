@@ -60,6 +60,7 @@
 // WIRE_VERSION 2 is a clean break with the old one-byte colour stream.
 import { plainView } from './host-protocol.js';
 import { FieldPainter } from './fieldPainter.js';
+import { setWindPalette } from './boltzmann.js';
 import { decodeFieldText } from './field-codec.js';
 import {
   decodeWire,
@@ -673,6 +674,7 @@ export class RemoteHost {
       // Remote paint is speed only; contrast is applied client-side.
       if (Number.isFinite(c.plotType)) this._field.plotType = c.plotType;
       if ('contrastExp' in c) this._field.contrastExp = Number(c.contrastExp);
+      if (c.windPalette) setWindPalette(c.windPalette);   // Dev TOML wind palette, this page only
       if (this.lastField && this.lastField.kind === 'vec' && this.fieldPaint && this._painter) {
         this._painter.paintGrids(this.lastField, this._field.contrastExp);
       }

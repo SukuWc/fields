@@ -2,7 +2,7 @@
 // texture the renderer shows. The engine (boltzmann.js) has no DOM or three.js
 // dependency; it only calls painter.resize(bm) after a rebuild and
 // painter.paint(bm) after a lattice step.
-import { ROLE_FLUID, PALETTE } from './boltzmann.js';
+import { ROLE_FLUID, PALETTE, paletteForPlot, windSpeedIndex } from './boltzmann.js';
 import { VECTOR_KIND, VECTOR_BARRIER, VECTOR_HIDDEN, speedByteToColorIndex } from './vector-field.js';
 
 // Default plot options when no getter is given (tests, the old dom-stub
@@ -97,8 +97,10 @@ export class FieldPainter {
     const tex = this.texture;
     if (!tex.image || !tex.image.data) return;
     this._width = msg.rootW;
-    const { red, green, blue, nColors } = PALETTE;
     const vec = msg.kind === VECTOR_KIND;
+    // Vector stream is always the speed plot; legacy grids carry their plot.
+    const { red, green, blue, nColors } = paletteForPlot(vec ? 3 : msg.plotType);
+    const speedPlot = vec || msg.plotType === 3;
     for (const g of msg.grids) {
       const v = vec ? g.speed : g.values;
       if (!v) continue;
@@ -109,7 +111,9 @@ export class FieldPainter {
           if (hidden) continue;
           const barrier = vec ? b === VECTOR_BARRIER : b === FIELD_BARRIER;
           if (barrier) { this.colorSquare(g.x0 + i * g.dx, g.y0 + j * g.dx, g.dx, 0, 0, 0); continue; }
-          const c = vec ? speedByteToColorIndex(b, contrastExp, nColors) : byteToColorIndex(b);
+          let c = vec ? speedByteToColorIndex(b, contrastExp, nColors) : byteToColorIndex(b);
+          // Dev TOML wind_speed_scale / wind_speed_offset (speed plot only).
+          if (speedPlot && c !== null) c = windSpeedIndex(c);
           this.colorSquare(g.x0 + i * g.dx, g.y0 + j * g.dx, g.dx, red[c], green[c], blue[c]);
         }
       }

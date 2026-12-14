@@ -8,7 +8,7 @@
 
 ## Roadmap
 
-Last updated: 2026-12-13
+Last updated: 2026-12-14
 
 ### 1. Stabilize
 - [x] Fix scenario 1 crash (out-of-bounds read in `get_field_velocity`): [#2](https://github.com/SukuWc/fields/pull/2)
@@ -19,7 +19,7 @@ Last updated: 2026-12-13
 - [x] Guide and hull lines no longer vanish as the camera follows the boat: [#22](https://github.com/SukuWc/fields/pull/22)
 - [x] Firefox keeps `?devmode=1` (and other URL settings) across reload: [#25](https://github.com/SukuWc/fields/pull/25)
 - [ ] Robust fluid perf test: `performance.now()`, warm-up, median, opt-in ms limit, and a machine-independent cap of about 4500 ghost injections per step (the 12 ms "scenario 0 step stays cheap" check has failed since [#9](https://github.com/SukuWc/fields/pull/9))
-- [ ] Native sim core, phase 0: golden full-race fixture (4 boats, 1500 ticks, hashes every 30 ticks) re-simulated in `npm test`, `npm run golden:regen`, and an A/B bench (`npm run bench:ab -- --ref A --ref B`, worktrees, interleaved runs, hash gate, bootstrap CI and Mann-Whitney; see [docs/ab-bench.md](docs/ab-bench.md))
+- [x] Native sim core, phase 0: golden full-race fixture (4 boats, 1500 ticks, hashes every 30 ticks) re-simulated in `npm test`, `npm run golden:regen`, and an A/B bench (`npm run bench:ab -- --ref A --ref B`, worktrees, interleaved runs, hash gate, bootstrap CI and Mann-Whitney; see [docs/ab-bench.md](docs/ab-bench.md))
 - [ ] Faster coarse-to-fine ghost injection: decompose each coarse cell once, reuse scratch buffers, read populations by index (about 77% of the step after [#9](https://github.com/SukuWc/fields/pull/9), which took scenario 0 from about 4.5 ms to about 18 ms per step) (partial: [#32](https://github.com/SukuWc/fields/pull/32) caches coarse-cell decomposition once per inject pass; still open: reuse scratch buffers, read populations by index)
 - [ ] Fluid steps fit the 16 ms frame budget again (about 36 ms per frame now at 2 steps per frame) (partial: [#86](https://github.com/SukuWc/fields/pull/86) brings one-boat ticks to about 10.6 ms on 2f and 6 ms on 4f at the new refinement default)
 - [x] Simulation resolution setting (Default / x2 / x4 coarser) for cheaper fluid steps: [#36](https://github.com/SukuWc/fields/pull/36)
@@ -245,6 +245,7 @@ Last updated: 2026-12-13
 - [ ] Top HUD merge: scenario name and description move into the minimap UI; on phones the navy top bar and the BSP / VMG / TWA / TWS quick-stats strip combine into one row with 🏁 / fullscreen / ☰ (desktop top bar keeps rank + ☰ only)
 - [ ] Phone race timer rows: rule toasts on portrait phones stack below the race timer at its live height (it grows with the time-left / new-race countdown line and the restart vote row) and below the scenario card under the minimap, instead of a fixed offset that covered the vote button and the card: [#241](https://github.com/SukuWc/fields/pull/241)
 - [ ] Replay bar layout: on touch layouts the bar sits in its own slot under the top bar (the timer card, toasts and minimap shift down by its height), on desktop inside the top bar, so it no longer covers the stats strip, menu button, timer card or minimap; boat controls and the autopilot circle are hidden in replays: [#270](https://github.com/SukuWc/fields/pull/270)
+- [ ] Wind field colours: the default speed plot is blue instead of the jet colormap, grayish light blue (#B8C7D6) where the wind is weakest and dark blue (#1E3A78) where it is strongest; density, velocity and curl plots keep jet. Dev tab TOML settings (this page only, applied on Apply): `wind_palette` (on-screen "#RRGGBB" stops, weakest to strongest, evenly spaced or placed with `{ at = 0..1, color = ... }`), `wind_palette_blend` ("screen" default, "linear" as the old jet), `wind_speed_scale` / `wind_speed_offset` (default 1 / 0; lower values lighten typical water); a bad value falls back to its default. The old jet colormap is shown as two commented lines directly above `wind_palette`; uncomment them to compare
 - [x] Mobile fullscreen toggle: a 44 px enter/exit button on the phone and tablet top bar, immediately right of the 🏁 rank button and left of ☰. Fullscreen API on the document (not a video). Hidden when the browser cannot fullscreen the page (iPhone Safari); desktop layout unchanged: [#186](https://github.com/SukuWc/fields/pull/186)
 - [ ] Accessibility
 - [x] Telemetry export: the server sends room tick performance (one Mixpanel event per room per minute: tick, physics and publish times, overruns, clients, boats, outbound bytes) and room lifecycle events (join, disconnect, restart, config) to Mixpanel EU. Off unless `MIXPANEL_TOKEN` is set: [#271](https://github.com/SukuWc/fields/pull/271)
