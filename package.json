@@ -9,6 +9,8 @@
     "test:unit": "node --test --import ./test/register.mjs \"test/*.test.mjs\"",
     "test:timing": "node --test --test-concurrency=1 --import ./test/register.mjs \"test/*.timing.mjs\"",
     "build": "vite build",
+    "golden:regen": "node --import ./test/register.mjs scripts/golden-race/make-fixture.mjs",
+    "bench:ab": "node scripts/ab-bench/ab-bench.mjs",
     "build:app": "node scripts/build-app.mjs",
     "build:server": "esbuild apps/server/index.js --bundle --platform=node --format=esm --target=node20 --outfile=dist-server/server.mjs --external:node-datachannel --external:@fails-components/webtransport --log-level=warning \"--banner:js=import { createRequire } from 'module'; const require = createRequire(import.meta.url);\"",
     "server": "npm run build:server && node dist-server/server.mjs",
