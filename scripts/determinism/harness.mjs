@@ -25,8 +25,10 @@ export const TICK_DT = new FixedStepLoop({ step() {} }).dt;
 export const DEFAULT_SEED = 424242;
 
 // Room default + wind schedule on with a fixed seed (sd 0 = exactly that seed).
-export function roomConfig(seed = DEFAULT_SEED) {
+// custom: a [custom] course table to use instead of the default race course.
+export function roomConfig(seed = DEFAULT_SEED, custom) {
   const cfg = defaultRoomConfig();
+  if (custom) cfg.custom = custom;
   cfg.wind_schedule = true;
   cfg.wind_schedule_seed = [seed, 0];
   return cfg;
@@ -34,8 +36,8 @@ export function roomConfig(seed = DEFAULT_SEED) {
 
 // SimCore constructor options for the room default (the replay record keeps
 // them as start.opts).
-export function coreOptions(seed = DEFAULT_SEED) {
-  const cfg0 = roomConfig(seed);
+export function coreOptions(seed = DEFAULT_SEED, custom) {
+  const cfg0 = roomConfig(seed, custom);
   return {
     mapW: cfg0.map_width_m, mapH: cfg0.map_height_m,
     windAngle: cfg0.wind_angle_deg, windSpeed: cfg0.wind_speed_mps,
@@ -47,8 +49,8 @@ export function coreOptions(seed = DEFAULT_SEED) {
 // apply (Room._create, Room._roomCommand 'config', _reseedGustsFromRoomSeed,
 // _restart). Every step goes through core.command, so a RaceRecorder attached
 // before this call records it.
-export function configureCore(core, seed = DEFAULT_SEED) {
-  const cfg0 = roomConfig(seed);
+export function configureCore(core, seed = DEFAULT_SEED, custom) {
+  const cfg0 = roomConfig(seed, custom);
   const v = validateRoomConfig(cfg0, { core, random: () => 0 });
   if (v.error) throw new Error('room config: ' + v.error);
   let layout;

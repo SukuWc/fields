@@ -47,14 +47,17 @@ export class CoverageMeter {
 
 /**
  * Records the golden race and returns the replay record (plus a `golden`
- * block with the generator settings and coverage).
+ * block with the generator settings and coverage). The AMR parity cases
+ * (amr-cases.mjs) reuse it with their own [custom] course (`custom`) and
+ * tick-stamped command log (`log`, the commandLog format); onTick(t, core)
+ * runs after every tick.
  */
-export function recordGoldenRace({ nBoats = GOLDEN_BOATS, ticks = GOLDEN_TICKS, seed = GOLDEN_SEED, onTick } = {}) {
-  const opts = coreOptions(seed);
+export function recordGoldenRace({ nBoats = GOLDEN_BOATS, ticks = GOLDEN_TICKS, seed = GOLDEN_SEED, custom, log: scripted, room = 'golden', onTick } = {}) {
+  const opts = coreOptions(seed, custom);
   const core = new SimCore(opts);
-  const rec = new RaceRecorder({ room: 'golden', core, opts, now: () => 0 });
-  configureCore(core, seed);
-  const log = commandLog(ticks, nBoats);
+  const rec = new RaceRecorder({ room, core, opts, now: () => 0 });
+  configureCore(core, seed, custom);
+  const log = scripted || commandLog(ticks, nBoats);
   const held = new Map();
   const meter = new CoverageMeter();
   let li = 0;
@@ -67,7 +70,7 @@ export function recordGoldenRace({ nBoats = GOLDEN_BOATS, ticks = GOLDEN_TICKS, 
     }
     core.tick({ dt: TICK_DT, held: [...held.values()], present: true, view: SERVER_VIEW });
     meter.sample(core);
-    if (onTick) onTick(t + 1);
+    if (onTick) onTick(t + 1, core);
   }
   const record = rec.finish('golden', { config: null, seed, buildVersion: 'golden' });
   if (!record) throw new Error('golden race: no player boat joined');

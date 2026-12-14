@@ -5,6 +5,14 @@
 // cover the root lattice, the root/fine coupling in both directions, and
 // boats and wind fed by the root flow.
 //
+// Three short AMR cases follow it (test/fixtures/amr-*.json, made by
+// scripts/golden-race/amr-cases.mjs): bunched boats at the start (windows
+// overlap), a close mark rounding (windows move and turn), and a boat that
+// finishes and becomes a ghost (her window is torn down while the others
+// carry on). Each runs once per backend like the golden race, a few hundred
+// ticks, and the JS run re-measures what the grid did (AmrMeter) so a case
+// cannot quietly stop exercising it.
+//
 // sim_core.wasm comes from `npm run build:wasm` (also the npm prebuild).
 // Without it, and with no Rust toolchain to build it, the parity tests are
 // SKIPPED with a warning; if Rust is there, a failing build fails the test.
@@ -38,9 +46,10 @@ function ensureWasm() {
 }
 const skip = ensureWasm() || false;
 
-function tickHashes(backend) {
+function tickHashes(backend, { fixture, coverage } = {}) {
+  const args = [...(fixture ? ['--fixture', fixture] : []), ...(coverage ? ['--coverage'] : [])];
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--import', join(ROOT, 'test/register.mjs'), join(ROOT, 'scripts/golden-race/tick-hashes.mjs')], {
+    const child = spawn(process.execPath, ['--import', join(ROOT, 'test/register.mjs'), join(ROOT, 'scripts/golden-race/tick-hashes.mjs'), ...args], {
       cwd: ROOT, env: { ...process.env, SIM_BACKEND: backend }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -54,16 +63,17 @@ function tickHashes(backend) {
   });
 }
 
-test('wasm root lattice matches JS on every tick of the golden race (both kernels)', { skip, timeout: 600000 }, async () => {
-  const fixture = JSON.parse(readFileSync(join(ROOT, 'test/fixtures/golden-race.json'), 'utf8'));
-  const [js, fused, ref] = await Promise.all([tickHashes('js'), tickHashes('wasm-fused'), tickHashes('wasm-ref')]);
+// The js, wasm (fused kernel) and wasm-ref runs of one fixture: each ran every
+// tick of it, matches the fixture's stored hashes, and the wasm runs equal the
+// JS run tick by tick (the first difference is reported as case, tick, field).
+function assertParity(name, fixture, [js, fused, ref]) {
   assert.equal(js.backend, 'js');
   assert.equal(fused.backend, 'wasm');
   assert.equal(ref.backend, 'wasm-ref');
   assert.equal(js.ticks, fixture.ticks);
   for (const run of [js, fused, ref]) {
-    assert.equal(run.firstMismatch, null, `${run.backend} differs from the fixture at ${JSON.stringify(run.firstMismatch)}`);
-    assert.equal(run.checked, fixture.hashes.length, `${run.backend} checked ${run.checked} fixture hashes`);
+    assert.equal(run.firstMismatch, null, `${name}: ${run.backend} differs from the fixture at ${JSON.stringify(run.firstMismatch)}`);
+    assert.equal(run.checked, fixture.hashes.length, `${name}: ${run.backend} checked ${run.checked} fixture hashes`);
   }
   for (const run of [fused, ref]) {
     assert.equal(run.ticks, js.ticks);
@@ -72,11 +82,51 @@ test('wasm root lattice matches JS on every tick of the golden race (both kernel
       const b = run.hashes[i];
       if (a.all !== b.all) {
         const parts = ['field', 'boats', 'wind', 'race'].filter((k) => a[k] !== b[k]);
-        assert.fail(`${run.backend} diverges from JS at tick ${a.t} (${parts.join(', ')})`);
+        assert.fail(`${name}: ${run.backend} diverges from JS at tick ${a.t} (${parts.join(', ')})`);
       }
     }
   }
+}
+
+// The golden race and the AMR cases are independent, so every run starts at
+// once (not case after case): the file takes about as long as its slowest
+// run when cores are free. A run that fails before its test awaits it is
+// reported by that test, not as an unhandled rejection.
+const AMR_CASE_NAMES = ['start-bunch', 'mark-rounding', 'finish-ghost'];
+const amrFile = (name) => join(ROOT, `test/fixtures/amr-${name}.json`);
+const started = skip ? null : {
+  golden: [tickHashes('js'), tickHashes('wasm-fused'), tickHashes('wasm-ref')],
+  ...Object.fromEntries(AMR_CASE_NAMES.map((n) => [n, [
+    tickHashes('js', { fixture: amrFile(n), coverage: true }),
+    tickHashes('wasm-fused', { fixture: amrFile(n) }),
+    tickHashes('wasm-ref', { fixture: amrFile(n) }),
+  ]])),
+};
+if (started) for (const runs of Object.values(started)) for (const r of runs) r.catch(() => {});
+
+test('wasm root lattice matches JS on every tick of the golden race (both kernels)', { skip, timeout: 600000 }, async () => {
+  const fixture = JSON.parse(readFileSync(join(ROOT, 'test/fixtures/golden-race.json'), 'utf8'));
+  assertParity('golden race', fixture, await Promise.all(started.golden));
 });
+
+// What each case must exercise (AmrMeter, scripts/golden-race/amr-cases.mjs),
+// as a floor: the fixture's own coverage block is the exact value.
+const AMR_CASE_FLOORS = {
+  'start-bunch': (c) => c.maxOverlaps >= 10 && c.overlapTicks >= 150 && c.domainChanges >= 20,
+  'mark-rounding': (c) => c.roundings >= 3 && c.overlapTicks >= 200 && c.domainChanges >= 20,
+  'finish-ghost': (c) => c.ghosts >= 1 && c.finished >= 1 && c.boatWindowDrops >= 1 && c.firstGhost > 0 && c.firstGhost < 200,
+};
+
+for (const name of AMR_CASE_NAMES) {
+  test(`wasm matches JS on every tick of the AMR case ${name}`, { skip, timeout: 600000 }, async () => {
+    const fixture = JSON.parse(readFileSync(amrFile(name), 'utf8'));
+    assert.ok(fixture.ticks <= 400, 'an AMR case stays a few hundred ticks');
+    const runs = await Promise.all(started[name]);
+    assertParity(name, fixture, runs);
+    assert.deepEqual(runs[0].coverage, fixture.golden.coverage, `${name}: the grid did what the fixture says`);
+    assert.ok(AMR_CASE_FLOORS[name](runs[0].coverage), `${name} no longer exercises its case: ${JSON.stringify(runs[0].coverage)}`);
+  });
+}
 
 test('views are re-acquired after memory.grow and lattices have no size cap', { skip }, async () => {
   const backend = await createWasmRootBackend(readFileSync(WASM));
