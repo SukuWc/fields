@@ -1,6 +1,6 @@
 # sim-core: native sim core (Rust → WASM)
 
-Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (this doc) moves the root lattice of `Boltzmann` to Rust**, compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
+Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust and phase 2a moves the refinement-domain hot path**, compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
 
 ## What runs where
 
@@ -9,10 +9,19 @@ Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the gold
 | Root lattice: collide, stream, bounce, consolidate (`physics_model_step`) | JS `SimulationCell` objects | Rust kernel on WASM memory |
 | Root curl (`computeCurl`) | JS | Rust |
 | Root boundaries (`setBoundaries`), energy injection, sampling | JS | JS, through view cells |
-| Refinement domains (AMR), ghost injection, restriction, domainTrack | JS | JS (phase 2 ports them) |
+| Refinement domains: collide/stream of every level, curl | JS | Rust (phase 2a), same kernels as the root |
+| Ghost injection along the interface (`injectFromCoarse`: f_neq decomposition, Eq. 34 copy, bilinear centre, Eq. 38/39 cubic, Eq. 29 write) | JS | Rust (phase 2a), from a per-domain plan |
+| Ghost t-state snapshot, restore and t+½ interpolation (`saveCoarseBoundary`, §3.5) | JS | Rust (phase 2a) |
+| Restriction (`averageToCoarse`: Eq. 33 average, moment strip, Eq. 30 write) | JS | Rust (phase 2a); JS lists the cells a domain masks and owns |
+| Barrier refresh after a move, same-level overlap sync (`syncPair`) | JS | JS on the typed arrays (no accessors) |
+| Domain topology: create, move/slide, masks, node roles, ghost locations, teardown, `domainTrack`; the new strip filled after a slide; energy injection | JS | JS, through view cells (phase 2b) |
 | Boats, rules, wind, race | JS | JS |
 
 With the wasm backend the root populations live in WASM memory, structure of arrays, one `Float64Array` per field (`f0..fSW`, the eight `*_in` buffers, `rho`, `ux`, `uy`, `curl`, plus `barrier` and the stream mask as bytes). Each root cell is a `ViewCell` (src/boltzmann.js): its fields are accessors that read and write those arrays at its index, and it has `SimulationCell`'s methods. So refinement, boats, snapshots and hashing read and write root cells exactly as before, and the root step runs in WASM with no copying.
+
+### Phase 2a: refinement domains
+
+With the wasm backend every refinement domain gets a sim-core lattice and its cells are view cells too. JS keeps the topology: masks, node roles, ghost locations, domain moves and `domainTrack`. After each `_classifyNodes` it uploads that topology as a **ghost plan**, one entry per ghost mirroring `_injectGhostCell(parent, fi, fj, true)`: the ghost index, the case (Eq. 34 copy, bilinear cell centre, or cubic along the interface), the parent sample indices (Math.round and clamping done in JS, so they are the same numbers), the Eq. 38/39 interface flags, and the bilinear weights. It also uploads the node roles. Each step, `injectFromCoarse`, `saveCoarseBoundary`, `_restoreGhostFromSnapshot`, `_interpolateGhostCells`, the domain collide/stream and `averageToCoarse` call sim-core (`sim-core/src/amr.rs`). They keep the JS operand order, including the JS `x + 0` terms in the cubic, which turn −0 into +0. The JS method names and signatures are unchanged, so callers (domainTrack, AMR following boats, sampling) are not touched.
 
 ### Why the parity test is meaningful with AMR still on JS
 
