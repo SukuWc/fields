@@ -97,7 +97,7 @@ pub unsafe extern "C" fn lat_curl(p: *mut Lattice) {
 /// Bumped when the export set or the memory layout changes.
 #[no_mangle]
 pub extern "C" fn sim_core_abi() -> u32 {
-    7
+    8
 }
 
 // ---------- phase 2a: refinement-domain hot path (amr.rs) ----------
@@ -810,4 +810,37 @@ pub unsafe extern "C" fn lat_deposit(lat: *mut Lattice, kind: u32) -> f64 {
 #[no_mangle]
 pub extern "C" fn dm_exp(x: f64) -> f64 {
     dmath::exp(x)
+}
+
+// ---- Phase 2c: largestHeldCluster (sim-core/src/mask.rs) ----
+static mut CLUS: Vec<u32> = Vec::new();
+
+/// largestHeldCluster over a w×h root. The field holds (w·h bytes) are in
+/// the mask I/O buffer, the covering windows in the rectangle buffer;
+/// mask_params 8 hold, 11 seedMin. Returns the cluster size, or u32::MAX
+/// when there is none.
+///
+/// # Safety
+/// The I/O buffer holds w·h bytes of holds.
+#[no_mangle]
+pub unsafe extern "C" fn lat_largest_cluster(w: u32, h: u32) -> u32 {
+    let p = &*core::ptr::addr_of!(MASKP);
+    let io = &*core::ptr::addr_of!(MASKIO);
+    let rects = &*core::ptr::addr_of!(RECTS);
+    let n = (w as usize) * (h as usize);
+    let out = &mut *core::ptr::addr_of_mut!(CLUS);
+    match mask::largest_held_cluster(w as usize, h as usize, &io[..n], rects, p[8], p[11]) {
+        Some(c) => {
+            *out = c;
+            out.len() as u32
+        }
+        None => {
+            out.clear();
+            u32::MAX
+        }
+    }
+}
+#[no_mangle]
+pub extern "C" fn lat_cluster_ptr() -> *const u32 {
+    unsafe { (*core::ptr::addr_of!(CLUS)).as_ptr() }
 }

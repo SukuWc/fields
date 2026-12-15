@@ -953,6 +953,13 @@ function largestHeldCluster(bm, boats) {
 	const w = bm.width;
 	const h = bm.height;
 	const P = amrParams(bm);
+	// Phase 2c: the same scan on sim-core (sim-core/src/mask.rs).
+	if (bm._lat && typeof bm._lat.largestCluster === 'function') {
+		const rects = [];
+		for (const d of boats) rects.push(d.cx0, d.cy0, d.cx1, d.cy1);
+		for (const d of fieldDomains) rects.push(d.cx0, d.cy0, d.cx1, d.cy1);
+		return bm._lat.largestCluster(rects, fieldAbove, P.hold, P.seedMin);
+	}
 	const seen = new Uint8Array(w * h);
 	const stack = [];
 	let best = null;
