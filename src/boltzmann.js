@@ -752,6 +752,73 @@ function depListWords(domains, out, wins) {
 	return true;
 }
 
+// Phase 2c: cell lists that sim-core returns as index lists (fluid, ghost,
+// stream and interior cells). The JS arrays of cell objects, and the ghost
+// location objects, are built on first read, so a list nobody reads on the
+// wasm path (where sim-core steps its own kernel mask) costs only the index
+// copy. Reads see exactly the arrays the eager loops built: same cells, same
+// order, fresh { fi, fj } objects. Index access, length, iteration and the
+// array methods the sim and its tests use are supported; the lists are
+// replaced, never mutated in place.
+const LAZY = Symbol('lazyCells');
+const ARRAY_READS = ['map', 'filter', 'forEach', 'some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex',
+	'reduce', 'reduceRight', 'includes', 'indexOf', 'lastIndexOf', 'slice', 'concat', 'join', 'toString', 'toLocaleString',
+	'flat', 'flatMap', 'entries', 'keys', 'values', 'at', 'with', 'toReversed', 'toSorted', 'toSpliced', 'sort', 'reverse'];
+function lazyArray(n, build) {
+	const target = new Array(n);
+	let built = false;
+	const fill = () => {
+		if (built) return;
+		built = true;
+		const src = build();
+		for (let i = 0; i < n; i++) target[i] = src[i];
+	};
+	const p = new Proxy(target, {
+		get(t, k) {
+			if (k === LAZY) return true;
+			if (typeof k === 'string') {
+				if (k === 'length') return n;
+				if (ARRAY_READS.includes(k)) { fill(); return t[k].bind(t); }
+				if (/^(0|[1-9][0-9]*)$/.test(k)) fill();
+			} else if (k === Symbol.iterator) {
+				fill();
+			}
+			return t[k];
+		},
+		has(t, k) { fill(); return k in t; },
+		ownKeys(t) { fill(); return Reflect.ownKeys(t); },
+		getOwnPropertyDescriptor(t, k) { fill(); return Reflect.getOwnPropertyDescriptor(t, k); },
+	});
+	return p;
+}
+// cells[idx[i]] for each index.
+function lazyCells(cells, idx) {
+	const own = Uint32Array.from(idx);
+	return lazyArray(own.length, () => {
+		const out = new Array(own.length);
+		for (let i = 0; i < own.length; i++) out[i] = cells[own[i]];
+		return out;
+	});
+}
+// _ghostLoc: { fi, fj } per ghost index, fj = (k / w) | 0 as the eager loop.
+function lazyGhostLoc(idx, w) {
+	const own = Uint32Array.from(idx);
+	return lazyArray(own.length, () => {
+		const out = new Array(own.length);
+		for (let i = 0; i < own.length; i++) {
+			const k = own[i];
+			const fj = (k / w) | 0;
+			out[i] = { fi: k - fj * w, fj };
+		}
+		return out;
+	});
+}
+// The list with its cells built (for comparisons by identity).
+function eager(list) {
+	if (list && list[LAZY]) list.length;
+	return list;
+}
+
 // next[local] = src[local + delta] keeps each bit on the same world cell.
 function slideLattice(src, cw, ch, dpx, dpy) {
 	const next = new Uint8Array(cw * ch);
@@ -2040,7 +2107,7 @@ export class RefinementDomain {
 			// sim-core: same list, and the kernel mask written with it.
 			const idx = this._amr.domainStream(words, this._lat);
 			const fluid = this.fluidCells;
-			if (idx.length === fluid.length) this.streamCells = fluid;
+			if (idx.length === (fluid ? fluid.length : 0)) this.streamCells = fluid;
 			else {
 				const out = new Array(idx.length);
 				for (let i = 0; i < idx.length; i++) out[i] = this.cells[idx[i]];
@@ -2078,24 +2145,15 @@ export class RefinementDomain {
 		const t = this._amr.classify(this.cx0, this.cy0, this.cx1, this.cy1, this.mask,
 			w, this.height, parent.width, parent.height);
 		const cells = this.cells;
-		const nf = t.fluid.length;
-		const ng = t.ghost.length;
-		const fluid = new Array(nf);
-		for (let i = 0; i < nf; i++) fluid[i] = cells[t.fluid[i]];
-		const ghosts = new Array(ng);
-		const locs = new Array(ng);
-		for (let i = 0; i < ng; i++) {
-			const k = t.ghost[i];
-			const fj = (k / w) | 0;
-			ghosts[i] = cells[k];
-			locs[i] = { fi: k - fj * w, fj };
-		}
+		const fluid = lazyCells(cells, t.fluid);
+		const ghosts = lazyCells(cells, t.ghost);
+		const locs = lazyGhostLoc(t.ghost, w);
 		this._role = new Uint8Array(t.role);
 		this._solid = { x0: this.cx0 - 1, y0: this.cy0 - 1, gw: this.cx1 - this.cx0 + 2, solid: new Uint8Array(t.solid) };
 		this.fluidCells = fluid;
 		this.ghostCells = ghosts;
 		this._ghostLoc = locs;
-		this.ghostSnapshot = new Float64Array(ng * 12);
+		this.ghostSnapshot = new Float64Array(ghosts.length * 12);
 		this._amrLoc = locs;
 		this._amrX = this.cx0;
 		this._amrY = this.cy0;
@@ -2831,10 +2889,8 @@ export class Boltzmann {
 			// sim-core: the same two lists, and the root kernel mask.
 			const r = this._lat.rootStream(words);
 			const cells = this.cells;
-			const stream = new Array(r.stream.length);
-			for (let i = 0; i < stream.length; i++) stream[i] = cells[r.stream[i]];
-			const interior = new Array(r.interior.length);
-			for (let i = 0; i < interior.length; i++) interior[i] = cells[r.interior[i]];
+			const stream = lazyCells(cells, r.stream);
+			const interior = lazyCells(cells, r.interior);
 			this.streamCells = stream;
 			this.interiorCells = interior;
 			this._lat.adoptMask(stream);
