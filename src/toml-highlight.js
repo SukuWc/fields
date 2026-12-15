@@ -191,6 +191,31 @@ export function highlightTomlHtml(text, defaults, config) {
 }
 
 /**
+ * Backdrop HTML for `text`. A <pre> collapses a trailing newline, a textarea
+ * does not: "a\n" is two lines in the textarea but one in the pre. Without a
+ * placeholder the pre ends a line early, so its scroll range is one line
+ * shorter and, scrolled to the bottom (where the wind_* keys sit), every
+ * painted line lands one line below the textarea's caret and selection. The
+ * placeholder space is invisible and takes the empty last line's box.
+ */
+export function backdropHtml(text, defaults, config) {
+  const html = highlightTomlHtml(text, defaults, config);
+  return String(text ?? '').endsWith('\n') ? html + ' ' : html;
+}
+
+/**
+ * Pixels the textarea's own vertical scrollbar takes from its text width
+ * (0 for overlay scrollbars, ~15 for classic ones on Windows / Linux). The
+ * backdrop has no scrollbar, so it must give up the same width or it wraps
+ * long lines later than the textarea and drifts by whole lines.
+ */
+export function scrollbarInset({ offsetWidth, clientWidth, clientLeft, clientRight } = {}) {
+  const border = (clientLeft || 0) + (clientRight ?? clientLeft ?? 0);
+  const inset = (offsetWidth || 0) - (clientWidth || 0) - border;
+  return inset > 0 && Number.isFinite(inset) ? inset : 0;
+}
+
+/**
  * Wrap a textarea in the dual-layer editor (idempotent) and keep the
  * backdrop in sync. Call `refresh()` after any programmatic value change
  * (fill / Reset / Revert). `getDefaults()` returns the defaults object;
@@ -217,6 +242,15 @@ export function installTomlHighlight(ta, { getDefaults, getConfig } = {}) {
   if (!ta.classList.contains('toml-box')) ta.classList.add('toml-box');
   ta.classList.add('toml-box-overlay');
 
+  // Keep the backdrop's text box exactly as wide as the textarea's.
+  let inset = 0;
+  function syncInset() {
+    const next = scrollbarInset({ offsetWidth: ta.offsetWidth, clientWidth: ta.clientWidth, clientLeft: ta.clientLeft });
+    if (next === inset) return;
+    inset = next;
+    pre.style.right = next ? next + 'px' : '';
+  }
+
   function paint() {
     const text = ta.value;
     const defaults = typeof getDefaults === 'function' ? getDefaults() : getDefaults;
@@ -224,24 +258,31 @@ export function installTomlHighlight(ta, { getDefaults, getConfig } = {}) {
     if (typeof getConfig === 'function') {
       try { config = getConfig(text); } catch { config = null; }
     }
-    pre.innerHTML = highlightTomlHtml(text, defaults, config);
+    pre.innerHTML = backdropHtml(text, defaults, config);
+    syncInset();
     pre.scrollTop = ta.scrollTop;
     pre.scrollLeft = ta.scrollLeft;
   }
 
   function onScroll() {
+    syncInset();
     pre.scrollTop = ta.scrollTop;
     pre.scrollLeft = ta.scrollLeft;
   }
 
   ta.addEventListener('input', paint);
   ta.addEventListener('scroll', onScroll);
+  // The scrollbar appears or disappears with the text length, and the editor
+  // is resized with the drawer / orientation: re-measure and re-sync.
+  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { paint(); }) : null;
+  if (ro) ro.observe(ta);
   paint();
   return {
     refresh: paint,
     destroy() {
       ta.removeEventListener('input', paint);
       ta.removeEventListener('scroll', onScroll);
+      if (ro) ro.disconnect();
     },
   };
 }
