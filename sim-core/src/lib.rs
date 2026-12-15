@@ -19,6 +19,7 @@
 //! is in range.
 
 pub mod amr;
+pub mod deposit;
 pub mod dmath;
 pub mod force;
 pub mod kernel;
@@ -96,7 +97,7 @@ pub unsafe extern "C" fn lat_curl(p: *mut Lattice) {
 /// Bumped when the export set or the memory layout changes.
 #[no_mangle]
 pub extern "C" fn sim_core_abi() -> u32 {
-    6
+    7
 }
 
 // ---------- phase 2a: refinement-domain hot path (amr.rs) ----------
@@ -754,4 +755,59 @@ pub unsafe extern "C" fn lat_field_holds(lat: *const Lattice) {
     let (above, rest) = io.split_at_mut(n);
     let rects = &*core::ptr::addr_of!(RECTS);
     mask::field_holds(lat, rects, above, &mut rest[..n], p[13], p[14], p[9], p[10], p[8]);
+}
+
+// ---- Phase 2b-4b: energy deposit and gust kernel (sim-core/src/deposit.rs) ----
+static mut DEP: Vec<f64> = Vec::new();
+static mut DEPP: [f64; 20] = [0.0; 20];
+
+/// Deposit parameters: 0 resolution, 1..4 sample (wx, wy, fx, fy) or segment
+/// (x0, y0, x1, y1) with 5..6 (fx, fy), 7 dropIfBlocked; gust: 1..2 centre,
+/// 3..4 force, 5..6 along unit, 7..8 cross unit, 9..10 sigmas, 11 scale.
+#[no_mangle]
+pub extern "C" fn dep_params() -> *mut f64 {
+    core::ptr::addr_of_mut!(DEPP) as *mut f64
+}
+
+/// The fine kicks of the last deposit call, 5 f64 each:
+/// (preorder window index, fi, fj, fx, fy).
+#[no_mangle]
+pub extern "C" fn dep_out() -> *const f64 {
+    unsafe { (*core::ptr::addr_of!(DEP)).as_ptr() }
+}
+#[no_mangle]
+pub extern "C" fn dep_out_len() -> u32 {
+    unsafe { (*core::ptr::addr_of!(DEP)).len() as u32 }
+}
+
+/// kind 0: apply_energy; 1: apply_energy_segment; 2: injectEllipticalKernel
+/// (returns its sample count). The tree buffer holds the root window list as
+/// [n, (amr ptr, lattice ptr, child count, children...)...].
+///
+/// # Safety
+/// `lat` is the live root lattice; every pointer in the tree buffer is live.
+#[no_mangle]
+pub unsafe extern "C" fn lat_deposit(lat: *mut Lattice, kind: u32) -> f64 {
+    let p = *core::ptr::addr_of!(DEPP);
+    let mut pos = 0;
+    let doms = deposit::parse_list(tree(), &mut pos);
+    let out = &mut *core::ptr::addr_of_mut!(DEP);
+    out.clear();
+    let mut d = deposit::Dep { root: &mut *lat, doms: &doms, out, res: p[0] };
+    match kind {
+        0 => {
+            d.apply_energy(p[1], p[2], p[3], p[4], p[12] != 0.0);
+            0.0
+        }
+        1 => {
+            d.apply_energy_segment(p[1], p[2], p[3], p[4], p[5], p[6]);
+            0.0
+        }
+        _ => d.gust_kernel(p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11]),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn dm_exp(x: f64) -> f64 {
+    dmath::exp(x)
 }

@@ -121,3 +121,17 @@ test('round matches Math.round bit for bit (half up, -0 kept)', { skip }, async 
 	for (let i = 0; i < 20000; i++) xs.push([(r() - 0.5) * 2000]);
 	check('round', Math.round, d.round, xs);
 });
+
+test('exp matches DMath bit for bit', { skip }, async () => {
+	const d = await load();
+	const r = rng(6);
+	const xs = EDGE.map((x) => [x]);
+	// Range edges of e_exp.c: overflow, underflow, the |x| < 2^-28 shortcut,
+	// the ln2/2 split, and the subnormal scaling below k = -1021.
+	for (const x of [709.7827128933839, 709.782712893384, -745.1332191019411, -745.1332191019412, -708.3964185322641,
+		2 ** -28, -(2 ** -28), 0.34657359027997264, 0.3465735902799727, -0.34657359027997264, 0.6931471805599453]) xs.push([x], [-x]);
+	for (let i = 0; i < 30000; i++) xs.push([(r() - 0.5) * 1500]);
+	for (let i = 0; i < 20000; i++) xs.push([-r() * 4.6]);
+	for (let i = 0; i < 20000; i++) xs.push([randExp(r, -1074, 10)]);
+	check('exp', DMath.exp, d.exp, xs);
+});

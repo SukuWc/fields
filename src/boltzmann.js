@@ -735,6 +735,23 @@ function amrListWords(domains, out) {
 	return true;
 }
 
+// Deposit tree (sim-core/src/deposit.rs): [n, n subtrees], a subtree
+// [Amr pointer, lattice pointer, child count, children...]. `wins` gets the
+// windows in preorder. False when some window's topology is not on sim-core
+// at its current origin.
+function depTreeWords(d, out, wins) {
+	if (!d._amr || !d._amrGeo || !d._lat || d._amrX !== d.cx0 || d._amrY !== d.cy0) return false;
+	out.push(d._amr.ptr, d._lat.ptr, d.domains.length);
+	wins.push(d);
+	for (let i = 0; i < d.domains.length; i++) if (!depTreeWords(d.domains[i], out, wins)) return false;
+	return true;
+}
+function depListWords(domains, out, wins) {
+	out.push(domains.length);
+	for (let i = 0; i < domains.length; i++) if (!depTreeWords(domains[i], out, wins)) return false;
+	return true;
+}
+
 // next[local] = src[local + delta] keeps each bit on the same world cell.
 function slideLattice(src, cw, ch, dpx, dpy) {
 	const next = new Uint8Array(cw * ch);
@@ -3082,6 +3099,7 @@ export class Boltzmann {
 	// opts.dropIfBlocked: a sample whose four root corners cannot take force
 	// is dropped (no nearest-ring redistribution). Used by gust kernels.
 	apply_energy(wx, wy, fx, fy, opts) {
+		if (this._lat && this._lat.deposit && this._depositNative(0, [wx, wy, fx, fy], !!(opts && opts.dropIfBlocked))) return;
 		if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(fx) || !Number.isFinite(fy)) return;
 		const cx_cont = this.width/2  + wx * this.resolution;
 		const cy_cont = this.height/2 + wy * this.resolution;
@@ -3101,6 +3119,7 @@ export class Boltzmann {
 	// covers. A step that would cross into another level stops on the boundary,
 	// so the pieces tile the segment: no gap and no double count.
 	apply_energy_segment(x0, y0, x1, y1, fx, fy) {
+		if (this._lat && this._lat.deposit && this._depositNative(1, [x0, y0, x1, y1, fx, fy], false)) return;
 		if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) return;
 		if (!Number.isFinite(fx) || !Number.isFinite(fy)) return;
 		const dx = x1 - x0;
@@ -3140,6 +3159,39 @@ export class Boltzmann {
 			this.apply_energy(wx, wy, fx * actualStep / length, fy * actualStep / length);
 			t += actualStep;
 		}
+	}
+
+	// Phase 2b-4b: the deposit on sim-core (sim-core/src/deposit.rs), same
+	// kicks in the same order. Root kicks are applied there; the fine kicks
+	// come back and are pushed onto each window's pendingInjections. False
+	// (nothing done) when some window is not on sim-core at its current
+	// origin, so the JS code runs.
+	_depositNative(kind, a, drop) {
+		const words = [];
+		const wins = [];
+		if (!depListWords(this.domains, words, wins)) return false;
+		const r = this._lat.deposit(kind, a, drop, this.resolution, words);
+		const out = r.out;
+		for (let k = 0; k < r.n; k++) {
+			const o = k * 5;
+			wins[out[o]].pendingInjections.push({ fi: out[o + 1], fj: out[o + 2], fx: out[o + 3], fy: out[o + 4] });
+		}
+		return true;
+	}
+
+	// gusts.js injectEllipticalKernel on sim-core. null: run the JS kernel.
+	gustKernelNative(cx, cy, fx, fy, along, cross, alongSigma, crossSigma, scale) {
+		if (!(this._lat && this._lat.deposit)) return null;
+		const words = [];
+		const wins = [];
+		if (!depListWords(this.domains, words, wins)) return null;
+		const r = this._lat.deposit(2, [cx, cy, fx, fy, along.x, along.y, cross.x, cross.y, alongSigma, crossSigma, scale], false, this.resolution || 1, words);
+		const out = r.out;
+		for (let k = 0; k < r.n; k++) {
+			const o = k * 5;
+			wins[out[o]].pendingInjections.push({ fi: out[o + 1], fj: out[o + 2], fx: out[o + 3], fy: out[o + 4] });
+		}
+		return r.r;
 	}
 
 	apply_force_to_cell(x, y, fx, fy) {
