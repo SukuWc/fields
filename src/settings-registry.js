@@ -51,24 +51,27 @@ export const MAX_WIND_MPS = 30;
 export const AUTOPILOT_KP_DEFAULT = 2;
 export const AUTOPILOT_KI_DEFAULT = 0;
 export const AUTOPILOT_KD_DEFAULT = 0;
-// Manual helm hard-over. Same numbers as boat.js RUDDER_MAX_DEG /
-// RUDDER_MAX_DEG_MIN / RUDDER_MAX_DEG_MAX (test/dev-config.test.mjs checks).
-export const RUDDER_MAX_DEG_DEFAULT = 60;
+// Manual helm hard-over. Dev default 50°; boat.js RUDDER_MAX_DEG (60°) stays the
+// sim's own value for boats that never got the page's gains. Ranges match
+// boat.js RUDDER_MAX_DEG_MIN / RUDDER_MAX_DEG_MAX.
+export const RUDDER_MAX_DEG_DEFAULT = 50;
 export const RUDDER_MAX_DEG_LIMITS = Object.freeze({ min: 10, max: 90 });
-// Rudder blade load limit, newtons; 0 is no limit. Same numbers as boat.js
-// RUDDER_MAX_FORCE_N / _MIN / _MAX (test/rudder-force-limit.test.mjs checks).
-export const RUDDER_MAX_FORCE_N_DEFAULT = 200;
+// Rudder blade load limit, newtons; 0 is no limit. Dev default 150 N; boat.js
+// RUDDER_MAX_FORCE_N (200) stays the sim's own value. Ranges match boat.js
+// _MIN / _MAX (test/rudder-force-limit.test.mjs checks).
+export const RUDDER_MAX_FORCE_N_DEFAULT = 150;
 export const RUDDER_MAX_FORCE_N_LIMITS = Object.freeze({ min: 0, max: 5000 });
 // Autopilot holdoff, milliseconds of sim time after Left / Right is
 // released before the heading-hold autopilot engages; 0 = on the release
-// tick, negative (-1) = never (plain manual helm). Same numbers as boat.js
-// AUTOPILOT_HOLDOFF_MS / _MIN / _MAX (test/autopilot-holdoff.test.mjs checks).
-export const AUTOPILOT_HOLDOFF_MS_DEFAULT = 500;
+// tick, negative (-1) = never (plain manual helm). Dev default 750 ms; boat.js
+// AUTOPILOT_HOLDOFF_MS (500) stays the sim's own value. Ranges match boat.js
+// _MIN / _MAX (test/autopilot-holdoff.test.mjs checks).
+export const AUTOPILOT_HOLDOFF_MS_DEFAULT = 750;
 export const AUTOPILOT_HOLDOFF_MS_LIMITS = Object.freeze({ min: -1, max: 10000 });
 // Layline half-angle corrections (degrees) for drawn laylines only.
 // Added to BEST_VMG_UPWIND_DEG (50) / (180 − BEST_VMG_DOWNWIND_DEG) (20).
 // Does not touch Rule 13's CLOSE_HAULED_TWA_DEG (40) in rules.js.
-export const LAYLINE_UPWIND_CORR_DEG_DEFAULT = 0;
+export const LAYLINE_UPWIND_CORR_DEG_DEFAULT = 5;
 export const LAYLINE_DOWNWIND_CORR_DEG_DEFAULT = 0;
 export const LAYLINE_CORR_DEG_LIMITS = Object.freeze({ min: -30, max: 30 });
 
