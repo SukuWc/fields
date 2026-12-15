@@ -1,4 +1,4 @@
-// Autopilot holdoff (autopilot_holdoff_ms, default 500 ms):
+// Autopilot holdoff (autopilot_holdoff_ms, Dev default 750 ms; boat.js keeps 500 ms):
 // Left / Right are plain helm; after they are released the boat waits the
 // holdoff (sim time, no helm meanwhile) and engages heading hold on the
 // heading she then has. Re-pressing restarts it, 0 engages at once, -1
@@ -17,8 +17,8 @@ let failed = 0;
 const check = (name, ok, extra = '') => { console.log((ok ? 'PASS  ' : 'FAIL  ') + name + (extra ? '  ' + extra : '')); if (!ok) failed++; };
 const DT = 1 / 30;
 
-check('default 500 ms; registry and boat agree on default and range', AUTOPILOT_HOLDOFF_MS === 500 && settingDefault('autopilot_holdoff_ms') === 500
-  && AUTOPILOT_HOLDOFF_MS_DEFAULT === AUTOPILOT_HOLDOFF_MS && AUTOPILOT_HOLDOFF_MS_LIMITS.min === AUTOPILOT_HOLDOFF_MS_MIN && AUTOPILOT_HOLDOFF_MS_LIMITS.max === AUTOPILOT_HOLDOFF_MS_MAX
+check('Dev default 750 ms; boat.js keeps 500 ms; ranges agree', AUTOPILOT_HOLDOFF_MS === 500 && settingDefault('autopilot_holdoff_ms') === 750
+  && AUTOPILOT_HOLDOFF_MS_DEFAULT === 750 && AUTOPILOT_HOLDOFF_MS_LIMITS.min === AUTOPILOT_HOLDOFF_MS_MIN && AUTOPILOT_HOLDOFF_MS_LIMITS.max === AUTOPILOT_HOLDOFF_MS_MAX
   && setting('autopilot_holdoff_ms').type === 'number');
 check('the old sticky_autopilot setting and autopilotTurn command are gone', !BOAT_ACTIONS.autopilotTurn && (() => { try { setting('sticky_autopilot'); return false; } catch { return true; } })());
 check('wrapDeg180', wrapDeg180(190) === -170 && wrapDeg180(-180) === 180 && wrapDeg180(-190) === 170 && wrapDeg180(720) === 0);

@@ -26,7 +26,7 @@
 // One document has one P, I and D. It cannot give two of your boats
 // different gains.
 //
-// Max rudder (rudder_max_deg, default 60°, 10..90). The manual helm's
+// Max rudder (rudder_max_deg, default 50°, 10..90). The manual helm's
 // hard-over each side, Boat.rudder_angle_max. It rides on the same
 // autopilotGains command as optional `rudderMax`, so it reaches the same
 // boats by the same rules as the PID above (local/worker: every boat and
@@ -35,7 +35,7 @@
 // penalty-turn limit (50°) stays, capped at this one. A command without rudderMax leaves each
 // boat's limit alone.
 //
-// Rudder force limit (rudder_max_force_n, newtons, default 200, 0..5000; 0
+// Rudder force limit (rudder_max_force_n, newtons, default 150, 0..5000; 0
 // is no limit). Each step, if the blade load (lift and drag together, NACA
 // 0012 model) at the commanded angle (helm, autopilot or penalty turn) is
 // over it, the blade takes the nearest angle within ±rudder_max_deg whose
@@ -43,7 +43,7 @@
 // It rides on autopilotGains as optional `rudderMaxForce`, by the same rules
 // as rudderMax; a command without it leaves each boat's limit alone.
 //
-// Autopilot holdoff (autopilot_holdoff_ms, default 500,
+// Autopilot holdoff (autopilot_holdoff_ms, default 750,
 // -1..10000). After Left / Right is released, the boat waits this many
 // milliseconds of sim time (no helm meanwhile) and then engages the
 // heading-hold autopilot on the heading she has then. 0 engages on the
@@ -173,9 +173,9 @@ const HEADER = [
   '# A tracer count of 0 is automatic. Default gains are P 2, I 0, D 0 (P only); D was about 29.9 before #200.',
   '# ladder_lines (default true): laylines at the next course mark (one from each mark of a gate; 50° off downwind at an upwind mark, 20° off upwind at a downwind one) and lines square to the wind every 10 m between them, back to the previous mark or the start line; none before the start.',
   '# bot_aim_point (default true): draw each computer player\'s current aim point (a crosshair in the boat\'s colour, with a thin dashed line from the boat to it).',
-  '# layline_upwind_corr_deg / layline_downwind_corr_deg (default 0, −30..30): degrees added to the drawn layline half-angle (50° upwind / 20° downwind) to offset the boat wake shifting local wind. Drawn guides only; Rule 13 close-hauled 40° is unchanged.',
-  '# rudder_max_deg: manual helm hard-over each side, 10..90 degrees (default 60). The autopilot uses the same limit; penalty turns stay at 50 or less.',
-  '# rudder_max_force_n: rudder blade load limit in newtons, 0..5000 (default 200, 0 = none). Over it, the blade takes the nearest angle within the stop whose load is within it.',
+  '# layline_upwind_corr_deg / layline_downwind_corr_deg (upwind default 5, downwind default 0, −30..30): degrees added to the drawn layline half-angle (50° upwind / 20° downwind) to offset the boat wake shifting local wind. Drawn guides only; Rule 13 close-hauled 40° is unchanged.',
+  '# rudder_max_deg: manual helm hard-over each side, 10..90 degrees (default 50). The autopilot uses the same limit; penalty turns stay at 50 or less.',
+  '# rudder_max_force_n: rudder blade load limit in newtons, 0..5000 (default 150, 0 = none). Over it, the blade takes the nearest angle within the stop whose load is within it.',
   '# readout_tiles / chart_strips: the Readout tiles and Chart strips in order; leave an id out to hide it. Unknown ids are ignored.',
   '#   tiles: ' + READOUT_TILE_IDS.join(', '),
   '#   strips: ' + CHART_STRIP_IDS.join(', '),
@@ -186,7 +186,7 @@ const HEADER = [
   '# A bad wind colour value falls back to its default (a warning is shown). To compare with the old jet colormap, replace the wind_palette and wind_palette_blend lines with these two:',
   '# wind_palette = [{ at = 0.0, color = "#0000BC" }, { at = 0.125, color = "#0000FF" }, { at = 0.375, color = "#00FFFF" }, { at = 0.625, color = "#FFFF00" }, { at = 0.875, color = "#FF0000" }, { at = 1.0, color = "#BC0000" }]',
   '# wind_palette_blend = "linear"',
-  '# autopilot_holdoff_ms: after Left / Right is released, heading hold engages on the then-current heading after this many ms (default 500; 0 = at once, -1 = never). Up / Down never disengage the autopilot.',
+  '# autopilot_holdoff_ms: after Left / Right is released, heading hold engages on the then-current heading after this many ms (default 750; 0 = at once, -1 = never). Up / Down never disengage the autopilot.',
   '',
 ].join('\n');
 

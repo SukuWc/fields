@@ -1,4 +1,4 @@
-// Max rudder angle from the Dev TOML (rudder_max_deg): default 60°, range,
+// Max rudder angle from the Dev TOML (rudder_max_deg): default 50°, range,
 // the command that carries it, the boat clamp, and which boats it reaches
 // in local and server-room modes.
 import './dom-stub.mjs';
@@ -25,29 +25,29 @@ const mute = (fn) => { console.log = () => {}; try { return fn(); } finally { co
 const view = { camera_position_x: 0, camera_position_y: 0, show_forces: false, show_fields: false };
 const tex = () => ({ image: { data: new Uint8Array(0) } });
 
-test('default is 60° and the registry matches the boat constants', () => {
+test('Dev default is 50°; ranges match the boat constants (boat.js keeps 60°)', () => {
   assert.equal(RUDDER_MAX_DEG, 60);
-  assert.equal(RUDDER_MAX_DEG_DEFAULT, RUDDER_MAX_DEG);
+  assert.equal(RUDDER_MAX_DEG_DEFAULT, 50);
   assert.equal(RUDDER_MAX_DEG_LIMITS.min, RUDDER_MAX_DEG_MIN);
   assert.equal(RUDDER_MAX_DEG_LIMITS.max, RUDDER_MAX_DEG_MAX);
   assert.equal(setting('rudderMax').min, 10);
   assert.equal(setting('rudderMax').max, 90);
-  assert.equal(DEV_CONFIG_DEFAULTS.rudder_max_deg, 60);
+  assert.equal(DEV_CONFIG_DEFAULTS.rudder_max_deg, 50);
 });
 
-test('TOML: absent key is 60, a valid value is kept, out of range and wrong type are refused', () => {
+test('TOML: absent key is 50, a valid value is kept, out of range and wrong type are refused', () => {
   const text = stringifyDevConfig(DEV_CONFIG_DEFAULTS);
-  assert.match(text, /^rudder_max_deg = 60$/m);
+  assert.match(text, /^rudder_max_deg = 50$/m);
   assert.match(text, /# rudder_max_deg:/);
   const without = text.split('\n').filter((l) => !/^rudder_max_deg/.test(l)).join('\n');
-  assert.equal(parseAndValidateDevConfig(without).config.rudder_max_deg, 60);
-  assert.equal(parseAndValidateDevConfig(text.replace('rudder_max_deg = 60', 'rudder_max_deg = 35.5')).config.rudder_max_deg, 35.5);
+  assert.equal(parseAndValidateDevConfig(without).config.rudder_max_deg, 50);
+  assert.equal(parseAndValidateDevConfig(text.replace('rudder_max_deg = 50', 'rudder_max_deg = 35.5')).config.rudder_max_deg, 35.5);
   for (const bad of ['5', '91', '"45"', 'true']) {
-    const r = parseAndValidateDevConfig(text.replace('rudder_max_deg = 60', 'rudder_max_deg = ' + bad));
+    const r = parseAndValidateDevConfig(text.replace('rudder_max_deg = 50', 'rudder_max_deg = ' + bad));
     assert.match(r.error, /rudder_max_deg must be 10\.\.90/, bad);
   }
-  assert.equal(parseAndValidateDevConfig(text.replace('rudder_max_deg = 60', 'rudder_max_deg = 10')).config.rudder_max_deg, 10);
-  assert.equal(parseAndValidateDevConfig(text.replace('rudder_max_deg = 60', 'rudder_max_deg = 90')).config.rudder_max_deg, 90);
+  assert.equal(parseAndValidateDevConfig(text.replace('rudder_max_deg = 50', 'rudder_max_deg = 10')).config.rudder_max_deg, 10);
+  assert.equal(parseAndValidateDevConfig(text.replace('rudder_max_deg = 50', 'rudder_max_deg = 90')).config.rudder_max_deg, 90);
 });
 
 test('the Apply command carries rudderMax; validation keeps old commands unchanged', () => {

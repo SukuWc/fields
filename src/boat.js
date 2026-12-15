@@ -192,7 +192,7 @@ export const RUDDER_RETURN_SPEEDUP = 3;
 
 /** Former fixed autopilot rudder limit (was rudder_angle_max / 2, then
  *  pinned at 30°). The autopilot now saturates at the boat's
- *  rudder_angle_max (Dev TOML rudder_max_deg, default 60°); this constant
+ *  rudder_angle_max (Dev TOML rudder_max_deg, default 50°); this constant
  *  is kept only as the historical value for comparisons. */
 export const AUTOPILOT_RUDDER_MAX = 30;
 

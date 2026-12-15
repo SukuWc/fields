@@ -14,6 +14,6 @@ test('Rule 13 close-hauled stays 40° and is not the layline half-angle', () => 
   assert.notEqual(CLOSE_HAULED_TWA_DEG, laylineHalfAngleDeg(1));
   assert.equal(laylineHalfAngleDeg(1, { upwind: 5 }), 55);
   assert.equal(CLOSE_HAULED_TWA_DEG, 40, 'corrections must not mutate Rule 13');
-  assert.equal(DEV_CONFIG_DEFAULTS.layline_upwind_corr_deg, 0);
+  assert.equal(DEV_CONFIG_DEFAULTS.layline_upwind_corr_deg, 5);
   assert.equal(DEV_CONFIG_DEFAULTS.layline_downwind_corr_deg, 0);
 });
