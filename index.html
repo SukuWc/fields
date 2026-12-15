@@ -170,6 +170,15 @@
         background: #1a1a18; color: #f0e6d2; border: 1px solid rgba(255,210,120,0.35); border-radius: 4px;
         padding: 8px; resize: none; overflow: auto;
       }
+      /* The textarea and its backdrop <pre> must lay text out identically, or
+         the caret and selection land on the wrong line. Same tab width, no
+         ligatures / extra spacing, no mobile text inflation, same wrapping. */
+      #settings .toml-box, #settings .toml-highlight {
+        tab-size: 2; letter-spacing: 0; word-spacing: 0; text-indent: 0; text-transform: none;
+        font-variant-ligatures: none; font-kerning: none;
+        -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+        white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+      }
       #settings[data-tab="dev"],
       #settings[data-tab="room"] {
         display: flex; flex-direction: column; overflow: hidden;
@@ -1696,7 +1705,7 @@
 
     </style>
   
-    <script type="module" crossorigin src="/fields/assets/index-B2V1C1Kd.js"></script>
+    <script type="module" crossorigin src="/fields/assets/index-D3-Rh2wN.js"></script>
   </head>
   <body>
 
