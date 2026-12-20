@@ -154,6 +154,7 @@ export const TOKEN_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 export const MAX_BOATS_PER_CLIENT = 2;
 export const MAX_PLAYER_BOATS = 8;
+const BOT_PALETTE = [0xd81b60, 0x1e88e5, 0x43a047, 0xfb8c00, 0x8e24aa, 0x00897b, 0x6d4c41, 0x3949ab];
 // Room-wide settings come from the settings registry
 // (src/settings-registry.js): which commands are room commands, and each
 // field's type, range or allowed values. Only the room-dependent part (the
@@ -295,8 +296,12 @@ export class Room {
     this.inputs = new Map();
     // Per client: [{ id, name, color }] own boats.
     this.owned = new Map();
+    // Room-level bot opponents: [{ id, name, color }].
+    this.bots = [];
     // After a room-wide restart: per client [{ name, color }] to spawn again.
     this._respawn = null;
+    // After a room-wide restart: [{ name, color, chat? }] bot opponents to spawn again.
+    this._respawnBots = null;
     this._restarting = false;
     // Vote to restart (_vote): clients voting for a new race, and the last
     // { cast, total, you, can } sent to each client.
@@ -426,9 +431,14 @@ export class Room {
     const st = old.roomState().settings;
     // The base wind, not the scheduled one: the config applied next restarts the schedule.
     this._makeCore({ mapW, mapH, windAngle: old.sim.windBase.angle, windSpeed: old.sim.windBase.speed, simRes: st.simRes }, { nextSpawn: old.sim._nextSpawn, reason });
+    const keepBots = this.bots.length
+      ? this.bots.map((b) => ({ name: b.name, color: b.color }))
+      : (this._respawnBots ? this._respawnBots.map((s) => ({ name: s.name, color: s.color, ...(s.chat ? { chat: true } : {}) })) : []);
     // Old boat ids are gone with the old core; _restart respawns from _respawn.
     for (const key of keep.keys()) { if (key.parked) key.boats = []; else this.owned.set(key, []); }
+    this.bots = [];
     this._respawn = keep.size ? keep : null;
+    this._respawnBots = keepBots.length ? keepBots : null;
     // Statics (walls, marks) are new: resend to everyone.
     this.staticsSent.clear();
     this.broadcast({ type: 'info', info: this.info() });
@@ -547,6 +557,7 @@ export class Room {
     this.telemetry.clientLeave(this, client, { code, parked: telemParked, boats: telemBoats });
     if (!telemParked && telemBoats) this.telemetry.boat(this, client, 'leave', 'disconnect', telemBoats);
     if (this.clients.size === 0) {
+      if (this.parked.size === 0) this._clearBots();
       // Non-persistent: pause while empty (no CPU), keep for graceMs, then drop.
       // Persistent: keep the clock running so the world and /api/perf advance.
       if (this.persistent) { /* kept, still ticking */ }
@@ -568,6 +579,7 @@ export class Room {
     for (const b of e.boats) this.core.command({ type: 'removeBoat', id: b.id });
     for (const w of whos) this._chatSystem(`${w.name}'s boat ${w.n} was removed (did not come back)`);
     if (e.boats.length) this.telemetry.boat(this, null, 'leave', 'grace_expired', e.boats.length);
+    if (this.clients.size === 0 && this.parked.size === 0) this._clearBots();
   }
 
   // A returning client (same token): its boats, ownership and binding back.
@@ -660,6 +672,24 @@ export class Room {
   }
 
   _ownList(client) { return (this.owned.get(client) || []).map((b) => ({ id: b.id, name: b.name, color: b.color })); }
+  _botList() { return this.bots.map((b) => ({ id: b.id, name: b.name, color: b.color })); }
+  _sendBots() { this.broadcast({ type: 'event', ev: { type: 'roomBots', bots: this._botList() } }); }
+  _clearBots() {
+    this._respawnBots = null;
+    if (!this.bots.length) return;
+    const list = this.bots;
+    this.bots = [];
+    if (this.core) {
+      for (const b of list) this.core.command({ type: 'removeBoat', id: b.id });
+    }
+  }
+  _nextBotSpec(usedNames) {
+    let n = 1;
+    while (usedNames.has('Bot ' + n)) n++;
+    const name = 'Bot ' + n;
+    usedNames.add(name);
+    return { name, color: BOT_PALETTE[(n - 1) % BOT_PALETTE.length] };
+  }
   _bindings(client) {
     if (this.lockstep) { const own = (this.owned.get(client) || []).length; return own > 0 ? Math.min(own, 2) : this.core.sim.players.length; }
     return Math.min((this.owned.get(client) || []).length, 2);
@@ -715,7 +745,7 @@ export class Room {
         this._reclaim(client, m.token);
       }
       this.telemetry.clientInit(this, client, { reconnect: reclaimed });
-      this.send(client, { type: 'welcome', info: this.info(), room: this.core.roomState(), own: this._ownList(client), bindings: this._bindings(client), chat: this.chat, admin: this.adminState(client) });
+      this.send(client, { type: 'welcome', info: this.info(), room: this.core.roomState(), own: this._ownList(client), bots: this._botList(), bindings: this._bindings(client), chat: this.chat, admin: this.adminState(client) });
       return;
     }
     if (m.type === 'chat') { this.send(client, { type: 'result', id: m.id, r: this._chat(client, m.text) }); return; }
@@ -759,13 +789,14 @@ export class Room {
       // (_respawnDue, from the scenario's third tick): spawned at once on the
       // fresh core it would land before the scenario set up its start line,
       // so in the middle of the map instead of below the line.
-      if (!this._recorder && !this._respawn && !this.core.sim.players.some((b) => b.spawnId)) {
+      if (!this._recorder && !this._respawn && !this._respawnBots && !this.core.sim.players.some((b) => b.spawnId)) {
         this.newRace('join');
         if (!this._respawn) this._respawn = new Map();
         // "<name> joined" is posted when the boat is spawned (_respawnDue).
         this._joinChat = client;
       }
-      if (this._respawn) {
+      if (this._respawn || this._respawnBots) {
+        if (!this._respawn) this._respawn = new Map();
         const pending = this._respawn.get(client) || [];
         if (pending.length === 0) this._respawn.set(client, [{ name, color }]);
         return { ok: true, pending: true };
@@ -789,6 +820,84 @@ export class Room {
       if (r && who) this._chatSystem(`${who.name} left (boat ${who.n})`);
       if (r && who) this.telemetry.boat(this, client, 'leave', 'remove');
       return !!r;
+    }
+    if (c.type === 'spawnBots') {
+      const rawCount = c.count === undefined ? 1 : c.count;
+      if (!Number.isInteger(rawCount) || rawCount < 1) return { error: 'count must be a positive integer' };
+      const requested = Math.min(rawCount, MAX_PLAYER_BOATS);
+      if (!this._recorder && !this._respawn && !this._respawnBots && !this.core.sim.players.some((b) => b.spawnId)) {
+        this.newRace('join');
+        if (!this._respawnBots) this._respawnBots = [];
+      }
+      if (this._respawn || this._respawnBots) {
+        let queued = (this._respawnBots && this._respawnBots.length) || 0;
+        if (this._respawn) for (const specs of this._respawn.values()) queued += specs.length;
+        const free = MAX_PLAYER_BOATS - queued;
+        if (free <= 0) return { error: 'the room is full (' + MAX_PLAYER_BOATS + ' player boats)' };
+        const toAdd = Math.min(requested, free);
+        if (!this._respawnBots) this._respawnBots = [];
+        const used = new Set(this._respawnBots.map((b) => b.name));
+        for (let i = 0; i < toAdd; i++) this._respawnBots.push({ ...this._nextBotSpec(used), chat: true });
+        return { ok: true, pending: true, added: toAdd, requested, bots: this._botList() };
+      }
+      const current = this.core.sim.players.filter((b) => b.spawnId).length;
+      const free = MAX_PLAYER_BOATS - current;
+      if (free <= 0) return { error: 'the room is full (' + MAX_PLAYER_BOATS + ' player boats)' };
+      const toAdd = Math.min(requested, free);
+      const used = new Set(this.bots.map((b) => b.name));
+      const added = [];
+      for (let i = 0; i < toAdd; i++) {
+        const spec = this._nextBotSpec(used);
+        const r = this.core.command({ type: 'spawnBoat', name: spec.name, color: spec.color, bot: true });
+        if (r && r.id) {
+          const entry = { id: r.id, name: r.name, color: spec.color };
+          this.bots.push(entry);
+          added.push(entry);
+        }
+      }
+      if (added.length === 1) {
+        const who = this._chatBoat(added[0]);
+        this._chatSystem(`${who.name} joined (boat ${who.n})`);
+      } else if (added.length > 1) {
+        this._chatSystem(`Added ${added.length} bots: ${added.map((b) => b.name).join(', ')}`);
+      }
+      this._sendBots();
+      return { ok: true, added: added.length, requested, bots: this._botList() };
+    }
+    if (c.type === 'removeBots') {
+      if (this._respawnBots) {
+        let removedCount = 0;
+        if (typeof c.id === 'string') {
+          const i = this._respawnBots.findIndex((b) => b.id === c.id);
+          if (i >= 0) { this._respawnBots.splice(i, 1); removedCount = 1; }
+        } else if (Number.isInteger(c.count) && c.count > 0) {
+          const n = Math.min(c.count, this._respawnBots.length);
+          this._respawnBots.splice(this._respawnBots.length - n, n);
+          removedCount = n;
+        } else {
+          removedCount = this._respawnBots.length;
+          this._respawnBots = [];
+        }
+        if (this._respawnBots.length === 0) this._respawnBots = null;
+        this._sendBots();
+        return { ok: true, removed: removedCount, bots: this._botList() };
+      }
+      const removed = [];
+      if (typeof c.id === 'string') {
+        const i = this.bots.findIndex((b) => b.id === c.id);
+        if (i >= 0) removed.push(this.bots.splice(i, 1)[0]);
+      } else if (Number.isInteger(c.count) && c.count > 0) {
+        const n = Math.min(c.count, this.bots.length);
+        removed.push(...this.bots.splice(this.bots.length - n, n));
+      } else {
+        removed.push(...this.bots.splice(0, this.bots.length));
+      }
+      const whos = removed.map((b) => this._chatBoat(b));
+      for (const b of removed) this.core.command({ type: 'removeBoat', id: b.id });
+      if (whos.length === 1) this._chatSystem(`${whos[0].name} left (boat ${whos[0].n})`);
+      else if (whos.length > 1) this._chatSystem(`Removed ${whos.length} bots`);
+      this._sendBots();
+      return { ok: true, removed: removed.length, bots: this._botList() };
     }
     // Dev-tab autopilot PID, manual rudder limit (rudderMax), rudder force
     // limit (rudderMaxForce) and autopilot holdoff (autopilotHoldoffMs). Not a room
@@ -1045,6 +1154,9 @@ export class Room {
     for (const [client, list] of this.owned) if (list.length) keep.set(client, list.map((b) => ({ name: b.name, color: b.color })));
     // Absent owners' boats (grace period) come back too.
     for (const e of this.parked.values()) if (e.boats.length) { keep.set(e, e.boats.map((b) => ({ name: b.name, color: b.color }))); }
+    const keepBots = this.bots.length
+      ? this.bots.map((b) => ({ name: b.name, color: b.color }))
+      : (this._respawnBots ? this._respawnBots.map((s) => ({ name: s.name, color: s.color, ...(s.chat ? { chat: true } : {}) })) : []);
     this._restarting = true;
     // Every restart starts a fresh vote.
     this.restartVotes.clear();
@@ -1054,7 +1166,9 @@ export class Room {
     // appeared between stacked restarts, then arm a single respawn pass.
     this._removeAllPlayerBoats();
     for (const key of keep.keys()) { if (key.parked) key.boats = []; else this.owned.set(key, []); }
+    this.bots = [];
     this._respawn = keep.size ? keep : null;
+    this._respawnBots = keepBots.length ? keepBots : null;
     // Same room seed → same gust arrivals from the start of this race.
     this._reseedGustsFromRoomSeed();
     if (announceSeed) this._chatRoomSeed(this.windSeed());
@@ -1108,34 +1222,57 @@ export class Room {
 
   // Player boats kept across a restart, once the scenario placed its boats.
   _respawnDue() {
-    if (!this._respawn || this.core.sim.frame < 3) return;
+    if ((!this._respawn && !this._respawnBots) || this.core.sim.frame < 3) return;
     const due = this._respawn;
+    const dueBots = this._respawnBots;
     this._respawn = null;
+    this._respawnBots = null;
     // Drop any player boats that appeared while ownership was cleared
     // (e.g. a join during the restart window) so each kept client ends with
     // exactly the boats in `due`, not due + orphans.
     this._removeAllPlayerBoats();
-    for (const [key, specs] of due) {
-      if (key.parked) {
-        if (this.parked.get(key.token) !== key) continue;
-        key.boats = [];
-        for (const sp of specs) {
-          const r = this.core.command({ type: 'spawnBoat', name: sp.name, color: sp.color });
-          key.boats.push({ id: r.id, name: r.name, color: sp.color });
-          if (key.gains) this.core.command({ type: 'autopilotGains', boatId: r.id, ...key.gains });
+    if (due) {
+      for (const [key, specs] of due) {
+        if (key.parked) {
+          if (this.parked.get(key.token) !== key) continue;
+          key.boats = [];
+          for (const sp of specs) {
+            const r = this.core.command({ type: 'spawnBoat', name: sp.name, color: sp.color });
+            key.boats.push({ id: r.id, name: r.name, color: sp.color });
+            if (key.gains) this.core.command({ type: 'autopilotGains', boatId: r.id, ...key.gains });
+          }
+          this._markAway(key);
+          continue;
         }
-        this._markAway(key);
-        continue;
+        if (!this.clients.has(key)) continue;
+        this.owned.set(key, []);
+        for (const sp of specs) {
+          const r = this._spawn(key, sp);
+          if (this._joinChat === key && r && r.id) { const who = this._chatBoat({ id: r.id, name: r.name, color: sp.color }); this._chatSystem(`${who.name} joined (boat ${who.n})`); }
+          if (this._joinChat === key && r && r.id) this.telemetry.boat(this, key, 'join', 'spawn');
+        }
+        if (this._joinChat === key) this._joinChat = null;
+        this._sendOwn(key);
       }
-      if (!this.clients.has(key)) continue;
-      this.owned.set(key, []);
-      for (const sp of specs) {
-        const r = this._spawn(key, sp);
-        if (this._joinChat === key && r && r.id) { const who = this._chatBoat({ id: r.id, name: r.name, color: sp.color }); this._chatSystem(`${who.name} joined (boat ${who.n})`); }
-        if (this._joinChat === key && r && r.id) this.telemetry.boat(this, key, 'join', 'spawn');
+    }
+    if (dueBots) {
+      this.bots = [];
+      const chatted = [];
+      for (const sp of dueBots) {
+        const r = this.core.command({ type: 'spawnBoat', name: sp.name, color: sp.color, bot: true });
+        if (r && r.id) {
+          const entry = { id: r.id, name: r.name, color: sp.color };
+          this.bots.push(entry);
+          if (sp.chat) chatted.push(entry);
+        }
       }
-      if (this._joinChat === key) this._joinChat = null;
-      this._sendOwn(key);
+      if (chatted.length === 1) {
+        const who = this._chatBoat(chatted[0]);
+        this._chatSystem(`${who.name} joined (boat ${who.n})`);
+      } else if (chatted.length > 1) {
+        this._chatSystem(`Added ${chatted.length} bots: ${chatted.map((b) => b.name).join(', ')}`);
+      }
+      this._sendBots();
     }
   }
 

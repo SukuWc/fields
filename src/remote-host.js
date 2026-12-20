@@ -174,6 +174,7 @@ export class RemoteHost {
     this._nextPerf = null;
     this.room = null;
     this.own = [];
+    this.bots = [];
     this.bindings = 0;
     this.lastFrame = null;
     this.info = null;
@@ -464,6 +465,7 @@ export class RemoteHost {
         const again = !!this.info;
         this.room = m.room || null;
         this.own = m.own || [];
+        this.bots = Array.isArray(m.bots) ? m.bots : [];
         this.chat = Array.isArray(m.chat) ? m.chat : [];
         this.bindings = m.bindings || 0;
         this.info = m.info;
@@ -473,7 +475,7 @@ export class RemoteHost {
         if (again) {
           // A reconnect: the page applies the snapshot as it applies events.
           this.reconnects++;
-          for (const ev of [{ type: 'room', room: this.room }, { type: 'ownBoats', boats: this.own }, { type: 'bindControls', boats: this.bindings }, { type: 'chatHistory', chat: this.chat }]) {
+          for (const ev of [{ type: 'room', room: this.room }, { type: 'ownBoats', boats: this.own }, { type: 'roomBots', bots: this.bots }, { type: 'bindControls', boats: this.bindings }, { type: 'chatHistory', chat: this.chat }]) {
             for (const fn of this._listeners) fn(ev);
           }
         }
@@ -504,6 +506,7 @@ export class RemoteHost {
       case 'event':
         if (m.ev.type === 'room') this.room = m.ev.room;
         else if (m.ev.type === 'ownBoats') this.own = m.ev.boats || [];
+        else if (m.ev.type === 'roomBots') this.bots = m.ev.bots || [];
         else if (m.ev.type === 'bindControls') this.bindings = m.ev.boats || 0;
         else if (m.ev.type === 'restartVote') this.vote = { cast: m.ev.cast, total: m.ev.total, you: !!m.ev.you, can: !!m.ev.can };
         else if (m.ev.type === 'chat' && m.ev.msg) { this.chat.push(m.ev.msg); if (this.chat.length > 50) this.chat.shift(); }
