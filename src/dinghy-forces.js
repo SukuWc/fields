@@ -280,7 +280,7 @@ export function apparentWindAngleDeg(aw, hullAngleRad) {
 // beat, without tacking, uses up to about 19° (measured 16–19° over 1.5–8
 // m/s while she acquires the close-hauled target; 13–17° with the P-only
 // autopilot of #200). A tack drives the rudder toward the autopilot stop,
-// now rudder_max_deg (default 60°): measured peaks 48–51° over 1.5–8 m/s
+// now rudder_max_deg (60° then): measured peaks 48–51° over 1.5–8 m/s
 // (about 24° under the old 30° stop). 21° is above that acquisition helm
 // and well inside the tack, so settling onto a beat does not arm the
 // sheet and a tack does as the helm goes hard over. Release when that

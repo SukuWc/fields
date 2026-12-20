@@ -42,12 +42,12 @@ test('defaults match the registry and the boat PD controller', () => {
   assert.equal(DEV_CONFIG_DEFAULTS.autopilot_kd, AUTOPILOT_KD);
   assert.equal(DEV_CONFIG_DEFAULTS.flow_tracers, true);
   assert.equal(DEV_CONFIG_DEFAULTS.ladder_lines, true);
-  assert.equal(DEV_CONFIG_DEFAULTS.layline_upwind_corr_deg, 0);
+  assert.equal(DEV_CONFIG_DEFAULTS.layline_upwind_corr_deg, 5);
   assert.equal(DEV_CONFIG_DEFAULTS.layline_downwind_corr_deg, 0);
   assert.equal(DEV_CONFIG_DEFAULTS.tracer_count, 0);
   assert.equal(DEV_CONFIG_DEFAULTS.boat_trails, true);
   assert.equal(DEV_CONFIG_DEFAULTS.ghost_boat, false);
-  assert.equal(DEV_CONFIG_DEFAULTS.autopilot_holdoff_ms, 500);
+  assert.equal(DEV_CONFIG_DEFAULTS.autopilot_holdoff_ms, 750);
   assert.equal('sticky_autopilot' in DEV_CONFIG_DEFAULTS, false);
   assert.equal(DEV_CONFIG_DEFAULTS.plot, 'speed');
   for (const field of DEV_TOML_FIELDS) {
@@ -117,11 +117,11 @@ test('legacy prefs move into the document', () => {
   assert.equal(kept.migrated, false);
   assert.equal(kept.config.show_forces, false);
   assert.equal(kept.config.autopilot_kp, 3);
-  assert.equal(kept.config.autopilot_holdoff_ms, 500);
+  assert.equal(kept.config.autopilot_holdoff_ms, 750);
   const { autopilot_holdoff_ms: _drop, ...beforeHoldoff } = DEV_CONFIG_DEFAULTS;
   const oldSave = configFromStored({ ...beforeHoldoff, sticky_autopilot: false }, null, null);
   assert.equal(oldSave.config.autopilot_holdoff_ms, -1, 'a saved sticky_autopilot = false becomes -1');
-  assert.equal(holdoffFromLegacySticky(true), 500);
+  assert.equal(holdoffFromLegacySticky(true), 750);
   assert.equal(holdoffFromLegacySticky('off'), -1);
   assert.equal(holdoffFromLegacySticky('maybe'), undefined);
 });
@@ -132,7 +132,7 @@ test('gain validation rejects a bad command before any boat is named', () => {
   assert.match(validateAutopilotGains({ kp: 99, ki: 0, kd: 1 }).error, /autopilot_kp/);
   const fx = devClientEffects({ ...DEV_CONFIG_DEFAULTS, tracer_count: 0, plot: 'curl' });
   assert.equal(fx.tracerCount, null);
-  assert.equal(fx.laylineUpwindCorrDeg, 0);
+  assert.equal(fx.laylineUpwindCorrDeg, 5);
   assert.equal(fx.laylineDownwindCorrDeg, 0);
   assert.equal(devClientEffects({ ...DEV_CONFIG_DEFAULTS, layline_upwind_corr_deg: 3, layline_downwind_corr_deg: -2 }).laylineUpwindCorrDeg, 3);
   assert.equal(fx.plotType, PLOT_TOKENS.indexOf('curl'));
@@ -203,7 +203,7 @@ test('Apply, Revert and Reset match the room editor and invalid text does not ap
   assert.equal(commands.length, 1);
   assert.equal(commands[0].type, 'autopilotGains');
   assert.equal(commands[0].kp, AUTOPILOT_KP);
-  assert.equal(commands[0].rudderMax, 60);
+  assert.equal(commands[0].rudderMax, 50);
   assert.equal(commands[0].autopilotHoldoffMs, -1, 'the migrated holdoff rides on autopilotGains');
   assert.equal(visuals.at(-1).showForces, true);
   assert.equal(storage.getItem(STICKY_AUTOPILOT_KEY), null);
@@ -242,7 +242,7 @@ test('Apply, Revert and Reset match the room editor and invalid text does not ap
 
   doc.els.dev_config_reset.fire('click');
   assert.match(ta.value, /show_forces = false/);
-  assert.match(ta.value, /autopilot_holdoff_ms = 500/);
+  assert.match(ta.value, /autopilot_holdoff_ms = 750/);
   assert.equal(commands.length, 1, 'Reset does not apply');
   assert.equal(visuals.at(-1).showForces, true);
   doc.els.dev_config_revert.fire('click');

@@ -22,12 +22,13 @@ const tex = () => ({ image: { data: new Uint8Array(0) } });
 // Straight-ahead inflow at the stock, 3 m/s: the bow is −Y, so the point moves at vBodyY = −3.
 const AHEAD = { vBodyX: 0, vBodyY: -3 };
 
-test('default and registry match the boat constants', () => {
-  assert.equal(RUDDER_MAX_FORCE_N_DEFAULT, RUDDER_MAX_FORCE_N);
+test('Dev default 150 N; ranges match the boat constants (boat.js keeps 200 N)', () => {
+  assert.equal(RUDDER_MAX_FORCE_N, 200);
+  assert.equal(RUDDER_MAX_FORCE_N_DEFAULT, 150);
   assert.equal(RUDDER_MAX_FORCE_N_LIMITS.min, RUDDER_MAX_FORCE_N_MIN);
   assert.equal(RUDDER_MAX_FORCE_N_LIMITS.max, RUDDER_MAX_FORCE_N_MAX);
-  assert.equal(setting('rudderMaxForce').default, RUDDER_MAX_FORCE_N);
-  assert.equal(DEV_CONFIG_DEFAULTS.rudder_max_force_n, RUDDER_MAX_FORCE_N);
+  assert.equal(setting('rudderMaxForce').default, RUDDER_MAX_FORCE_N_DEFAULT);
+  assert.equal(DEV_CONFIG_DEFAULTS.rudder_max_force_n, RUDDER_MAX_FORCE_N_DEFAULT);
 });
 
 test('limiter: under the limit or no limit leaves the angle alone', () => {
@@ -203,11 +204,11 @@ test('boat: the autopilot command is limited too', () => {
 
 test('TOML and command: rudder_max_force_n default, range, carried as rudderMaxForce', () => {
   const text = stringifyDevConfig(DEV_CONFIG_DEFAULTS);
-  assert.match(text, new RegExp(`^rudder_max_force_n = ${RUDDER_MAX_FORCE_N}$`, 'm'));
+  assert.match(text, new RegExp(`^rudder_max_force_n = ${RUDDER_MAX_FORCE_N_DEFAULT}$`, 'm'));
   assert.match(text, /# rudder_max_force_n:/);
   const without = text.split('\n').filter((l) => !/^rudder_max_force_n/.test(l)).join('\n');
-  assert.equal(parseAndValidateDevConfig(without).config.rudder_max_force_n, RUDDER_MAX_FORCE_N);
-  const line = `rudder_max_force_n = ${RUDDER_MAX_FORCE_N}`;
+  assert.equal(parseAndValidateDevConfig(without).config.rudder_max_force_n, RUDDER_MAX_FORCE_N_DEFAULT);
+  const line = `rudder_max_force_n = ${RUDDER_MAX_FORCE_N_DEFAULT}`;
   assert.equal(parseAndValidateDevConfig(text.replace(line, 'rudder_max_force_n = 0')).config.rudder_max_force_n, 0);
   assert.equal(parseAndValidateDevConfig(text.replace(line, 'rudder_max_force_n = 250.5')).config.rudder_max_force_n, 250.5);
   for (const bad of ['-1', '5001', '"50"', 'true']) {

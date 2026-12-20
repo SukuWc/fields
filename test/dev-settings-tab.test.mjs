@@ -108,7 +108,7 @@ test('Dev tab is a TOML editor and the old controls are not duplicated', () => {
   assert.equal(settingDefault('plotSelect'), 'Plot speed');
   assert.equal(settingDefault('contrastSlider'), 0);
   assert.equal(settingDefault('boat_trails'), true);
-  assert.equal(settingDefault('autopilot_holdoff_ms'), 500);
+  assert.equal(settingDefault('autopilot_holdoff_ms'), 750);
   const prefs = playerPrefIds();
   for (const id of DEV_IDS) assert.ok(!prefs.includes(id), id);
   assert.ok(prefs.includes('vibrate'));
