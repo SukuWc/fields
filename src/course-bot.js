@@ -63,6 +63,12 @@ export const ROUND_BEYOND_M = 7;
 // ROUND_EXIT_M past the waypoint beyond the mark (along the outgoing leg).
 export const ROUND_ENTER_M = 14;
 export const ROUND_EXIT_M = 2;
+// Leeward / turning-back gate rounding: lock the chosen gate mark within
+// GATE_COMMIT_M, approach GATE_APPROACH_M on the near side of the slot, and
+// aim GATE_THROUGH_M past the gate line when crossing through.
+export const GATE_COMMIT_M = 25;
+export const GATE_THROUGH_M = 5;
+export const GATE_APPROACH_M = 3;
 // Side walls: tack / gybe when the hull is this close to a side wall and the
 // current course heads into it.
 export const WALL_MARGIN_M = 9;
@@ -234,7 +240,7 @@ export function nextCourseTarget(course, boat) {
   }
   const k = p.target;
   const r = course.rounding(k);
-  if (r.gate) return { kind: 'gate', at: r.at, side: 0, prev: r.prev, k };
+  if (r.gate) return { kind: 'gate', at: r.at, side: 0, prev: r.prev, next: r.next, a: r.a, b: r.b, len: r.len, tx: r.tx, ty: r.ty, nx: r.nx, ny: r.ny, k };
   return { kind: 'mark', at: r.at, side: r.side, prev: r.prev, next: r.next, midDeg: r.midDeg, roundedDeg: r.roundedDeg, k };
 }
 
@@ -269,6 +275,37 @@ export function beyondWaypoint(target, beyond = ROUND_BEYOND_M) {
   const a = target.midDeg / DEG;
   return { x: at.x + DMath.cos(a) * beyond, y: at.y + DMath.sin(a) * beyond };
 }
+// True when the leg after a gate turns back toward the near side of the gate
+// (e.g. a leeward gate at the end of a downwind leg).
+export function gateTurnsBack(r) {
+  if (!r || !r.next || !r.at) return false;
+  return (r.next.x - r.at.x) * r.nx + (r.next.y - r.at.y) * r.ny < 0;
+}
+
+// Pick which gate mark (0 = a, 1 = b) to round on a turning-back gate.
+// Prefers a mark with wall room outside it, else the nearer mark, else the
+// mark the current downwind gybe already heads toward (no extra gybe).
+export function chooseGateMark(r, p, s, wind, map = null) {
+  const marks = [r.a, r.b];
+  if (map && Number.isFinite(map.width) && Number.isFinite(map.height)) {
+    const halfW = map.width / 2 - 2, halfH = map.height / 2 - 2;
+    const ok = marks.map((m, idx) => {
+      const o = marks[1 - idx];
+      const ox = (m.x - o.x) / r.len, oy = (m.y - o.y) / r.len;
+      const ex = m.x + ox * (ROUND_OFFSET_M + 2), ey = m.y + oy * (ROUND_OFFSET_M + 2);
+      return Math.abs(ex) < halfW - 2 && Math.abs(ey) < halfH - 2;
+    });
+    if (ok[0] && !ok[1]) return 0;
+    if (ok[1] && !ok[0]) return 1;
+  }
+  const da = DMath.hypot(p.x - r.a.x, p.y - r.a.y);
+  const db = DMath.hypot(p.x - r.b.x, p.y - r.b.y);
+  if (Math.abs(da - db) > 2) return da < db ? 0 : 1;
+  const h = headingForTwa((s || 1) * DOWNWIND_VMG_DEG, wind);
+  const dot = DMath.sin(h) * r.tx - DMath.cos(h) * r.ty;
+  return dot >= 0 ? 1 : 0;
+}
+
 
 // ---------------------------------------------------------------------------
 // Start sequence (M3). Before the gun the bot holds in the pre-start box
@@ -1308,6 +1345,37 @@ export class CourseBot {
         this.rounding = false;
         return this.sailTo(sim, b, exit);
       }
+      if (pr && pr.gate && gateTurnsBack(pr)) {
+        const sFar = (p.x - pr.at.x) * pr.nx + (p.y - pr.at.y) * pr.ny;
+        if (this.gateExitK !== k0) {
+          this.gateExitK = k0;
+          const da = DMath.hypot(p.x - pr.a.x, p.y - pr.a.y);
+          const db = DMath.hypot(p.x - pr.b.x, p.y - pr.b.y);
+          const committed = this.gateK === k0 && (this.gateMark === 0 || this.gateMark === 1) ? this.gateMark : null;
+          this.gateExitMark = committed !== null && Math.abs(da - db) < 4 ? committed : (da <= db ? 0 : 1);
+        }
+        const idx = this.gateExitMark;
+        const M = idx === 0 ? pr.a : pr.b;
+        const O = idx === 0 ? pr.b : pr.a;
+        const ox = (M.x - O.x) / pr.len, oy = (M.y - O.y) / pr.len;
+        const out = (p.x - M.x) * ox + (p.y - M.y) * oy;
+        const dM = DMath.hypot(p.x - M.x, p.y - M.y);
+        if (dM < ROUND_EXIT_CLEAR_M + pr.len && sFar > -1.5 && (out < ROUND_OFFSET_M * 0.6 || sFar > 0)) {
+          this.rounding = false;
+          if (out < ROUND_OFFSET_M * 0.5) {
+            const corner = {
+              x: M.x + ox * ROUND_OFFSET_M + pr.nx * (ROUND_OFFSET_M * 0.8),
+              y: M.y + oy * ROUND_OFFSET_M + pr.ny * (ROUND_OFFSET_M * 0.8),
+            };
+            return this.sailTo(sim, b, corner, { rounding: true });
+          }
+          const exit = {
+            x: M.x + ox * (ROUND_OFFSET_M + 2) - pr.nx * ROUND_OFFSET_M,
+            y: M.y + oy * (ROUND_OFFSET_M + 2) - pr.ny * ROUND_OFFSET_M,
+          };
+          return this.sailTo(sim, b, exit, { rounding: true });
+        }
+      }
     }
     // Mark rounding: approach the side waypoint; close to it, carry on to
     // the waypoint beyond the mark (past the midpoint ray) so the mark is
@@ -1435,6 +1503,36 @@ export class CourseBot {
         return this.sailTo(sim, b, beyond, { rounding: true, sidePt: side, sideSign: tgt.side === PORT ? 1 : -1 });
       }
       return this.sailTo(sim, b, side);
+    }
+    if (tgt.kind === 'gate') {
+      this.rounding = false;
+      const sFar = (p.x - tgt.at.x) * tgt.nx + (p.y - tgt.at.y) * tgt.ny;
+      const u = (p.x - tgt.a.x) * tgt.tx + (p.y - tgt.a.y) * tgt.ty;
+      const prog = course.progressFor(b);
+      const tr = prog.trackers && prog.trackers.get(tgt.k);
+      if (sFar > -1 && (!tr || tr.crossings <= 0) && (u < 0 || u > tgt.len)) {
+        const back = { x: tgt.at.x - tgt.nx * ROUND_BACK_M, y: tgt.at.y - tgt.ny * ROUND_BACK_M };
+        return this.sailTo(sim, b, back);
+      }
+      let slot = tgt.at;
+      if (gateTurnsBack(tgt)) {
+        const dGate = DMath.hypot(p.x - tgt.at.x, p.y - tgt.at.y);
+        if (this.gateK !== tgt.k || dGate > GATE_COMMIT_M) {
+          this.gateK = tgt.k;
+          this.gateMark = chooseGateMark(tgt, p, this.tackSign(b), this.windFrom(sim, b), sim.map);
+        }
+        const M = this.gateMark === 0 ? tgt.a : tgt.b;
+        const O = this.gateMark === 0 ? tgt.b : tgt.a;
+        const ix = (O.x - M.x) / tgt.len, iy = (O.y - M.y) / tgt.len;
+        const inset = Math.min(ROUND_OFFSET_M, tgt.len / 2);
+        slot = { x: M.x + ix * inset, y: M.y + iy * inset };
+      }
+      const margin = Math.min(2, tgt.len / 4);
+      const aligned = u >= margin && u <= tgt.len - margin && sFar >= -5;
+      const aim = aligned
+        ? { x: slot.x + tgt.nx * GATE_THROUGH_M, y: slot.y + tgt.ny * GATE_THROUGH_M }
+        : { x: slot.x - tgt.nx * GATE_APPROACH_M, y: slot.y - tgt.ny * GATE_APPROACH_M };
+      return this.sailTo(sim, b, aim);
     }
     this.rounding = false;
     return this.sailTo(sim, b, tgt.at);
