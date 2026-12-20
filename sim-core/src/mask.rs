@@ -727,3 +727,79 @@ pub fn field_holds(lat: &Lattice, rects: &[i32], above: &mut [u8], below: &mut [
         }
     }
 }
+
+/// domainTrack.js largestHeldCluster: the largest 4-connected component of
+/// root cells with above >= hold that no window rectangle covers, scanned
+/// row-major over the interior; the first component of maximal size wins
+/// (strict `>`). `above` is the root field hold array, `rects` the boat and
+/// field windows. Returns the component in DFS pop order, as JS builds it
+/// (clusterCentroid sums it in that order).
+pub fn largest_held_cluster(w: usize, h: usize, above: &[u8], rects: &[i32], hold: f64, seed_min: f64) -> Option<Vec<u32>> {
+    let covered = |x: usize, y: usize| {
+        let (xi, yi) = (x as i32, y as i32);
+        rects.chunks_exact(4).any(|r| xi >= r[0] && xi < r[2] && yi >= r[1] && yi < r[3])
+    };
+    let mut seen = vec![0u8; w * h];
+    let mut stack: Vec<u32> = Vec::new();
+    let mut best: Option<Vec<u32>> = None;
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = x + y * w;
+            if seen[i] != 0 || (above[i] as f64) < hold {
+                continue;
+            }
+            if covered(x, y) {
+                continue;
+            }
+            let mut comp: Vec<u32> = Vec::new();
+            stack.push(i as u32);
+            seen[i] = 1;
+            while let Some(k) = stack.pop() {
+                comp.push(k);
+                let k = k as usize;
+                let cx = k % w;
+                let cy = k / w;
+                // nbrs in JS order: west, east, north, south.
+                let mut nbrs = [usize::MAX; 4];
+                let mut nn = 0;
+                if cx > 1 {
+                    nbrs[nn] = k - 1;
+                    nn += 1;
+                }
+                if cx + 2 < w {
+                    nbrs[nn] = k + 1;
+                    nn += 1;
+                }
+                if cy > 1 {
+                    nbrs[nn] = k - w;
+                    nn += 1;
+                }
+                if cy + 2 < h {
+                    nbrs[nn] = k + w;
+                    nn += 1;
+                }
+                for &nb in &nbrs[..nn] {
+                    if seen[nb] != 0 || (above[nb] as f64) < hold {
+                        continue;
+                    }
+                    let nx = nb % w;
+                    let ny = nb / w;
+                    if covered(nx, ny) {
+                        continue;
+                    }
+                    seen[nb] = 1;
+                    stack.push(nb as u32);
+                }
+            }
+            let len = comp.len() as f64;
+            let better = match &best {
+                None => true,
+                Some(b) => len > b.len() as f64,
+            };
+            if len >= seed_min && better {
+                best = Some(comp);
+            }
+        }
+    }
+    best
+}

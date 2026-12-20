@@ -1,6 +1,6 @@
 # sim-core: native sim core (Rust → WASM)
 
-Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1 #290: roles, ghost plan, fill, slide, teardown; 2b-2 #291: the refinement tree, restriction lists, stream sets, barriers, root edges; 2b-3 #292: DMath ports, the fine energy kick, overlap sync, the edge velocity; 2b-4a: per-frame mask building; 2b-4b: energy deposit and gust kernel), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
+Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the golden race and the A/B bench. **Phase 1 (#284) moved the root lattice of `Boltzmann` to Rust, phase 2a (#287) the refinement-domain hot path, and phase 2b moves the domain topology** (2b-1 #290: roles, ghost plan, fill, slide, teardown; 2b-2 #291: the refinement tree, restriction lists, stream sets, barriers, root edges; 2b-3 #292: DMath ports, the fine energy kick, overlap sync, the edge velocity; 2b-4a: per-frame mask building; 2b-4b: energy deposit and gust kernel; 2c: cell lists and field clusters), compiled to one `sim_core.wasm`, behind `SIM_BACKEND=wasm`. The JS sim stays the reference and the default.
 
 ## What runs where
 
@@ -18,13 +18,14 @@ Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the gold
 | Restriction (`averageToCoarse`: Eq. 33 average, moment strip, Eq. 30 write) | JS | Rust (phase 2a); since 2b-2 Rust also lists the cells a domain masks and owns |
 | Barrier refresh after a move (`_refreshBarriersLattice`) | JS | Rust (phase 2b-2) |
 | Same-level overlap sync (`syncPair`) | JS | Rust (phase 2b-3) |
-| Node roles, dilated mask, ghost locations, fluid list (`_buildSolid`, `_squareInside`, `_onH/VBoundary`, `_classifyNodes`) and the ghost plan | JS | Rust (phase 2b-1); JS turns the index lists into its cell arrays |
+| Node roles, dilated mask, ghost locations, fluid list (`_buildSolid`, `_squareInside`, `_onH/VBoundary`, `_classifyNodes`) and the ghost plan | JS | Rust (phase 2b-1); since 2c the JS cell arrays and ghost locations are built lazily, on first read |
 | Domain create (initial fill from the parent), slide (storage shift + fill of the uncovered strip), cells a new mask brings in | JS | Rust (phase 2b-1) |
 | Teardown: replaced windows, `resetTracking`, dropped field windows, root rebuild | GC | explicit `free()` of the domain's lattice and AMR state (phase 2b-1) |
 | Refinement tree: `_maskAt`, `levelAt`, `_ownsWrite`; `setMask`'s leavers (restricted) and enterers (filled); `_restrictLeaving`; stream sets (`_syncStreamCells`, root `_rebuildInteriorCells`) and the kernel stream mask | JS | Rust (phase 2b-2) |
 | `DMath` `sin`, `cos`, `log`, `log2`, `pow`, `hypot`, `exp` and JS's half-up `Math.round` | JS | ported to Rust (phase 2b-3), checked against JS on vectors; used by the edge velocity and the kick |
 | Per-frame mask building: disk floor (`buildClosedDiskMask`, `closeDiagonalContacts`), auto shell (`childShellFloor`), curl samples (`sampleRootCurl`, `sampleParentFluidCurl`), `stepCurlMask` (holds, growth, island seeding, erosion, `anchorDistance` / `trimOneLayer`, `fillEnclosed`), field island centroid and allow test, root field holds (`updateFieldHolds`) | JS | Rust (phase 2b-4a) |
-| `domainTrack` orchestration (`trackBoats`, `trackOne`, `placeChild`, `shiftToward`, `largestHeldCluster`, window open / replace / free) | JS | JS (see Phase 2b-4b) |
+| Field clusters (`largestHeldCluster`) | JS | Rust (phase 2c) |
+| `domainTrack` orchestration (`trackBoats`, `trackOne`, `placeChild`, `shiftToward`, window open / replace / free) | JS | JS: decisions over JS window objects (see Phase 2c) |
 | Boats, rules, wind, race | JS | JS |
 
 With the wasm backend the root populations live in WASM memory, structure of arrays, one `Float64Array` per field (`f0..fSW`, the eight `*_in` buffers, `rho`, `ux`, `uy`, `curl`, plus `barrier` and the stream mask as bytes). Each root cell is a `ViewCell` (src/boltzmann.js): its fields are accessors that read and write those arrays at its index, and it has `SimulationCell`'s methods. So refinement, boats, snapshots and hashing read and write root cells exactly as before, and the root step runs in WASM with no copying.
@@ -95,6 +96,17 @@ The tree goes in per call as a preorder list of (Amr pointer, lattice pointer, c
 ABI 7. `test/wasm-deposit.test.mjs` runs the JS and WASM backends side by side for 50 frames of moving boats (auto and fixed modes, resolution 0.5). Each frame it applies sail-like segments near the boats and across the map edge, point samples with and without `dropIfBlocked`, and gust kernels (default and large σ). After each deposit it compares the root populations, every window's populations and the pending fine injections in order; after each step it compares the full state as `wasm-tracking` does. It checks that the sim-core deposit ran, that fine kicks and gust samples occurred and that nested levels existed. Perturbing the redistribution scale in `deposit.rs` makes it fail. `test/wasm-dmath.test.mjs` also checks `exp`.
 
 Still JS after 2b-4b: the `domainTrack` orchestration (placing, sliding, replacing and freeing windows, `largestHeldCluster`), the JS half of `_classifyNodesNative` / `_rebuildInteriorCells` / `_syncStreamCells` (turning index lists into cell arrays), the push of fine kicks onto `pendingInjections`, field sampling, and boats, rules and wind.
+
+### Phase 2c: cell lists and field clusters
+
+After 2b-4b the largest JS items in a wasm tick were the JS halves of `_classifyNodesNative` (1.4%), `_rebuildInteriorCells` (1.1%) and `_syncStreamCells` (0.5%), which turned sim-core's index lists into arrays of cell objects, plus `largestHeldCluster` (0.24%).
+
+- **Cell lists.** On the wasm path `_classifyNodesNative` keeps `fluidCells`, `ghostCells` and `_ghostLoc`, and `_rebuildInteriorCells` keeps the root `streamCells` and `interiorCells`, as arrays that are built on first read from a copy of sim-core's index list (a Proxy over an array, `lazyCells` / `lazyGhostLoc` in src/boltzmann.js). A read builds exactly the arrays the eager loops built: the same cells in the same order, and fresh `{ fi, fj }` objects. The lists are replaced, never changed in place. The wasm kernel steps its own mask, so most of these lists are never read during a tick. `_syncStreamCells` still compares lengths, which needs no build.
+- **largestHeldCluster** runs in sim-core (`lat_largest_cluster`): the same row-major scan, DFS order and tie rule, returning the cluster in JS's pop order because `clusterCentroid` sums it in that order.
+
+ABI 8. `test/wasm-lists.test.mjs` runs the JS and WASM backends side by side for 70 frames of moving boats (auto and fixed modes, resolution 0.5). After tracking and after each step it reads every window's `fluidCells`, `ghostCells`, `streamCells` and `_ghostLoc`, and the root `streamCells` and `interiorCells`, and compares them by index, length, iteration, `slice` and spread. It also checks that the lists really are lazy, that the sim-core cluster search ran and found clusters, and that a field island opened.
+
+Still JS: the `domainTrack` orchestration. It decides where windows go and then creates, slides, replaces and frees JS `RefinementDomain` objects, which own JS lattices, cell arrays and the boat-to-window map. Moving the decisions alone would add calls between JS and sim-core without removing JS work; the decisions themselves are a few dozen arithmetic operations per frame and do not show in the profile. Also still JS: `slideLattice` for the mask and holds of a slid window, the push of fine kicks onto `pendingInjections`, field sampling, and boats, rules and wind.
 
 ### Why the parity test is meaningful with AMR still on JS
 

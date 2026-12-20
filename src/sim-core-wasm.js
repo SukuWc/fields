@@ -9,7 +9,7 @@
 export const FIELDS = ['f0', 'fN', 'fS', 'fE', 'fW', 'fNE', 'fSE', 'fNW', 'fSW',
   'fN_in', 'fS_in', 'fE_in', 'fW_in', 'fNE_in', 'fSE_in', 'fNW_in', 'fSW_in',
   'rho', 'ux', 'uy', 'curl'];
-export const SIM_CORE_ABI = 7;
+export const SIM_CORE_ABI = 8;
 export const KERNELS = { ref: 0, fused: 1 };
 
 /**
@@ -144,6 +144,23 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
       const r = new Uint8Array(memory.buffer, io, 2 * this.n);
       above.set(r.subarray(0, this.n));
       below.set(r.subarray(this.n, 2 * this.n));
+    }
+    // Phase 2c: largestHeldCluster over this (root) lattice. `rects` is the
+    // flat window list as for fieldHolds. Returns the cluster's cell indices
+    // in JS's order, or null.
+    largestCluster(rects, above, hold, seedMin) {
+      const nr = rects.length / 4;
+      const rp = ex.rects_buf(nr);
+      const io = ex.mask_io(this.n);
+      refresh();
+      new Int32Array(memory.buffer, rp, rects.length).set(rects);
+      new Uint8Array(memory.buffer, io, this.n).set(above);
+      const p = new Float64Array(memory.buffer, ex.mask_params(), 24);
+      p[8] = hold; p[11] = seedMin;
+      const n = ex.lat_largest_cluster(this.w, this.h);
+      refresh();
+      if (n === 0xffffffff || n === -1) return null;
+      return new Uint32Array(memory.buffer, ex.lat_cluster_ptr(), n).slice();
     }
     // Phase 2b-3: the edge velocity from DMath.cos / DMath.sin on sim-core.
     // False (nothing written) where DMath would use the built-in.
