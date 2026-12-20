@@ -1020,6 +1020,13 @@
       /* Second player: own row below Leave / status so it stands out. */
       #instrument_panel .instr-player #own_boat_add,
       #instrument_panel .instr-player #own_boat_remove2 { flex-basis: 100%; }
+      /* Bot opponents row in the Player menu. */
+      #instrument_panel .pm-bots { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; border-top: 1px solid rgba(255,255,255,0.12); }
+      #instrument_panel .pm-bots-label { font-size: var(--sz-fs-xs); opacity: 0.85; }
+      #instrument_panel .pm-bots-count { font: inherit; font-size: var(--sz-fs-xs); padding: 3px 6px; color: #fff; background: var(--sz-navy); border: 1px solid rgba(255,255,255,0.25); border-radius: var(--sz-r-sm); }
+      #instrument_panel .pm-bots-status { flex: 1 1 120px; min-width: 0; font-size: var(--sz-fs-xs); opacity: 0.85; }
+      #instrument_panel .pm-bots-status.is-error { color: #ffb0a0; opacity: 1; }
+      #instrument_panel .pm-bots-status:empty { display: none; }
 
       /* bp-touch */
       .bp-touch #settings_toggle {
@@ -1705,7 +1712,7 @@
 
     </style>
   
-    <script type="module" crossorigin src="/fields/assets/index-CJVgI-6Z.js"></script>
+    <script type="module" crossorigin src="/fields/assets/index-C6xf_af_.js"></script>
   </head>
   <body>
 
@@ -1773,7 +1780,7 @@
       <section id="instrument_panel" class="sz-panel" data-mode="readout" aria-label="Instruments">
         <div class="instr-head">
           <div class="instr-modes sz-tabs" role="group" aria-label="Instrument mode">
-            <button type="button" class="instr-mode sz-tab instr-mode-player" data-mode="player" hidden title="Player menu: join this room with your boat, leave, or add a second player">Player menu</button>
+            <button type="button" class="instr-mode sz-tab instr-mode-player" data-mode="player" hidden title="Player menu: join this room with your boat, leave, add a second player, or add bot opponents">Player menu</button>
             <button type="button" class="instr-mode sz-tab" data-mode="readout" aria-pressed="true">Readout</button>
             <button type="button" class="instr-mode sz-tab" data-mode="chart" title="Chart mode: strip charts of the last 30 / 60 / 120 s">Chart</button>
             <button type="button" class="instr-mode sz-tab" data-mode="instrument" disabled title="Instrument mode: coming later">Instrument</button>
@@ -1791,6 +1798,23 @@
           <span id="own_boat_status" class="pm-status" aria-live="polite"></span>
           <button type="button" id="own_boat_add" class="sz-btn" title="A second boat on this page: player 2 steers with A / D, W / S, F, G, Q / E, X; player 1 keeps the arrows, Space, Enter, , . /. The camera follows the midpoint of the two boats; zoom with = / -." hidden>Add second player</button>
           <button type="button" id="own_boat_remove2" class="sz-btn" hidden>Remove player 2</button>
+          <div class="pm-bots" role="group" aria-label="Bot opponents">
+            <label class="pm-bots-label" for="bot_opponents_count">Bots</label>
+            <select id="bot_opponents_count" class="pm-bots-count" aria-label="Number of bot opponents to add">
+              <option value="1" selected>1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+              <option value="5">5</option>
+              <option value="6">6</option>
+              <option value="7">7</option>
+              <option value="8">8</option>
+            </select>
+            <button type="button" id="bot_opponents_add" class="sz-btn" title="Add computer-controlled bot opponent(s) to this room">Add bot</button>
+            <button type="button" id="bot_opponents_remove" class="sz-btn" title="Remove one bot opponent from this room" hidden>Remove bot</button>
+            <button type="button" id="bot_opponents_clear" class="sz-btn" title="Remove all bot opponents from this room" hidden>Clear bots</button>
+            <span id="bot_opponents_status" class="pm-bots-status" aria-live="polite"></span>
+          </div>
         </div>
       </section>
     </div>
