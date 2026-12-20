@@ -36,7 +36,7 @@
 
 import { DMath } from './det-math.js';
 import { trueWindAngleDeg } from './rules.js';
-import { Course, PORT } from './course.js';
+import { Course, Gate, PORT } from './course.js';
 import { Boat } from './boat.js';
 import { Mark, markMassForBoat } from './mark.js';
 import { FinishLine, RaceResults } from './finish.js';
@@ -1566,6 +1566,39 @@ export function setupBotRules(sim, L = BOT_RULES_LAYOUT) {
   const results = new RaceResults(course);
   const bots = boats.map((boat, i) => new CourseBot(boat, { sim, ...L.bots[i] }));
   return { boats, marks: [windward, fp, fb, sp, rc], course, results, line, seq, bots };
+}
+
+
+// Scenario 36 layout (100 × 200 m, wind from +Y): windward mark (0, 55) to
+// port and leeward gate (−8, −55) / (8, −55) (16 m = 4 boat lengths wide).
+// The boat starts already on the downwind leg (target = gate 2), running on
+// starboard toward the gate before beating back to mark 1.
+export const BOT_GATE_LAYOUT = {
+  windward: { x: 0, y: 55 },
+  gate: [{ x: -8, y: -55 }, { x: 8, y: -55 }],
+  start: { x: 0, y: -70 },
+  boat: { x: 0, y: -10, twa: -DOWNWIND_VMG_DEG, speed: 2.5 },
+};
+
+// Build scenario 36 on a Sim: one boat on the downwind leg approaching a
+// leeward gate, then beating back upwind to mark 1 (2 laps, no start).
+export function setupBotLeewardGate(sim, L = BOT_GATE_LAYOUT) {
+  const map = sim.map;
+  const wind = map.wind_direction ?? 90;
+  const h = headingForTwa(L.boat.twa, wind);
+  const boat = new Boat(map, L.boat.x, L.boat.y, h);
+  if (L.boat.speed) {
+    boat.physics_model.setLinearVelocity({ x: DMath.sin(h) * L.boat.speed, y: -DMath.cos(h) * L.boat.speed });
+  }
+  const mass = markMassForBoat(boat.physics_model);
+  const windward = new Mark(map, L.windward.x, L.windward.y, { mass });
+  const gateA = new Mark(map, L.gate[0].x, L.gate[0].y, { mass });
+  const gateB = new Mark(map, L.gate[1].x, L.gate[1].y, { mass });
+  const course = new Course([windward, new Gate(gateA, gateB)], { start: L.start, laps: 2 });
+  course.progressFor(boat).seed(1);
+  const results = new RaceResults(course);
+  const bot = new CourseBot(boat, { sim });
+  return { boat, marks: [windward, gateA, gateB], course, results, bot };
 }
 
 // Signed TWA (+ = port) of heading h (rad), wind from windFromDeg: the
