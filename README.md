@@ -8,7 +8,7 @@
 
 ## Roadmap
 
-Last updated: 2026-12-20
+Last updated: 2026-12-21
 
 ### 1. Stabilize
 - [x] Fix scenario 1 crash (out-of-bounds read in `get_field_velocity`): [#2](https://github.com/SukuWc/fields/pull/2)
@@ -152,7 +152,7 @@ Last updated: 2026-12-20
 - [x] Input mapping in Settings → Player: the keyboard (Split / Boat 1 / Boat 2) and each gamepad (Boat 1 / Boat 2) choose which boat they drive, gamepads routed by pad index, saved with the player prefs: [#214](https://github.com/SukuWc/fields/pull/214)
 - [x] Bot helm (computer autopilot for a player boat): Settings → Preferences → Input mapping is now one row per boat (Boat 1, Boat 2) with columns Keyboard / Gamepad 1 / Gamepad 2 / Bot; Keyboard on both boats is the old Split, a gamepad drives one boat at most, old saved mappings are migrated. Ticking Bot makes the sim run the CourseBot (src/course-bot.js) for that boat (`botHelm` boat command, `bh` in the frame state, any host mode, a server room by boat id) and drops that boat's human input until it is unticked. Not the Autopilot drag circle (the heading autopilot's handle). Bot is not saved.: [#286](https://github.com/SukuWc/fields/pull/286)
 - [x] Fix: bot overlays (aim point, planned and tack paths, danger zones, meeting circles) for a player boat set to Bot in Input mapping; src/scene-state.js looked only at sim.raceBots and skipped the helm bots in sim.helmBots (multiplayer rooms): [#289](https://github.com/SukuWc/fields/pull/289)
-- [ ] Fix: computer player rounding a leeward gate (looped back through the gate, un-passed it and touched a gate mark); src/course-bot.js now aims through a slot inside the chosen gate mark and rounds it before beating away. Scenario 36 reproduces it
+- [x] Fix: computer player rounding a leeward gate (looped back through the gate, un-passed it and touched a gate mark); src/course-bot.js now aims through a slot inside the chosen gate mark and rounds it before beating away. Scenario 36 reproduces it: [#299](https://github.com/SukuWc/fields/pull/299)
 
 ### 4. Core race loop
 - [ ] Course: start line, marks, finish, boundary (partial: [#27](https://github.com/SukuWc/fields/pull/27) adds anchored mark buoy physics and scenario 11; [#28](https://github.com/SukuWc/fields/pull/28) adds anticlockwise triangle course progress, mark rounding, and scenario 12; [#31](https://github.com/SukuWc/fields/pull/31) adds gate marks and windward-leeward scenario 13; [#33](https://github.com/SukuWc/fields/pull/33) adds start line, RRS 26 start sequence, and scenario 14; [#38](https://github.com/SukuWc/fields/pull/38) adds the finish line and scenario 16; [#45](https://github.com/SukuWc/fields/pull/45) adds SailGP-style virtual boundaries, boundary room, crossing penalty, and scenario 19; still open: wider course use of the boundary)
