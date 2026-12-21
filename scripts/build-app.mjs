@@ -31,11 +31,20 @@ function resolveCommit() {
 }
 
 const version = resolveCommit();
+if (!fs.existsSync('public/sim_core.wasm')) {
+  const args = fs.existsSync('sim-core/pkg/sim_core.wasm')
+    ? ['scripts/build-sim-core.mjs', '--copy-to', 'public']
+    : ['scripts/build-sim-core.mjs'];
+  execFileSync(process.execPath, args, { stdio: 'inherit' });
+}
 fs.rmSync('dist-app', { recursive: true, force: true });
 execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--outDir', 'dist-app/play', '--emptyOutDir', '--logLevel', 'warn'], {
   stdio: 'inherit',
   env: { ...process.env, VITE_BASE_PATH: '/play/', VITE_SIM_HOST: 'remote', VITE_SIM_SERVER_URL: 'same-origin' },
 });
+if (!fs.existsSync('dist-app/play/sim_core.wasm')) {
+  throw new Error('dist-app/play/sim_core.wasm missing after vite build; run `npm run build:wasm`');
+}
 let landing = fs.readFileSync('apps/landing/index.html', 'utf8');
 if (!landing.includes('__BUILD_FOOTER__')) throw new Error('apps/landing/index.html missing __BUILD_FOOTER__ placeholder');
 const footer = version.url
