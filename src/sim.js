@@ -503,7 +503,7 @@ export class Sim {
     return { ok: true, boats: ids };
   }
 
-  spawnBoat({ name, color } = {}) {
+  spawnBoat({ name, color, bot } = {}) {
     this.activate();
     const p = this.spawnPoint();
     const boat = new Boat(this.map, p.x, p.y, 5 * Math.PI / 4);
@@ -515,15 +515,18 @@ export class Sim {
     }
     boat.input_autopilot_enabled_toggle();
     if (this.autopilotGains) this._writeAutopilotGains(boat, this.autopilotGains);
+    if (bot) boat.input_bot_helm(true);
     this.players.push(boat);
-    return { id: boat.spawnId, index: this.players.length - 1, x: p.x, y: p.y, name: boat.spawnName };
+    return { id: boat.spawnId, index: this.players.length - 1, x: p.x, y: p.y, name: boat.spawnName, ...(bot ? { bot: true } : {}) };
   }
 
   removeBoat(id) {
     const i = this.players.findIndex((b) => b.spawnId === id);
     if (i < 0) return false;
     this.activate();
-    this.players[i].physics_model_deinit();
+    const removed = this.players[i];
+    if (this.helmBots) this.helmBots.delete(removed.boatId);
+    removed.physics_model_deinit();
     this.players.splice(i, 1);
     return true;
   }

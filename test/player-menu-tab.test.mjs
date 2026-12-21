@@ -218,3 +218,98 @@ test('main.js tells the instrument panel when the page spectates', () => {
   assert.match(main, /instruments\.setSpectating\(ids\.length === 0\)/);
   assert.match(main, /savePrefs: playerPrefs && playerPrefs\.save/);
 });
+
+test('markup: Player menu includes bot opponent controls inside .instr-player', () => {
+  const at = html.indexOf('<section id="instrument_panel"');
+  const panel = html.slice(at, html.indexOf('</section>', at));
+  for (const id of ['bot_opponents_count', 'bot_opponents_add', 'bot_opponents_remove', 'bot_opponents_clear', 'bot_opponents_status']) {
+    assert.match(panel, new RegExp(`id="${id}"`), id);
+    assert.equal((html.match(new RegExp(`id="${id}"`, 'g')) || []).length, 1, id + ' once');
+  }
+  const rem2At = panel.indexOf('id="own_boat_remove2"');
+  const botsAt = panel.indexOf('id="bot_opponents_count"');
+  assert.ok(rem2At > 0 && botsAt > rem2At, 'Bot opponents row follows own-boat controls');
+  const drawerAt = html.indexOf('<div id="player_panel"');
+  const drawer = html.slice(drawerAt, html.indexOf('id="dev_panel"', drawerAt));
+  assert.ok(!drawer.includes('bot_opponents_add'), 'bot controls are not in Preferences drawer');
+});
+
+test('own boat: Player menu adds one or more bot opponents, removes, clears, and reports errors', async () => {
+  const ids = [
+    'own_boat_join', 'own_boat_leave', 'own_boat_add', 'own_boat_remove2',
+    'boat_name', 'own_boat_status', 'touch_controls', 'camera_follow',
+    'bot_opponents_count', 'bot_opponents_add', 'bot_opponents_remove',
+    'bot_opponents_clear', 'bot_opponents_status',
+  ];
+  const els = Object.fromEntries(ids.map((id) => [id, fakeEl({ id })]));
+  els.bot_opponents_count.value = '1';
+  const doc = { body: fakeEl(), getElementById: (id) => els[id] || null };
+  const hostListeners = [];
+  const commands = [];
+  let reply = { ok: true, added: 1 };
+  const host = {
+    kind: 'remote', own: [], bots: [],
+    on: (fn) => hostListeners.push(fn),
+    command: (c) => { commands.push(c); return Promise.resolve(reply); },
+  };
+  const emitBots = (bots) => { for (const fn of hostListeners) fn({ type: 'roomBots', bots }); };
+
+  setupOwnBoat(host, () => {}, {}, doc);
+  assert.equal(els.bot_opponents_add.textContent, 'Add bot');
+  assert.equal(els.bot_opponents_remove.hidden, true);
+  assert.equal(els.bot_opponents_clear.hidden, true);
+  assert.equal(els.bot_opponents_status.textContent, '');
+
+  // Add 1 bot while spectating
+  els.bot_opponents_add.click();
+  assert.deepEqual(commands.at(-1), { type: 'spawnBots', count: 1 });
+  emitBots([{ id: 'b1', name: 'Bot 1', color: 0xd81b60 }]);
+  assert.equal(els.bot_opponents_remove.hidden, false);
+  assert.equal(els.bot_opponents_clear.hidden, true);
+  assert.equal(els.bot_opponents_status.textContent, '1 bot in room');
+
+  // Change count to 3: button updates to "Add 3 bots" and sends count: 3
+  els.bot_opponents_count.value = '3';
+  els.bot_opponents_count.dispatchEvent({ type: 'change' });
+  assert.equal(els.bot_opponents_add.textContent, 'Add 3 bots');
+  reply = { ok: true, added: 3 };
+  els.bot_opponents_add.click();
+  assert.deepEqual(commands.at(-1), { type: 'spawnBots', count: 3 });
+  emitBots([
+    { id: 'b1', name: 'Bot 1', color: 0xd81b60 },
+    { id: 'b2', name: 'Bot 2', color: 0x1e88e5 },
+    { id: 'b3', name: 'Bot 3', color: 0x43a047 },
+    { id: 'b4', name: 'Bot 4', color: 0xfb8c00 },
+  ]);
+  assert.equal(els.bot_opponents_remove.hidden, false);
+  assert.equal(els.bot_opponents_clear.hidden, false);
+  assert.equal(els.bot_opponents_status.textContent, '4 bots in room');
+
+  // Remove 1 bot
+  reply = { ok: true, removed: 1 };
+  els.bot_opponents_remove.click();
+  assert.deepEqual(commands.at(-1), { type: 'removeBots', count: 1 });
+
+  // Clear all bots
+  els.bot_opponents_clear.click();
+  assert.deepEqual(commands.at(-1), { type: 'removeBots' });
+  emitBots([]);
+  assert.equal(els.bot_opponents_remove.hidden, true);
+  assert.equal(els.bot_opponents_clear.hidden, true);
+  assert.equal(els.bot_opponents_status.textContent, '');
+
+  // Partial add when room fills
+  els.bot_opponents_count.value = '4';
+  reply = { ok: true, added: 2, requested: 4 };
+  els.bot_opponents_add.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(els.bot_opponents_status.textContent, 'Added 2 bots (room full)');
+  assert.equal(els.bot_opponents_status.classList.contains('is-error'), false);
+
+  // Refused add shows error
+  reply = { error: 'the room is full (8 player boats)' };
+  els.bot_opponents_add.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(els.bot_opponents_status.textContent, 'Cannot add bots: the room is full (8 player boats)');
+  assert.equal(els.bot_opponents_status.classList.contains('is-error'), true);
+});
