@@ -27,7 +27,7 @@ import {
   RaceResults,
 } from './finish.js';
 import { setupTestRace, TEST_RACE_LAYOUT } from './race-bot.js';
-import { setupBotCourse, setupBotStart, setupBotRules } from './course-bot.js';
+import { setupBotCourse, setupBotStart, setupBotRules, setupBotLeewardGate } from './course-bot.js';
 import { SITUATIONS, setupBotSituation } from './bot-situations.js';
 import { setupBoundaryTest } from './boundary-scenario.js';
 import { chargePendingPenalty, PENALTY_MANEUVER_WINDOW_S } from './rules.js';
@@ -871,6 +871,28 @@ export function buildScenarios(sim) {
       sim.emit({ type: 'view', zoom: 60 });
     };
   }
+
+
+  // Leeward gate rounding (course-bot.js): one bot on the downwind leg
+  // approaching a 16 m leeward gate before beating back to windward mark 1.
+  // Scenario 36, spectator only.
+  scenarios[36] = makeScenario(
+    "Computer player: downwind approach and leeward gate rounding",
+    "One boat sailed by a computer player on a windward-leeward course (wind from +Y, no start sequence). She starts already on the downwind leg, running toward a 16 m leeward gate (two marks at x = ±8, y = −55), and must sail through the gate, round either gate mark without touching it or crossing back through the gate line, and beat back up to windward mark 1 at (0, 55). No keys are bound (you watch). Best in dev mode (uniform wind): set dev_mode = true in the room settings."
+  );
+  scenarios[36].frames[0] = () => {
+    const r = setupBotLeewardGate(sim);
+    sim.players.push(r.boat);
+    sim.marks.push(...r.marks);
+    sim.course = r.course;
+    sim.raceResults = r.results;
+    sim.raceBots = [r.bot];
+    nameMarks(sim.course, null);
+  };
+  scenarios[36].frames[1] = () => {
+    sim.emit({ type: 'view', follow: true });
+    sim.emit({ type: 'view', zoom: 60 });
+  };
 
   return scenarios;
 }
