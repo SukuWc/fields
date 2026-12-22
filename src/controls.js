@@ -644,8 +644,10 @@ export function setupControls(host, view, getCamera) {
   view.input_show_row_outline(settingDefault("show_row_outline"));
   document.getElementById("show_row_lines").checked = settingDefault("show_row_lines");
   view.input_show_row_lines(settingDefault("show_row_lines"));
-  document.getElementById("show_rule_labels").checked = settingDefault("show_rule_labels");
-  view.input_show_rule_labels(settingDefault("show_rule_labels"));
+  document.getElementById("show_boat_names").checked = settingDefault("show_boat_names");
+  view.input_show_boat_names(settingDefault("show_boat_names"));
+  document.getElementById("bot_aim_point").checked = settingDefault("bot_aim_point");
+  view.input_bot_aim_point(settingDefault("bot_aim_point"));
 
   _devMode = settingDefault("devmode");
   syncDevModeUi();
@@ -656,8 +658,11 @@ export function setupControls(host, view, getCamera) {
   document.getElementById("show_row_lines").addEventListener("change", () => {
     view.input_show_row_lines(document.getElementById("show_row_lines").checked);
   });
-  document.getElementById("show_rule_labels").addEventListener("change", () => {
-    view.input_show_rule_labels(document.getElementById("show_rule_labels").checked);
+  document.getElementById("show_boat_names").addEventListener("change", () => {
+    view.input_show_boat_names(document.getElementById("show_boat_names").checked);
+  });
+  document.getElementById("bot_aim_point").addEventListener("change", () => {
+    view.input_bot_aim_point(document.getElementById("bot_aim_point").checked);
   });
 
   document.getElementById("camera_follow").addEventListener("change", () => {

@@ -129,7 +129,7 @@ test('determinism: same inputs, same path', () => {
 test('scene payload capped; labels drawn above the paths', () => {
   const many = Array.from({ length: 200 }, (_, i) => ({ x: i, y: 0 }));
   assert.equal(pathForScene(many).length, PATH_MAX_POINTS);
-  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], pth: [[0, 0], [20, 20], [0, 40]], pl: 212, ptk: [[0, 0], [-20, 20], [0, 40]], ptl: 198 }], {});
+  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], pth: [[0, 0], [20, 20], [0, 40]], pl: 212, ptk: [[0, 0], [-20, 20], [0, 40]], ptl: 198 }], { bot_aim_point: true });
   const labels = g.filter((q) => q.type === 'label').map((q) => q.lines[0].text);
   assert.ok(labels.includes('212 m') && labels.includes('tack: 198 m'), JSON.stringify(labels));
   const l1 = g.find((q) => q.type === 'label' && q.lines[0].text === '212 m');

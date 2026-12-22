@@ -51,7 +51,7 @@ test('segment distance', () => {
 });
 
 test('debug draw: one dashed capsule outline per zone', () => {
-  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], zn: [[20, 0, 6, 40, 0]] }], {});
+  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], zn: [[20, 0, 6, 40, 0]] }], { bot_aim_point: true });
   const onOutline = (q) => Math.abs(q.y1) <= 6 + 1e-6 && Math.abs(q.y2) <= 6 + 1e-6 && q.x1 >= 14 - 1e-6 && q.x2 >= 14 - 1e-6 && q.x1 <= 46 + 1e-6 && q.x2 <= 46 + 1e-6;
   const outline = g.filter((q) => q.type === 'guide' && onOutline(q));
   assert.ok(outline.length >= 10, String(outline.length));
@@ -64,9 +64,9 @@ test('debug draw: one dashed capsule outline per zone', () => {
 });
 
 test('no aim lines: neither boat to aim nor a second line, no diamond', () => {
-  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], sa: [10, 20], wpr: 'duck' }], {});
+  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], sa: [10, 20], wpr: 'duck' }], { bot_aim_point: true });
   assert.equal(g.filter((q) => q.type === 'label').length, 0);
-  const none = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0] }], {});
+  const none = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0] }], { bot_aim_point: true });
   // Only the ring and its ticks: nothing but around the aim (10, 0).
   assert.ok(none.every((q) => Math.hypot(q.x1 - 10, q.y1) <= 2.7 && Math.hypot(q.x2 - 10, q.y2) <= 2.7));
   assert.ok(g.every((q) => Math.hypot(q.x1 - 10, q.y1) <= 2.7 && Math.hypot(q.x2 - 10, q.y2) <= 2.7));
@@ -96,7 +96,7 @@ test('mark-room zone keeps one radius at both ends', () => {
 });
 
 test('debug draw: tapered outline reaches 4 m at the boat end and 6 m ahead', () => {
-  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], zn: [[20, 0, 4, 40, 0, 6]] }], {}).filter((q) => q.type === 'guide');
+  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], zn: [[20, 0, 4, 40, 0, 6]] }], { bot_aim_point: true }).filter((q) => q.type === 'guide');
   const near = g.filter((q) => Math.abs(q.x1 - 20) < 0.3 && Math.abs(q.y1) > 3);
   assert.ok(near.some((q) => Math.abs(Math.abs(q.y1) - 4) < 0.05), JSON.stringify(near));
   const far = g.filter((q) => Math.abs(q.x1 - 40) < 0.3 && Math.abs(q.y1) > 3);

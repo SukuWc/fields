@@ -81,7 +81,9 @@ export const SETTINGS = [
   { id: 'boat_name', scope: 'player', panel: 'player', type: 'text', default: '', host: 'player_menu' },
   { id: 'show_row_outline', scope: 'player', panel: 'player', type: 'bool', default: false },
   { id: 'show_row_lines', scope: 'player', panel: 'player', type: 'bool', default: true },
-  { id: 'show_rule_labels', scope: 'player', panel: 'player', type: 'bool', default: true },
+  { id: 'show_boat_names', scope: 'player', panel: 'player', type: 'bool', default: true },
+  // Computer-player debug overlay (scene-build.js botAimGuides): aim point, planned paths, meeting circles and danger zones.
+  { id: 'bot_aim_point', scope: 'player', panel: 'player', type: 'bool', default: false },
   { id: 'camera_follow', scope: 'player', panel: 'player', type: 'bool', default: false },
   { id: 'field_plane', scope: 'player', panel: 'player', type: 'bool', default: true, subscription: 'field' },
   // Default off; touch-controls.js turns it on for phones and touch screens.
@@ -102,8 +104,8 @@ export const SETTINGS = [
   // this browser (fields.devConfig), never in the URL.
   { id: 'show_field', scope: 'player', panel: 'dev', control: false, type: 'bool', default: true, subscription: 'flow' },
   { id: 'ladder', scope: 'player', panel: 'dev', control: false, type: 'bool', default: true },
-  // Computer-player aim point overlay (scene-build.js botAimGuides): crosshair + dashed line, bot boats only.
-  { id: 'bot_aim_point', scope: 'player', panel: 'dev', control: false, type: 'bool', default: true },
+  // Course mark, gate, start and finish line name labels (scene-build.js).
+  { id: 'mark_names', scope: 'player', panel: 'dev', control: false, type: 'bool', default: false },
   // Drawn-layline half-angle corrections (degrees). Client draw only; Rule 13 untouched.
   { id: 'laylineUpwindCorr', scope: 'player', panel: 'dev', control: false, type: 'number', default: LAYLINE_UPWIND_CORR_DEG_DEFAULT, min: LAYLINE_CORR_DEG_LIMITS.min, max: LAYLINE_CORR_DEG_LIMITS.max },
   { id: 'laylineDownwindCorr', scope: 'player', panel: 'dev', control: false, type: 'number', default: LAYLINE_DOWNWIND_CORR_DEG_DEFAULT, min: LAYLINE_CORR_DEG_LIMITS.min, max: LAYLINE_CORR_DEG_LIMITS.max },
@@ -288,7 +290,7 @@ export function roomStateValue(s, settings) {
 // Query keys that once carried a preference (every player setting, plus the
 // old ?sticky_autopilot link). Preferences live only in localStorage; these
 // keys are ignored and stripped from old links (player-prefs.js).
-export const LEGACY_PREF_URL_KEYS = ['sticky_autopilot'];
+export const LEGACY_PREF_URL_KEYS = ['sticky_autopilot', 'show_rule_labels'];
 export function prefUrlKeys() {
   return [...SETTINGS.filter((s) => s.scope === 'player').map((s) => s.id), ...LEGACY_PREF_URL_KEYS];
 }
@@ -305,7 +307,9 @@ export const DEV_MODE_DISABLED = SETTINGS.filter((s) => s.devModeDisabled).map((
 export const REPLAY_DISPLAY_SETTING_IDS = new Set([
   'show_row_outline',
   'show_row_lines',
-  'show_rule_labels',
+  'show_boat_names',
+  'bot_aim_point',
+  'mark_names',
   'camera_follow',
   'field_plane',
   'show_field',

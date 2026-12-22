@@ -147,7 +147,7 @@ const tickFor = async (h, ms) => { const t = Date.now(); while (Date.now() - t <
   const c0 = awOf(A, room, rb.id);
   const l0 = awayLabels(A.lastFrame);
   check('the state carries the countdown for the absent owner\'s boat (10 s)', c0 === 10 || c0 === 9, `aw ${JSON.stringify(A.lastFrame.state.aw)}`);
-  check('…drawn as a label above that boat', l0.length === 1 && l0[0] === String(c0), JSON.stringify(l0));
+  check('…not drawn as an in-game text label above that boat', l0.length === 0, JSON.stringify(l0));
   await tickFor(A, 2200);
   const c1 = awOf(A, room, rb.id);
   check('it counts down', Number.isInteger(c1) && c1 >= 6 && c1 <= c0 - 2, `${c0} → ${c1}`);
