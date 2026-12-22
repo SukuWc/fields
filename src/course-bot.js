@@ -46,7 +46,8 @@ import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
 import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M } from './rules.js';
 import { racingBoats } from './finish-ghost.js';
-import { snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, noGoZones, zoneHit, ZONE_LOOK_S, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG } from './bot-rules.js';
+import { snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, noGoZones, zoneHit, maxZoneDanger, threatDanger, DANGER_BOUNDARY, LUFF_TWA_DEG, ZONE_LOOK_S, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG } from './bot-rules.js';
+import { Boundary } from './boundary.js';
 import { BOAT_LENGTH_M } from './rules.js';
 import { planPath, PATH_TACK_HYST_M, PATH_TACK_HYST0_M, PATH_TACK_COST_M } from './bot-path.js';
 
@@ -504,13 +505,24 @@ export class CourseBot {
     return sim.map.wind_direction;
   }
 
-  // Near a side wall on the side the current tack heads for.
+  // Near a side wall or virtual room boundary on the side the current tack heads for.
   sideWallAhead(sim, b, s, f) {
     const half = sim.map.width / 2 - 2;
     const c = b.x * f.nx + b.y * f.ny;         // cross-wind coordinate
     // Port tack (s +1) heads to +n.
     const wall = s > 0 ? half : -half;
-    return Math.abs(wall - c) <= WALL_MARGIN_M;
+    if (Math.abs(wall - c) <= WALL_MARGIN_M) return true;
+    if (sim.boundary && Number.isFinite(sim.boundary.x)) {
+      const yMin = Number.isFinite(sim.boundary.yMin) ? sim.boundary.yMin : -Infinity;
+      const yMax = Number.isFinite(sim.boundary.yMax) ? sim.boundary.yMax : Infinity;
+      if (b.y >= yMin && b.y <= yMax) {
+        const h = headingForTwa(s * UPWIND_VMG_DEG, this.windFrom(sim, b));
+        const dx = DMath.sin(h);
+        if (dx > 0.05 && sim.boundary.x - b.x <= WALL_MARGIN_M) return true;
+        if (dx < -0.05 && b.x + sim.boundary.x <= WALL_MARGIN_M) return true;
+      }
+    }
+    return false;
   }
 
   endWallAhead(sim, b, f, upwind) {
@@ -575,8 +587,11 @@ export class CourseBot {
     }
     if (kind === 'upwind') {
       let why = null;
+      const curDanger = this.path && Number.isFinite(this.path.maxDanger) ? this.path.maxDanger : 0;
+      const tackDanger = this.pathTack && Number.isFinite(this.pathTack.maxDanger) ? this.pathTack.maxDanger : 0;
       if (shouldTackUpwind(s, beta)) why = 'layline';
-      else if (PATH_FOLLOW && this.path && this.pathTack && this.pathTackSafe && this.path.s === s && this.pathTack.eff < this.path.eff - this.pathHyst) why = 'shorter path';
+      else if (PATH_FOLLOW && this.path && this.pathTack && this.path.s === s && tackDanger < curDanger && (this.pathTackSafe || curDanger >= DANGER_BOUNDARY)) why = 'lower danger';
+      else if (PATH_FOLLOW && this.path && this.pathTack && this.pathTackSafe && this.path.s === s && tackDanger <= curDanger && this.pathTack.eff < this.path.eff - this.pathHyst) why = 'shorter path';
       else if (this.sideWallAhead(sim, b, s, f)) why = 'side wall';
       else if (this.endWallAhead(sim, b, f, true)) {
         const ahead = (aim.x - p.x) * f.ux + (aim.y - p.y) * f.uy;
@@ -828,8 +843,8 @@ export class CourseBot {
     const s = this.tackSign(b);
     const recovering = !!(this.recovery && this.steps < this.recovery.until);
 
-    // No-go zones (debug draw: boats[i].zn; zoneStep).
-    this.zones = this.rules ? noGoZones(me, snaps, wind, { mark: ctx.mark, map: sim.map }) : [];
+    // No-go zones (debug draw: boats[i].zn / bz; zoneStep; danger trade-offs).
+    this.zones = this.rules ? noGoZones(me, snaps, wind, { mark: ctx.mark, map: sim.map, boundary: sim.boundary }) : [];
     // Planned path to the strategic aim on her tack, and the one after tacking now.
     this.planPaths(sim, b, me, s, wind, snaps);
     // 3. Keep clear.
@@ -918,6 +933,7 @@ export class CourseBot {
       const halfW = sim.map.width / 2, halfH = sim.map.height / 2;
       if (halfW - Math.abs(b.x) < PENALTY_WALL_CLEAR_M || halfH - Math.abs(b.y) < PENALTY_WALL_CLEAR_M) return true;
     }
+    if (sim.boundary && sim.boundary.distanceOf(b).dist < PENALTY_WALL_CLEAR_M) return true;
     return this.nearMark(sim, b);
   }
 
@@ -1005,7 +1021,33 @@ export class CourseBot {
     const pathAim = pa && !pa.blocked && pa.s === s && pa.detours > 0 && oid !== null && pa.active && pa.active[oid] && pa.sides && pa.sides[oid]
       ? this.pathLookahead({ x: me.x, y: me.y }) : null;
     if (pathAim) this.pathDucks = (this.pathDucks || 0) + 1;
-    const act = avoidAction(me, threat, s, wind, { upwind, planTwa: plan, canTack, choice, pathAim });
+    let act = avoidAction(me, threat, s, wind, { upwind, planTwa: plan, canTack, choice, pathAim });
+    // Risk trade-off: never execute a lower-danger maneuver (e.g. Rule 10/11
+    // duck or luff, danger 2) that drives the boat into a higher-danger zone
+    // (e.g. room boundary or wall, danger 4). Pick a lower-danger alternative.
+    const tDanger = threatDanger(threat.rule);
+    const v = Math.max(this.speedOf(b), 1.5);
+    const higherDanger = (tw) => maxZoneDanger(me, headingForTwa(tw, wind), v, this.zones, { look: AVOID_HORIZON_S, minDanger: tDanger + 1 });
+    if (higherDanger(act.twa) > tDanger) {
+      const tackTwa = -s * (upwind ? UPWIND_VMG_DEG : DOWNWIND_VMG_DEG);
+      const luffTwa = s * LUFF_TWA_DEG;
+      if (upwind && canTack() && higherDanger(tackTwa) <= tDanger) {
+        act = { kind: 'avoid-boundary-tack', twa: tackTwa, aim: act.aim, depower: false, tack: true };
+      } else if (upwind && higherDanger(luffTwa) <= tDanger) {
+        act = { kind: 'avoid-boundary-luff', twa: luffTwa, aim: act.aim, depower: true, tack: false };
+      } else if (higherDanger(tackTwa) <= tDanger) {
+        act = { kind: 'avoid-boundary-tack', twa: tackTwa, aim: act.aim, depower: false, tack: true };
+      } else {
+        // Fallback: choose the heading with the lowest maxZoneDanger.
+        let bestTwa = act.twa, bestD = higherDanger(act.twa);
+        for (const cand of [tackTwa, luffTwa, s * UPWIND_VMG_DEG, s * DOWNWIND_VMG_DEG, -s * DOWNWIND_VMG_DEG]) {
+          const d = maxZoneDanger(me, headingForTwa(cand, wind), v, this.zones, { look: AVOID_HORIZON_S });
+          if (d < bestD) { bestD = d; bestTwa = cand; }
+        }
+        const isTack = (bestTwa >= 0 ? 1 : -1) !== s;
+        act = { kind: isTack ? 'avoid-boundary-tack' : 'avoid-boundary-luff', twa: bestTwa, aim: act.aim, depower: !isTack, tack: isTack };
+      }
+    }
     this.avoiding = { kind: act.kind, rule: threat.rule, other: threat.other.id, t: threat.t };
     this.avoidCount++;
     this.leg = act.kind;
@@ -1089,7 +1131,10 @@ export class CourseBot {
         const tm = twaToward({ x: me.x, y: me.y }, ctx.mark, wind);
         fetch = tm < 0 && -tm >= UPWIND_VMG_DEG - CROSS_LAYLINE_NEAR_DEG && -tm < 90;
       }
-      if (fetch || (lead !== null && lead > CROSS_LEE_BOW_LEAD_S)) kind = 'tack';
+      const v = Math.max(this.speedOf(b), 1.5);
+      const duckHitsBoundary = maxZoneDanger(me, headingForTwa(s * 80, wind), v, this.zones, { look: AVOID_HORIZON_S, minDanger: DANGER_BOUNDARY }) >= DANGER_BOUNDARY;
+      const tackHitsBoundary = maxZoneDanger(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), v, this.zones, { look: AVOID_HORIZON_S, minDanger: DANGER_BOUNDARY }) >= DANGER_BOUNDARY;
+      if (fetch || (lead !== null && lead > CROSS_LEE_BOW_LEAD_S) || (duckHitsBoundary && !tackHitsBoundary)) kind = 'tack';
     }
     this.kcChoice = { other: o.id, kind, fetch: kind === 'tack' && fetch, until: this.steps + CROSS_CHOICE_HOLD_S * 30 };
     this.crossChoices = this.crossChoices || {};
@@ -1111,7 +1156,7 @@ export class CourseBot {
     this.pathSpeed = Number.isFinite(this.pathSpeed) ? this.pathSpeed + (vNow - this.pathSpeed) * PATH_SPEED_LP : vNow;
     const sides = this.path && this.path.sides && this.path.s === s ? this.path.sides : null;
     const active = this.path && this.path.active && this.path.s === s ? this.path.active : null;
-    const opts = { vmgDeg: UPWIND_VMG_DEG, wallMarginM: WALL_MARGIN_M, speed: this.pathSpeed, sides, active };
+    const opts = { vmgDeg: UPWIND_VMG_DEG, wallMarginM: WALL_MARGIN_M, boundary: sim.boundary, speed: this.pathSpeed, sides, active };
     const p = { x: me.x, y: me.y };
     const beating = Math.abs(b.twa) < 90;
     // Committed to a wrap (a duck on this tack): tack only for a clear gain.
@@ -1188,6 +1233,21 @@ export class CourseBot {
     // (Before it, also tacks up from a broad reach, or every turn, made the
     // 'boxes' / mirrored sweep variants much worse: corners, mark touches.)
     const turnBack = plan * s < 0 && !b.tacking && (racing || (Math.abs(plan) < 90 && Math.abs(b.twa) < 90));
+    // A tack/gybe that avoids a higher-danger zone (level 4 boundary/wall)
+    // is never postponed for a lower-danger boat (level 2 Rule 10/11/13).
+    if (plan * s < 0 && this.zones && this.zones.length) {
+      const v = Math.max(this.speedOf(b), 1.5);
+      const stayTwa = s * Math.abs(plan);
+      const stayDanger = Math.max(
+        maxZoneDanger(me, headingForTwa(stayTwa, wind), v, this.zones, { look: WALL_LOOK_S + 2, minDanger: DANGER_BOUNDARY }),
+        maxZoneDanger(me, b.hull_angle, v, this.zones, { look: WALL_LOOK_S + 2, minDanger: DANGER_BOUNDARY })
+      );
+      const planDanger = maxZoneDanger(me, headingForTwa(plan, wind), v, this.zones, { look: WALL_LOOK_S + 2, minDanger: DANGER_BOUNDARY });
+      if (stayDanger >= DANGER_BOUNDARY && planDanger < stayDanger) {
+        this.tackWait = 0;
+        return plan;
+      }
+    }
     // Just backed out of a tack (tackAbortStep): stay on this tack a while.
     if (this.abortHold && this.steps < this.abortHold.until && this.abortHold.side === s && plan * s < 0
       && !(this.driver.sim && this.nearMark(this.driver.sim, b))) {
@@ -1257,6 +1317,33 @@ export class CourseBot {
     const h = headingForTwa(plan, wind);
     const dx = DMath.sin(h), dy = -DMath.cos(h);
     const v = Math.max(this.speedOf(b), 1.5);
+    // Virtual room boundary (danger 4): always turn away before crossing it.
+    if (sim.boundary && Number.isFinite(sim.boundary.x)) {
+      const bx = sim.boundary.x;
+      const yMin = Number.isFinite(sim.boundary.yMin) ? sim.boundary.yMin : -Infinity;
+      const yMax = Number.isFinite(sim.boundary.yMax) ? sim.boundary.yMax : Infinity;
+      const x3 = b.x + dx * v * WALL_LOOK_S;
+      const y3 = b.y + dy * v * WALL_LOOK_S;
+      const inBand = (b.y >= yMin && b.y <= yMax) || (y3 >= yMin && y3 <= yMax);
+      const alreadyNear = inBand && Math.abs(b.x) > bx - WALL_GUARD_M && Math.sign(b.x) * dx > -0.05;
+      const headingOut = inBand && Math.abs(x3) > bx - WALL_GUARD_M && Math.abs(x3) > Math.abs(b.x) - 1e-9;
+      if (alreadyNear || headingOut) {
+        const sideOut = Math.abs(x3) >= Math.abs(b.x) ? Math.sign(x3 || b.x || 1) : Math.sign(b.x || 1);
+        const away = (mag) => {
+          const d1 = DMath.sin(headingForTwa(mag, wind)) * (-sideOut);
+          const d2 = DMath.sin(headingForTwa(-mag, wind)) * (-sideOut);
+          return d1 >= d2 ? mag : -mag;
+        };
+        if (Math.abs(plan) < 90) {
+          const onto = away(UPWIND_VMG_DEG);
+          if ((onto >= 0 ? 1 : -1) !== s) { this.tacks++; this.reason = 'boundary'; }
+          return onto;
+        }
+        const onto = away(DOWNWIND_VMG_DEG);
+        if ((onto >= 0 ? 1 : -1) !== s) { this.gybes++; this.reason = 'boundary'; }
+        return onto;
+      }
+    }
     const c = b.x * f.nx + b.y * f.ny, a = b.x * f.ux + b.y * f.uy;
     const c3 = c + (dx * f.nx + dy * f.ny) * v * WALL_LOOK_S;
     const a3 = a + (dx * f.ux + dy * f.uy) * v * WALL_LOOK_S;
@@ -1707,4 +1794,41 @@ export function headingTwa(h, windFromDeg) {
   if (d > 180) d -= 360;
   if (d <= -180) d += 360;
   return d;
+}
+
+// Scenario 37 layout (100 × 200 m, wind from +Y, virtual room boundary at
+// x = ±40 m): port-tack bot meets a starboard-tack bot near the east room
+// boundary. Ducking behind the starboard boat (Rule 10, danger 2) would carry
+// her across the east boundary (danger 4, unavoidable penalty), so she must
+// refuse the boundary-crossing duck and tack / stay inside the boundary.
+export const BOT_BOUNDARY_DANGER_LAYOUT = {
+  mapWidth: 100,
+  windward: { x: 0, y: 55 },
+  leeward: { x: 0, y: -55 },
+  start: { x: 0, y: -70 },
+  boats: [
+    { x: 26, y: -24, twa: UPWIND_VMG_DEG, speed: 2.6 },   // boat 0: port tack, heading toward east boundary
+    { x: 36, y: -16, twa: -UPWIND_VMG_DEG, speed: 2.6 },  // boat 1: starboard tack, crossing ahead near east boundary
+  ],
+};
+
+// Build scenario 37 on a Sim: two CourseBots beating toward mark 1 inside a
+// virtual room boundary, meeting near the east boundary line.
+export function setupBotBoundaryDanger(sim, L = BOT_BOUNDARY_DANGER_LAYOUT) {
+  const map = sim.map;
+  const wind = map.wind_direction ?? 90;
+  const boundary = new Boundary(L.mapWidth, { yMin: -(map.height ?? 200) / 2 + 2, yMax: (map.height ?? 200) / 2 - 2 });
+  const boats = L.boats.map((p) => {
+    const h = headingForTwa(p.twa, wind);
+    const b = new Boat(map, p.x, p.y, h);
+    if (p.speed) b.physics_model.setLinearVelocity({ x: DMath.sin(h) * p.speed, y: -DMath.cos(h) * p.speed });
+    return b;
+  });
+  const mass = markMassForBoat(boats[0].physics_model);
+  const windward = new Mark(map, L.windward.x, L.windward.y, { mass });
+  const leeward = new Mark(map, L.leeward.x, L.leeward.y, { mass });
+  const course = new Course([windward, leeward], { start: L.start, laps: 1 });
+  const results = new RaceResults(course);
+  const bots = boats.map((boat) => new CourseBot(boat, { sim }));
+  return { boats, marks: [windward, leeward], course, results, boundary, bots };
 }

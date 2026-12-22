@@ -1,0 +1,228 @@
+// Tiered danger zones & room boundaries for the computer player:
+// - bot-rules.js: DANGER_SOFT(1) < DANGER_ROW(2) < DANGER_MARK(3) < DANGER_BOUNDARY(4),
+//   noGoZones with boundary, zoneHit/maxZoneDanger priority.
+// - bot-path.js: boundary-aware basePath, never wrapping lower-danger zones
+//   into higher-danger zones, chooseBestPath lowest maxDanger first.
+// - course-bot.js: Scenario 37 (port/starboard crossing near east room boundary),
+//   refusing boundary-crossing Rule 10 duck, rule13Filter not blocking boundary tacks.
+// - scene-state.js & scene-build.js: zn 7th danger element, bz boundary strips,
+//   overlay labels gated by bot_aim_point.
+import './dom-stub.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DANGER_SOFT, DANGER_ROW, DANGER_MARK, DANGER_BOUNDARY,
+  BOUNDARY_ZONE_CLEAR_M, ZONE_R_NOW_M, ZONE_R_AHEAD_M,
+  snapshot, noGoZones, zoneDanger, zoneHit, maxZoneDanger,
+} from '../src/bot-rules.js';
+import { planPath, chooseBestPath } from '../src/bot-path.js';
+import { headingForTwa } from '../src/course-bot.js';
+import { SimCore } from '../src/host.js';
+import { botAimGuides } from '../src/scene-build.js';
+import { pendingPenaltyCount } from '../src/rules.js';
+import { Boundary } from '../src/boundary.js';
+
+const DT = 1 / 30;
+
+function boatSnap(id, x, y, twa, speed = 2.6, { wind = 90, room = false } = {}) {
+  const h = headingForTwa(twa, wind);
+  return snapshot({
+    boatId: id,
+    x,
+    y,
+    hull_angle: h,
+    twa,
+    vx: Math.sin(h) * speed,
+    vy: -Math.cos(h) * speed,
+    tacking: false,
+  }, { room });
+}
+
+test('danger level constants are strictly ordered 1 < 2 < 3 < 4', () => {
+  assert.equal(DANGER_SOFT, 1);
+  assert.equal(DANGER_ROW, 2);
+  assert.equal(DANGER_MARK, 3);
+  assert.equal(DANGER_BOUNDARY, 4);
+  assert.ok(DANGER_SOFT < DANGER_ROW && DANGER_ROW < DANGER_MARK && DANGER_MARK < DANGER_BOUNDARY);
+});
+
+test('noGoZones assigns danger 4 to boundary/wall, 3 to mark-room, 2 to row boats', () => {
+  const me = boatSnap('me', 10, 0, 50);
+  const stbd = boatSnap('stbd', 20, 10, -50);
+  const roomBoat = boatSnap('inside', 5, 50, -50, 2.5, { room: true });
+  const boundary = new Boundary(100, { yMin: -98, yMax: 98 });
+  const zones = noGoZones(me, [stbd, roomBoat], 90, {
+    mark: { x: 0, y: 55 },
+    map: { width: 100, height: 200 },
+    boundary,
+  });
+
+  const zBoundary = zones.find((z) => z.kind === 'boundary');
+  const zWall = zones.find((z) => z.kind === 'wall');
+  const zRoom = zones.find((z) => z.kind === 'room');
+  const zRows = zones.filter((z) => z.kind === 'row');
+
+  assert.ok(zBoundary, 'boundary zone emitted');
+  assert.equal(zBoundary.danger, DANGER_BOUNDARY);
+  assert.equal(zBoundary.x, boundary.x);
+  assert.equal(zBoundary.halfW, boundary.x - BOUNDARY_ZONE_CLEAR_M);
+
+  assert.ok(zWall, 'wall zone emitted');
+  assert.equal(zWall.danger, DANGER_BOUNDARY);
+
+  assert.ok(zRoom, 'mark-room zone emitted');
+  assert.equal(zRoom.danger, DANGER_MARK);
+
+  assert.ok(zRows.length >= 1, 'row zones emitted');
+  for (const z of zRows) assert.equal(z.danger, DANGER_ROW);
+  assert.equal(zoneDanger(zBoundary), 4);
+  assert.equal(zoneDanger(zRoom), 3);
+  assert.equal(zoneDanger(zRows[0]), 2);
+});
+
+test('zoneHit and maxZoneDanger support boundary and prioritize highest danger', () => {
+  const me = boatSnap('me', 30, 0, 50);
+  const boundaryZone = { kind: 'boundary', danger: DANGER_BOUNDARY, x: 40, halfW: 36, yMin: -98, yMax: 98 };
+  const rowZone = { kind: 'row', danger: DANGER_ROW, other: 'o', x: 33, y: 2, vx: 0, vy: 0, r: ZONE_R_NOW_M, r2: ZONE_R_AHEAD_M };
+
+  // Heading east (+X): hits row zone first, then boundary zone -> returns highest danger (4).
+  const eastH = Math.PI / 2;
+  const hit = zoneHit(me, eastH, 3, [rowZone, boundaryZone]);
+  assert.ok(hit, 'expected a hit heading east');
+  assert.equal(hit.zone.kind, 'boundary');
+  assert.equal(hit.danger, DANGER_BOUNDARY);
+  assert.equal(maxZoneDanger(me, eastH, 3, [rowZone, boundaryZone]), DANGER_BOUNDARY);
+
+  // Heading west (-X): moves away from both -> no hit.
+  const westH = -Math.PI / 2;
+  assert.equal(maxZoneDanger(me, westH, 3, [rowZone, boundaryZone]), 0);
+
+  // Outside boundary yMin..yMax: boundary does not trigger.
+  const farMe = boatSnap('me', 30, 150, 50);
+  assert.equal(maxZoneDanger(farMe, eastH, 3, [boundaryZone]), 0);
+
+  // minDanger filters out lower-danger row zones.
+  assert.equal(maxZoneDanger(me, eastH, 3, [rowZone], { minDanger: DANGER_MARK }), 0);
+});
+
+test('planPath respects boundary, refuses wrapping across boundary, and chooseBestPath picks lowest maxDanger', () => {
+  const boundary = new Boundary(100, { yMin: -98, yMax: 98 }); // x = ±40, halfW = 36
+  const map = { width: 100, height: 200 };
+  const bZone = { kind: 'boundary', danger: DANGER_BOUNDARY, x: boundary.x, halfW: boundary.x - BOUNDARY_ZONE_CLEAR_M, yMin: -98, yMax: 98 };
+
+  // Base path on port tack heading toward east boundary must tack before x = 36.
+  const p = planPath({ x: 25, y: -20 }, { x: 0, y: 55 }, 90, 1, [bZone], map, { boundary });
+  const maxX = Math.max(...p.pts.map((pt) => pt.x));
+  assert.ok(maxX <= boundary.x - BOUNDARY_ZONE_CLEAR_M + 0.2, 'base path stays inside boundary danger zone, got maxX=' + maxX);
+  assert.equal(p.maxDanger, 0);
+
+  // A row boat right beside the east boundary: wrapping behind her would cross x = 36 (danger 4),
+  // so the wrap must not cross the boundary.
+  const rowNearBoundary = { kind: 'row', danger: DANGER_ROW, rule: 'Rule 10', other: 'stbd', x: 34, y: -12, vx: -1.8, vy: 1.5, r: 4, r2: 6 };
+  const pPort = planPath({ x: 28, y: -18 }, { x: 0, y: 55 }, 90, 1, [rowNearBoundary, bZone], map, { boundary });
+  assert.ok(Math.max(...pPort.pts.map((pt) => pt.x)) <= boundary.x, 'wrap never crosses boundary line');
+
+  // Starboard tack (heading west, away from boundary) has maxDanger 0, strictly lower than a boundary-violating candidate.
+  const pStbd = planPath({ x: 28, y: -18 }, { x: 0, y: 55 }, 90, -1, [bZone], map, { boundary });
+  assert.equal(pStbd.maxDanger, 0);
+
+  const best = chooseBestPath([
+    { id: 'bad', maxDanger: DANGER_BOUNDARY, eff: 50, dangerEff: 500 },
+    { id: 'row', maxDanger: DANGER_ROW, eff: 120, dangerEff: 200 },
+    { id: 'clean', maxDanger: 0, eff: 140, dangerEff: 140 },
+  ]);
+  assert.equal(best.id, 'clean');
+
+  // When all zero-danger paths are blocked, choose lowest maxDanger (then lowest dangerEff).
+  const fallback = chooseBestPath([
+    { id: 'bound', maxDanger: DANGER_BOUNDARY, eff: 40, dangerEff: 200 },
+    { id: 'row-long', maxDanger: DANGER_ROW, eff: 120, dangerEff: 250 },
+    { id: 'row-short', maxDanger: DANGER_ROW, eff: 90, dangerEff: 180 },
+  ]);
+  assert.equal(fallback.id, 'row-short');
+});
+
+test('Scenario 37: port bot avoids east room boundary instead of ducking across it for Rule 10', () => {
+  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  core.command({ type: 'devMode', on: true });
+  core.command({ type: 'restart', scenario: 37 });
+  const sim = core.sim;
+
+  let maxX0 = -Infinity;
+  let minBoundDist0 = Infinity;
+  let sawKeepClear = false;
+  let sampleState = null;
+
+  for (let i = 0; i < 600; i++) { // 20 s
+    const out = core.tick({ dt: DT, held: [], present: i === 15 });
+    const [b0] = sim.players;
+    const d0 = sim.boundary.distanceOf(b0).dist;
+    if (b0.x > maxX0) maxX0 = b0.x;
+    if (d0 < minBoundDist0) minBoundDist0 = d0;
+    if (sim.raceBots[0].layer === 'keep-clear') sawKeepClear = true;
+    if (i === 15) sampleState = out.state;
+  }
+
+  assert.ok(sawKeepClear, 'Boat 0 actually encountered the Rule 10 keep-clear situation');
+  assert.ok(maxX0 < sim.boundary.x, 'Boat 0 stayed inside east boundary: maxX0=' + maxX0);
+  assert.ok(minBoundDist0 > 0, 'Boat 0 kept positive hull clearance from boundary: ' + minBoundDist0);
+  assert.equal(sim.boundary.crossings.length, 0, '0 boundary crossings');
+  assert.equal(pendingPenaltyCount(sim.players[0]), 0, 'Boat 0 has 0 penalties');
+  assert.equal(pendingPenaltyCount(sim.players[1]), 0, 'Boat 1 has 0 penalties');
+
+  // Verify sceneState emits danger levels in zn (7th element) and bz (boundary danger 4).
+  assert.ok(sampleState, 'sample sceneState captured');
+  const sb0 = sampleState.boats[0];
+  assert.ok(Array.isArray(sb0.zn) && sb0.zn.length >= 1, 'zn emitted for boat 0');
+  assert.equal(sb0.zn[0].length, 7, 'zn tuple includes 7th danger element');
+  assert.equal(sb0.zn[0][6], DANGER_ROW, 'row zone danger is 2');
+  assert.ok(Array.isArray(sb0.bz) && sb0.bz.length === 2, 'bz emits both east/west boundary strips');
+  assert.equal(sb0.bz[0][5], DANGER_BOUNDARY, 'boundary strip danger is 4');
+});
+
+test('botAimGuides renders danger level labels when bot_aim_point is on, stays silent when off', () => {
+  const boats = [
+    {
+      id: 'b0', x: 26, y: -24, ha: 0,
+      aim: [0, 55],
+      zn: [
+        [36, -16, 4, 20, -4, 6, DANGER_ROW],
+        [0, 55, 11, 0, 55, 11, DANGER_MARK],
+      ],
+      bz: [[1, 40, 36, -98, 98, DANGER_BOUNDARY]],
+    },
+  ];
+
+  // Off by default -> nothing drawn.
+  assert.equal(botAimGuides(boats, { bot_aim_point: false }).length, 0);
+
+  // On -> renders D2, D3, and boundary D4 badges + dashed boundary danger line.
+  const guides = botAimGuides(boats, { bot_aim_point: true });
+  const labels = guides.filter((g) => g.type === 'label').flatMap((g) => g.lines.map((l) => l.text));
+  assert.ok(labels.includes('danger zone · D2'), JSON.stringify(labels));
+  assert.ok(labels.includes('danger zone · D3'), JSON.stringify(labels));
+  assert.ok(labels.includes('boundary · D4'), JSON.stringify(labels));
+  assert.ok(guides.some((g) => g.type === 'guide' && Math.abs(g.x1 - 36) < 0.01 && Math.abs(g.x2 - 36) < 0.01), 'dashed inner boundary danger line drawn at x=36');
+
+  // Legacy 6-element zn tuple still renders plain "danger zone".
+  const legacy = botAimGuides([{ id: 'b0', x: 0, y: 0, aim: [0, 10], zn: [[5, 5, 4, 15, 5, 6]] }], { bot_aim_point: true });
+  const legacyLabels = legacy.filter((g) => g.type === 'label').flatMap((g) => g.lines.map((l) => l.text));
+  assert.ok(legacyLabels.includes('danger zone'), JSON.stringify(legacyLabels));
+});
+
+test('rule13Filter never postpones a boundary-avoiding tack (danger 4) for a lower-danger boat (danger 2)', () => {
+  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  core.command({ type: 'devMode', on: true });
+  core.command({ type: 'restart', scenario: 37 });
+  const sim = core.sim;
+  core.tick({ dt: DT, held: [], present: false });
+  const [b0, b1] = sim.players;
+  const bot0 = sim.raceBots[0];
+  // Place boat 0 right beside the east boundary (x=37, heading east on port tack),
+  // with boat 1 close by on starboard tack so wouldTackInto would normally postpone.
+  const me = boatSnap(b0.boatId, 37, -15, 50, 2.6);
+  const blocker = boatSnap(b1.boatId, 30, -10, -50, 2.6);
+  bot0.zones = noGoZones(me, [blocker], 90, { map: sim.map, boundary: sim.boundary });
+  const out = bot0.rule13Filter(b0, me, [blocker], 1, 90, -50);
+  assert.equal(out, -50, 'boundary-avoiding tack onto starboard (-50) is not postponed');
+});

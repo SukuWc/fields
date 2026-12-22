@@ -27,7 +27,7 @@ import {
   RaceResults,
 } from './finish.js';
 import { setupTestRace, TEST_RACE_LAYOUT } from './race-bot.js';
-import { setupBotCourse, setupBotStart, setupBotRules, setupBotLeewardGate } from './course-bot.js';
+import { setupBotCourse, setupBotStart, setupBotRules, setupBotLeewardGate, setupBotBoundaryDanger } from './course-bot.js';
 import { SITUATIONS, setupBotSituation } from './bot-situations.js';
 import { setupBoundaryTest } from './boundary-scenario.js';
 import { chargePendingPenalty, PENALTY_MANEUVER_WINDOW_S } from './rules.js';
@@ -892,6 +892,30 @@ export function buildScenarios(sim) {
   scenarios[36].frames[1] = () => {
     sim.emit({ type: 'view', follow: true });
     sim.emit({ type: 'view', zoom: 60 });
+  };
+
+  // Tiered danger zones near a virtual room boundary (course-bot.js
+  // setupBotBoundaryDanger): port-tack bot meets a starboard-tack bot near the
+  // east room boundary (x = ±40 m). Boundary (danger 4) outranks Rule 10
+  // (danger 2), so the port boat refuses to duck across the boundary and stays
+  // inside with zero boundary penalties.
+  scenarios[37] = makeScenario(
+    "Computer player: tiered danger zones near room boundary",
+    "Two bots beat upwind inside a virtual room boundary (x = ±40 m, wind from +Y). Boat 0 (port tack) meets Boat 1 (starboard tack) near the east boundary. Ducking astern for Rule 10 (danger 2) would drive Boat 0 across the room boundary (danger 4, unavoidable penalty), so Boat 0 refuses the boundary-crossing duck and tacks or holds inside with zero boundary penalties. Enable Bot debug overlays in Preferences to see danger levels (D2/D4)."
+  );
+  scenarios[37].frames[0] = () => {
+    const r = setupBotBoundaryDanger(sim);
+    sim.players.push(...r.boats);
+    sim.marks.push(...r.marks);
+    sim.course = r.course;
+    sim.raceResults = r.results;
+    sim.boundary = r.boundary;
+    sim.raceBots = r.bots;
+    nameMarks(sim.course, null);
+  };
+  scenarios[37].frames[1] = () => {
+    sim.emit({ type: 'view', follow: true });
+    sim.emit({ type: 'view', zoom: 55 });
   };
 
   return scenarios;

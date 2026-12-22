@@ -70,7 +70,7 @@
 //          { id, kind, stroke, r | v (local vertices), com? } (moving bodies);
 //          b: the boat id on a boat hull (finish ghost outlines)
 import { lineState, startGuideState } from './start.js';
-import { ZONE_LOOK_S } from './bot-rules.js';
+import { ZONE_LOOK_S, zoneDanger } from './bot-rules.js';
 import { pathForScene } from './bot-path.js';
 import { courseStatics, courseGuideState } from './course.js';
 import { finishLineState, finishGuideState, finishPlaceState } from './finish.js';
@@ -238,11 +238,37 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       // r, x2, y2], ...]: one capsule from the boat now to where she is
       // ZONE_LOOK_S ahead (x2, y2); tapered, radius r at the boat and r2
       // ahead (scene-build.js draws its outline).
-      const zl = Array.isArray(bot.zones) ? bot.zones.filter((z) => z.kind !== 'wall' && Number.isFinite(z.x) && Number.isFinite(z.r)) : [];
+      const zl = Array.isArray(bot.zones) ? bot.zones.filter((z) => z.kind !== 'wall' && z.kind !== 'boundary' && Number.isFinite(z.x) && Number.isFinite(z.r)) : [];
       if (zl.length) {
         const T = ZONE_LOOK_S, q = (v) => Math.round(v * 10) / 10;
-        s.boats[i].zn = zl.map((z) => [q(z.x), q(z.y), q(z.r), q(z.x + z.vx * T), q(z.y + z.vy * T), q(Number.isFinite(z.r2) ? z.r2 : z.r)]);
+        s.boats[i].zn = zl.map((z) => [q(z.x), q(z.y), q(z.r), q(z.x + z.vx * T), q(z.y + z.vy * T), q(Number.isFinite(z.r2) ? z.r2 : z.r), zoneDanger(z)]);
       }
+      // Boundary / nearby wall danger strips (danger 4): bz [[side, xLine, xInner, yMin, yMax, danger], ...].
+      const q = (v) => Math.round(v * 10) / 10;
+      const bzList = [];
+      const bZone = Array.isArray(bot.zones) ? bot.zones.find((z) => z && z.kind === 'boundary' && Number.isFinite(z.x)) : null;
+      if (bZone) {
+        const mh = sim.map ? sim.map.height / 2 : 200;
+        const yMin = Number.isFinite(bZone.yMin) ? Math.max(-mh, bZone.yMin) : -mh;
+        const yMax = Number.isFinite(bZone.yMax) ? Math.min(mh, bZone.yMax) : mh;
+        const d = zoneDanger(bZone);
+        for (const side of [1, -1]) {
+          bzList.push([side, q(side * bZone.x), q(side * bZone.halfW), q(yMin), q(yMax), d]);
+        }
+      } else {
+        const wZone = Array.isArray(bot.zones) ? bot.zones.find((z) => z && z.kind === 'wall' && Number.isFinite(z.halfW)) : null;
+        if (wZone && sim.map && Number.isFinite(b.x) && Number.isFinite(b.y)) {
+          const wallX = sim.map.width / 2 - 2;
+          const d = zoneDanger(wZone);
+          for (const side of [1, -1]) {
+            if (Math.abs(side * wallX - b.x) <= 18) {
+              const mh = sim.map.height / 2 - 2;
+              bzList.push([side, q(side * wallX), q(side * wZone.halfW), q(Math.max(-mh, b.y - 25)), q(Math.min(mh, b.y + 25)), d]);
+            }
+          }
+        }
+      }
+      if (bzList.length) s.boats[i].bz = bzList;
       // Planned path (bot-path.js): pth [[x, y], ...] (at most PATH_MAX_POINTS),
       // pl its effective length (m, tacks included); ptk / ptl the path after
       // tacking now, while she is beating.
