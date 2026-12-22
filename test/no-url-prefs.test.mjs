@@ -61,7 +61,7 @@ function prefsDoc() {
   };
   const els = {
     camera_follow: box('camera_follow', false),
-    show_rule_labels: box('show_rule_labels', true),
+    show_boat_names: box('show_boat_names', true),
     settings: { contains: (el) => inside.has(el) },
     reset_settings: { _on: {}, addEventListener(t, fn) { (this._on[t] ||= []).push(fn); } },
   };
@@ -85,14 +85,14 @@ test('changing a preference and reloading leaves the URL unchanged', () => {
     const doc = prefsDoc();
     installPlayerPrefs(doc);
     doc.userToggle('camera_follow');
-    doc.userToggle('show_rule_labels');
-    assert.deepEqual(JSON.parse(storage.getItem(PREFS_KEY)), { camera_follow: true, show_rule_labels: false });
+    doc.userToggle('show_boat_names');
+    assert.deepEqual(JSON.parse(storage.getItem(PREFS_KEY)), { camera_follow: true, show_boat_names: false });
     assert.equal(win.location.href, '/play/?host=local');
     // Reload: saved prefs come back from localStorage, the URL stays as it was.
     const again = prefsDoc();
     installPlayerPrefs(again);
     assert.equal(again.els.camera_follow.checked, true);
-    assert.equal(again.els.show_rule_labels.checked, false);
+    assert.equal(again.els.show_boat_names.checked, false);
     assert.equal(stripPrefsFromUrl(win), false);
     assert.equal(win.location.href, '/play/?host=local');
     assert.deepEqual(win.writes, [], 'nothing wrote to the URL');
@@ -100,27 +100,27 @@ test('changing a preference and reloading leaves the URL unchanged', () => {
 });
 
 test('a preference key in the URL is not applied; saved prefs win', () => {
-  const win = fakeWindow('/play/?host=local&camera_follow=1&show_rule_labels=0');
-  const storage = memoryStorage({ [PREFS_KEY]: JSON.stringify({ show_rule_labels: false }) });
+  const win = fakeWindow('/play/?host=local&camera_follow=1&show_boat_names=0');
+  const storage = memoryStorage({ [PREFS_KEY]: JSON.stringify({ show_boat_names: false }) });
   withGlobals(win, storage, () => {
     const doc = prefsDoc();
     installPlayerPrefs(doc);
     assert.equal(doc.els.camera_follow.checked, false, '?camera_follow=1 ignored');
-    assert.equal(doc.els.show_rule_labels.checked, false, 'saved value');
+    assert.equal(doc.els.show_boat_names.checked, false, 'saved value');
     assert.deepEqual(win.writes, []);
   });
 });
 
 test('Reset settings puts the Preferences back to defaults without touching the URL', () => {
   const win = fakeWindow('/play/?host=local');
-  const storage = memoryStorage({ [PREFS_KEY]: JSON.stringify({ camera_follow: true, show_rule_labels: false }) });
+  const storage = memoryStorage({ [PREFS_KEY]: JSON.stringify({ camera_follow: true, show_boat_names: false }) });
   withGlobals(win, storage, () => {
     const doc = prefsDoc();
     installPlayerPrefs(doc);
     assert.equal(doc.els.camera_follow.checked, true);
     for (const fn of doc.els.reset_settings._on.click) fn();
     assert.equal(doc.els.camera_follow.checked, false);
-    assert.equal(doc.els.show_rule_labels.checked, true);
+    assert.equal(doc.els.show_boat_names.checked, true);
     assert.equal(storage.getItem(PREFS_KEY), null);
     assert.deepEqual(win.writes, []);
   });

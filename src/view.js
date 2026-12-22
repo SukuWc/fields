@@ -18,10 +18,11 @@ export class View {
     this.show_refinement = false;
     this.show_row_outline = false;
     this.show_row_lines = true;
-    this.show_rule_labels = true;
+    this.show_boat_names = true;
+    this.mark_names = false;
     this.show_fields = false;
     this.show_ladder = true;
-    this.bot_aim_point = true;
+    this.bot_aim_point = false;
     // Drawn-layline half-angle corrections (degrees). Dev TOML only.
     this.layline_upwind_corr_deg = 0;
     this.layline_downwind_corr_deg = 0;
@@ -73,7 +74,8 @@ export class View {
   input_show_refinement(e) { this.show_refinement = !!e; }
   input_show_row_outline(e) { this.show_row_outline = !!e; }
   input_show_row_lines(e) { this.show_row_lines = !!e; }
-  input_show_rule_labels(e) { this.show_rule_labels = !!e; }
+  input_show_boat_names(e) { this.show_boat_names = !!e; }
+  input_mark_names(e) { this.mark_names = !!e; }
   input_camera_follow(e) { this.camera_follow = e; }
 
   input_camera_zoom_relative(e) {

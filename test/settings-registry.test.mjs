@@ -196,7 +196,7 @@ for (const m of html.matchAll(/<(input|select|textarea)\b([^>]*)>/g)) {
 // setting or an infrastructure key.
 {
   const keys = prefUrlKeys();
-  check('stripped keys: every player setting plus sticky_autopilot', keys.join() === [...PLAYER_SETTINGS.map((s) => s.id), 'sticky_autopilot'].join(), keys.join());
+  check('stripped keys: every player setting plus legacy keys', keys.join() === [...PLAYER_SETTINGS.map((s) => s.id), 'sticky_autopilot', 'show_rule_labels'].join(), keys.join());
   check('no room setting is a stripped key', ROOM_SETTINGS.every((s) => !keys.includes(s.id)));
   const infra = ['host', 'server', 'room', 'map_size', 'mapSize', 'scenario_selector', 'devmode', 'dev', 'hud', 'field_mode', 'replay', 'workerQueue', 'simPasses', 'settingsEdge', 'transport', 'send'];
   check('infrastructure keys are kept', infra.every((k) => !keys.includes(k)), infra.filter((k) => keys.includes(k)).join());

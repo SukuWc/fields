@@ -23,7 +23,6 @@ import {
   pairBoatsFromState,
   pairGuidesFromState,
   penaltyGuidesFromState,
-  roomGuidesFromState,
 } from './rules.js';
 import { hudFromState } from './hud.js';
 import { markTouchGuidesFromState } from './mark-touch.js';
@@ -186,7 +185,7 @@ function dashedPolyline(out, pts, color, opacity, dashM, gapM) {
 
 export function botAimGuides(boats, view) {
   const out = [];
-  if (view && view.bot_aim_point === false) return out;
+  if (!view || !view.bot_aim_point) return out;
   (boats || []).forEach((b, i) => {
     if (!b || !Array.isArray(b.aim) || !Number.isFinite(b.aim[0]) || !Number.isFinite(b.aim[1])) return;
     const color = boatColor(i);
@@ -300,45 +299,54 @@ export function buildGuides(state, statics, view) {
   // (state.fp, finish.js finishPlaceState) rides in the same badge: a medal
   // disc for 1–3, a navy number from 4, DSQ (renderer.js paints line.place);
   // a finished boat without a name gets the badge with 'Boat N'.
-  const places = finishPlaceMap(state.fp);
-  for (let i = 0; i < boats.length; i++) {
-    const place = boats[i].id != null ? places.get(boats[i].id) : undefined;
-    const name = (defs[i] && defs[i].name) || (place !== undefined ? 'Boat ' + i : null);
-    if (!name) continue;
-    const line = { text: name, role: 'markno', id: 'name' };
-    if (place !== undefined) line.place = place;
-    guides.push({ type: 'label', badge: true, x: boats[i].x, y: boats[i].y + 4, lines: [line] });
+  if (!view || view.show_boat_names !== false) {
+    const places = finishPlaceMap(state.fp);
+    for (let i = 0; i < boats.length; i++) {
+      const place = boats[i].id != null ? places.get(boats[i].id) : undefined;
+      const name = (defs[i] && defs[i].name) || (place !== undefined ? 'Boat ' + i : null);
+      if (!name) continue;
+      const line = { text: name, role: 'markno', id: 'name' };
+      if (place !== undefined) line.place = place;
+      guides.push({ type: 'label', badge: true, x: boats[i].x, y: boats[i].y + 4, lines: [line] });
+    }
   }
-  // Owner disconnected (server grace period, state.aw): whole seconds until
-  // the boat is removed, in red above the name badge.
-  const aw = state.aw || [];
-  for (let i = 0; i < boats.length && i < aw.length; i++) {
-    if (aw[i] > 0) guides.push({ type: 'label', badge: true, x: boats[i].x, y: boats[i].y + 5.6, lines: [{ text: String(aw[i]), role: 'badge', id: 'away' }] });
-  }
+  const showMarkNames = !!(view && view.mark_names);
   const b0 = boats[0] ? { x: boats[0].x, y: boats[0].y } : null;
-  if (state.start && statics.start) guides.push(...startGuidesFromState(statics.start, state.start, b0, now));
-  if (state.course && statics.course) guides.push(...courseGuidesFromState(statics.course, state.course, now));
-  if (state.finish && statics.finish) guides.push(...finishGuidesFromState(statics.finish, state.finish, now));
+  if (state.start && statics.start) {
+    const START_MARK_IDS = new Set(['start', 'rc', 'pin']);
+    for (const g of startGuidesFromState(statics.start, state.start, b0, now)) {
+      if (g.type !== 'label' || (showMarkNames && START_MARK_IDS.has(g.lines && g.lines[0] && g.lines[0].id))) guides.push(g);
+    }
+  }
+  if (state.course && statics.course) {
+    for (const g of courseGuidesFromState(statics.course, state.course, now)) {
+      if (g.type !== 'label' || showMarkNames) guides.push(g);
+    }
+  }
+  if (state.finish && statics.finish) {
+    for (const g of finishGuidesFromState(statics.finish, state.finish, now)) {
+      if (g.type !== 'label' || showMarkNames) guides.push(g);
+    }
+  }
   if (statics.boundary) guides.push(...boundaryGuides(statics.boundary));
-  if (state.br) guides.push(...roomGuidesFromState(state.br, 'boundaryRoom', boats));
-  if (state.mr) guides.push(...roomGuidesFromState(state.mr, 'markRoom', boats));
   if (state.pair) {
     const at = pairBoatsFromState(state.boats, statics.hulls);
-    // Player settings "Right-of-way lines" (red/green ribbons) and "Rule
-    // labels" (rule number text at the pair midpoint, incl. Rule 15 progress).
-    // Stern marks and badges stay. No view (scripts, tests): both shown.
+    // Player setting "Right-of-way lines" (red/green ribbons). Rule text labels
+    // are omitted so only boat names (and optional bot debug / mark names) draw.
     const lines = !view || view.show_row_lines !== false;
-    const labels = !view || view.show_rule_labels !== false;
     for (const p of state.pair) {
-      let g = pairGuidesFromState(p, at);
+      let g = pairGuidesFromState(p, at).filter((r) => r.type !== 'label');
       if (!lines) g = g.filter((r) => r.type !== 'rule');
-      if (!labels) g = g.filter((r) => !(r.type === 'label' && !r.badge));
       guides.push(...g);
     }
   }
   if (state.mt) guides.push(...markTouchGuidesFromState(state.mt));
   if (state.cf) guides.push(...contactGuidesFromState(state.cf));
-  if (state.pen) guides.push(...penaltyGuidesFromState(state.pen, boats));
+  if (state.pen) {
+    for (const g of penaltyGuidesFromState(state.pen, boats)) {
+      if (g.type !== 'label') guides.push(g);
+    }
+  }
   if (state.amr && statics.lat) {
     const bm = { width: statics.lat.w, height: statics.lat.h, resolution: statics.lat.res, amrMode: state.amr.mode };
     pushRefinementGuides(guides, state.amr.d.map((d) => new DomainOutline(d)), bm);
