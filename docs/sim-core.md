@@ -10,8 +10,8 @@ Plan: the native sim core proposal (phases 0–8). Phase 0 (#282) added the gold
 | Root curl (`computeCurl`) | JS | Rust |
 | Root boundaries (`setBoundaries`) | JS | Rust (phase 2b-2), edge velocity from Rust's `DMath` port (phase 2b-3) |
 | Fine energy kick (`_applyForceFineCell` per pending injection, each substep; 0.32 speed cap and the root's tallies) | JS | Rust (phase 2b-3) |
-| Energy deposit (`apply_energy`, `apply_energy_segment`, `depositBilinear` with the blocked-corner redistribution and the nearest-ring fallback, root kicks) and the gust kernel (`injectEllipticalKernel`) | JS | Rust (phase 2b-4b); the fine kicks go back to JS `pendingInjections` |
-| Field sampling (`get_field_velocity`, `getVelocityAt`) | JS | JS, through view cells |
+| Energy deposit (`apply_energy`, `apply_energy_segment`, `apply_energy_segments`, `apply_energy_batch`, `depositBilinear` with the blocked-corner redistribution and the nearest-ring fallback, root kicks) and the gust kernel (`injectEllipticalKernel`) | JS | Rust (phase 2b-4b; batched in phase 3 via `lat_deposit_segments` / `lat_deposit_points`); fine kicks go back to JS `pendingInjections` and upload once per step |
+| Field sampling (`get_field_velocity`, `getVelocityAt`, `FluidWind`, `ringWindSample`, `encodeVectorGrids`, `sampleFlowGrid`) | JS | Rust batched (phase 3: `lat_sample_velocity`, `lat_sample_wind_stencil`, `lat_sample_grid`); single-point `get_field_velocity` stays on JS views |
 | Refinement domains: collide/stream of every level, curl | JS | Rust (phase 2a), same kernels as the root |
 | Ghost injection along the interface (`injectFromCoarse`: f_neq decomposition, Eq. 34 copy, bilinear centre, Eq. 38/39 cubic, Eq. 29 write) | JS | Rust (phase 2a), from a per-domain plan that Rust builds (phase 2b-1) |
 | Ghost t-state snapshot, restore and t+½ interpolation (`saveCoarseBoundary`, §3.5) | JS | Rust (phase 2a) |
@@ -171,6 +171,20 @@ SIM_BACKEND=wasm-ref ...                        # the reference kernel
 
 - Whole race: `npm run bench:ab -- --ref HEAD --backend js --backend wasm --backend wasm-ref` (docs/ab-bench.md). Each WASM variant builds that ref's own `sim-core`.
 - Root lattice only: `node scripts/sim-core/lattice-bench.mjs [--backend js --backend wasm --backend wasm-ref] [--res 0.5,1,2,4]`. It times `physics_model_step` on a lattice with no domains (the work phase 1 moves) at several root sizes, with the same hash gate and statistics.
+
+## Phase 3: boundary batching (ABI 9)
+
+`sim-core/src/sample.rs` and the batched deposit entry points in `sim-core/src/lib.rs` eliminate per-cell and per-segment JS↔WASM crossings on the hot sampling, sail-injection, and vector-field encoder paths while keeping every result bit-identical to the JS reference:
+
+- **Ordered velocity & wind sampling** (`sample_in_buf`, `sample_out`, `lat_sample_velocity`, `lat_sample_wind_stencil`):
+  - `Boltzmann.sampleFieldVelocities(coords, out, count)` evaluates an arbitrary ordered batch of world-space `(wx, wy)` coordinates in one WASM call, walking the live AMR tree once and preserving exact JS parenthesisation and clamping. Used by `sampleFlowGrid` (`src/flow-tracers.js`).
+  - `Boltzmann.sampleWindStencils(coords, radius, step, out, count)` sums the `FluidWind` 5×5 stencil in exact `(dx, dy)` order inside WASM and returns raw sums so JS applies `velScale` and `/ 25` in the exact JS order. Used by `FluidWind.getWind`, `FluidWind.getWindBatch`, and `Map.get_wind_ring` (replacing 25 or 500 JS view-cell lookups with 1 WASM call).
+- **Batched sail & point injection** (`dep_batch_buf`, `lat_deposit_segments`, `lat_deposit_points`):
+  - `Boltzmann.apply_energy_segments(segments)` and `Boltzmann.apply_energy_batch(samples, opts)` upload all segments/points in a dynamically grown scratch buffer and execute them in exact input order under one AMR tree parse. Used by `Sim.step` (`src/sim.js`).
+  - `RefinementDomain._applyInjections` uploads `pendingInjections` once per `physics_model_step` instead of re-uploading on every fine substep (2×/4×/8× per tick).
+- **Batched encoder grid sampling** (`lat_sample_grid`, `sample_flags`):
+  - `Boltzmann.sampleEncoderGrid(dom, x0, y0, dx, w, h)` samples an entire root or refinement-domain interior grid in one WASM call, reading `role` and `barrier` directly in linear memory and returning flat `flags` (0 fluid, 1 barrier, 2 hidden) and `[vx, vy]` buffers. Used by `encodeVectorGrids` (`src/vector-field.js`) for server vector-field streaming and replay encoding.
+- All scratch buffers (`DEP_IN`, `SAMPLE_IN`, `SAMPLE_OUT`, `SAMPLE_FLAGS`) grow dynamically with no fixed cap on boats, domains, segments, or grid size. `SIM_CORE_ABI` is bumped from 8 to 9. Covered by `test/wasm-batch.test.mjs` and `cargo test` in `sim-core/`.
 
 ## Phase 4: static client build, browser replays, browser parity & ARM
 
