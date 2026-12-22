@@ -64,7 +64,7 @@ export class ReplayHost {
    * fetchRecord(id): Promise of the record (tests). worker: false runs the
    * replay on the page. memoryMB / scan: keyframe budget and look-ahead.
    */
-  constructor(id, { texture, oversampling, fetchRecord = fetchReplayRecord, worker = true, memoryMB, scan = true, maxInFlight = 2 } = {}) {
+  constructor(id, { texture, oversampling, fetchRecord = fetchReplayRecord, worker = true, memoryMB, scan = true, maxInFlight = 2, simBackend, wasmUrl, wasmBytes } = {}) {
     this.kind = 'replay';
     this.id = id;
     this.texture = texture;
@@ -90,7 +90,7 @@ export class ReplayHost {
     this._statusListeners = [];
     this._pending = new Map();
     this._nextId = 1;
-    this._opts = { oversampling, memoryMB, scan };
+    this._opts = { oversampling, memoryMB, scan, simBackend, wasmUrl, wasmBytes };
     this._useWorker = worker;
     this.worker = null;
     this.ready = Promise.resolve()

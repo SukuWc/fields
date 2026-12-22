@@ -9,9 +9,11 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createWasmRootBackend } from './sim-core-wasm.js';
+import { SIM_BACKENDS } from './sim-backend.js';
+import { kernelForBackend } from './sim-backend.js';
 import { setRootBackend } from './sim-backend.js';
 
-export const SIM_BACKENDS = ['js', 'wasm', 'wasm-fused', 'wasm-ref'];
+export { SIM_BACKENDS };
 
 export function wasmCandidates() {
   const list = [];
@@ -29,6 +31,8 @@ export function findWasm() {
 // { name, path, sha256 }. Throws with a build hint when the file is missing
 // or its .sha256 sidecar does not match.
 export async function installWasmBackend(name = 'wasm') {
+  const kernel = kernelForBackend(name);
+  if (!kernel) { setRootBackend(null); return { name: 'js' }; }
   const path = findWasm();
   if (!path) throw new Error(`SIM_BACKEND=${name}: sim_core.wasm not found (looked in ${wasmCandidates().join(', ')}). Run \`npm run build:wasm\`.`);
   const bytes = readFileSync(path);
@@ -37,7 +41,6 @@ export async function installWasmBackend(name = 'wasm') {
     const want = readFileSync(path + '.sha256', 'utf8').trim().split(/\s+/)[0];
     if (want !== sha256) throw new Error(`sim_core.wasm sha256 ${sha256} does not match ${path}.sha256 (${want})`);
   }
-  const kernel = name === 'wasm' ? undefined : name.slice('wasm-'.length);
   const backend = await createWasmRootBackend(bytes, { kernel });
   setRootBackend(backend);
   return { name: backend.name, path, sha256 };

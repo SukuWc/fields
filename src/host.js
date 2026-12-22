@@ -26,6 +26,7 @@
 //   query(q)                Promise: { type: 'fieldVelocity' | 'wind', x, y }
 //   setPerf(on)             include perf counters in frames
 import { Boltzmann, setWindPalette } from './boltzmann.js';
+import { rootBackendName } from './sim-backend.js';
 import { FieldPainter } from './fieldPainter.js';
 import { Map } from './map.js';
 import { FluidWind, ConstantWind } from './wind.js';
@@ -106,6 +107,7 @@ export class SimCore {
       mapW: this.map.width, mapH: this.map.height,
       wind: { from: this.map.wind_direction, speed: this.map.wind_speed },
       lattice: this.lattice(),
+      backend: rootBackendName(),
       scenarios,
     };
   }

@@ -171,3 +171,43 @@ SIM_BACKEND=wasm-ref ...                        # the reference kernel
 
 - Whole race: `npm run bench:ab -- --ref HEAD --backend js --backend wasm --backend wasm-ref` (docs/ab-bench.md). Each WASM variant builds that ref's own `sim-core`.
 - Root lattice only: `node scripts/sim-core/lattice-bench.mjs [--backend js --backend wasm --backend wasm-ref] [--res 0.5,1,2,4]`. It times `physics_model_step` on a lattice with no domains (the work phase 1 moves) at several root sizes, with the same hash gate and statistics.
+
+## Phase 4: static client build, browser replays, browser parity & ARM
+
+### Client static build and `sim_core.wasm` loading
+
+- `scripts/build-sim-core.mjs` copies the exact same `sim_core.wasm` (+ `.sha256`) from `sim-core/pkg/` into `public/`.
+- `npm run build` (GitHub Pages / PR previews, `dist/`) and `npm run build:app` (Coolify, `dist-app/play/`) both ship that identical `sim_core.wasm` at the Vite `BASE_URL` (`/`, `/fields/`, `/fields/pr-preview/pr-N/`, or `/play/`). `scripts/build-app.mjs` ensures `public/sim_core.wasm` is present before running Vite and verifies `dist-app/play/sim_core.wasm` exists afterward.
+- `src/sim-backend-browser.js` (DOM-free, Node-API-free) selects the client backend via `?simBackend=js|wasm|wasm-fused|wasm-ref` (or build-time `VITE_SIM_BACKEND`, defaulting to `js` until Phase 5), resolves `sim_core.wasm` from `BASE_URL`, fetches it, and installs it via `setRootBackend`.
+- `src/main.js` passes `simBackend` and the resolved `wasmUrl` into `WorkerHost` (`src/sim.worker.js`), `ReplayHost` (`src/replay.worker.js` / `src/replay-worker-core.js`), and main-thread `LocalHost`. `SimCore.info()` reports the active `backend`. When `simBackend=js` (default), worker `init` stays synchronous.
+
+### Browser parity harness (Chromium, Firefox, WebKit)
+
+```bash
+npm run build:wasm
+npx playwright install chromium firefox webkit   # once
+npm run parity:browsers
+npm run parity:browsers -- --backends wasm,wasm-ref
+```
+
+`scripts/determinism/wasm-browsers.mjs` serves `sim_core.wasm` with `Content-Type: application/wasm` over local HTTP so every browser exercises the real `fetch()` + `WebAssembly.instantiate` path, plus a real browser `Worker` running `src/replay-worker-core.js` with `simBackend: 'wasm'`. It compares every checkpoint hash (boats, wind, rules, amr, all) and `finalHash` against Node `js` and Node `wasm` on `test/fixtures/golden-race.json` (1,500 ticks, 4 boats) and `test/fixtures/replay-europe-1-mww066n9-1.json` (1,968 ticks, live race).
+
+Measured locally (Node v24.22.3, Chromium 159.0.8154.6, Firefox 159.0, WebKit 27.2; all engines ran concurrently on the shared box):
+
+| Engine | Fixture | Backend | Ticks | ms/tick | `finalHash` | Matches Node | Worker |
+|---|---|---|---:|---:|---|---|---|
+| Node v24.22.3 | golden-race | js | 1500 | 25.27 | `3d54a7548d74c797` | ref | - |
+| Node v24.22.3 | golden-race | wasm | 1500 | 6.30 | `3d54a7548d74c797` | yes | - |
+| Chromium 159.0.8154.6 | golden-race | wasm / wasm-ref | 1500 | 6.52 / 6.29 | `3d54a7548d74c797` | yes | OK |
+| Firefox 159.0 | golden-race | wasm / wasm-ref | 1500 | 7.03 / 6.77 | `3d54a7548d74c797` | yes | OK |
+| WebKit 27.2 | golden-race | wasm / wasm-ref | 1500 | 6.81 / 6.62 | `3d54a7548d74c797` | yes | OK |
+| Node v24.22.3 | replay-europe-1-mww066n9-1 | js | 1968 | 7.72 | `b8f43d1a0dacaef6` | ref | - |
+| Node v24.22.3 | replay-europe-1-mww066n9-1 | wasm | 1968 | 2.43 | `b8f43d1a0dacaef6` | yes | - |
+| Chromium 159.0.8154.6 | replay-europe-1-mww066n9-1 | wasm / wasm-ref | 1968 | 2.34 / 2.35 | `b8f43d1a0dacaef6` | yes | OK |
+| Firefox 159.0 | replay-europe-1-mww066n9-1 | wasm / wasm-ref | 1968 | 2.60 / 2.58 | `b8f43d1a0dacaef6` | yes | OK |
+| WebKit 27.2 | replay-europe-1-mww066n9-1 | wasm / wasm-ref | 1968 | 2.48 / 2.38 | `b8f43d1a0dacaef6` | yes | OK |
+
+### ARM compatibility
+
+- `sim-core/src/*.rs` has zero `target_arch` conditionals, zero SIMD intrinsics, zero `mul_add`/FMA contraction, and no `libm` calls (all transcendentals go through `sim-core/src/dmath.rs`, the bit-exact IEEE-754 `f64` port of `src/det-math.js`). The compiled `wasm32-unknown-unknown` module uses deterministic IEEE-754 `f64` arithmetic across x86_64 and ARM64 hosts.
+- The only x86_64-only build assumption found in the repository was `Dockerfile` hardcoding `x86_64-unknown-linux-gnu/rustup-init`. `Dockerfile` now selects `x86_64-unknown-linux-gnu` (`amd64`) or `aarch64-unknown-linux-gnu` (`arm64`) via `TARGETARCH` with pinned SHA-256 checksums for both.

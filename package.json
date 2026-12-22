@@ -21,6 +21,7 @@
     "smoke:server": "node scripts/server-smoke.mjs",
     "check:all": "node scripts/check-all.mjs",
     "determinism:browsers": "node --import ./test/register.mjs scripts/determinism/browsers.mjs",
+    "parity:browsers": "node --import ./test/register.mjs scripts/determinism/wasm-browsers.mjs",
     "bench:transport": "node --import ./test/register.mjs scripts/transport/bench.mjs"
   },
   "repository": {

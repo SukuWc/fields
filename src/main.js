@@ -38,6 +38,9 @@ import { buildScene } from './scene-build.js';
 import { WorkerHost } from './worker-host.js';
 import { RemoteHost } from './remote-host.js';
 import { hostChoice } from './host-choice.js';
+import { simBackendFromQuery } from './sim-backend-browser.js';
+import { defaultWasmUrl } from './sim-backend-browser.js';
+import { installBrowserBackend } from './sim-backend-browser.js';
 import { ReplayHost } from './replay-host.js';
 import { replayIdFromQuery } from './replay-host.js';
 import { setupReplayBanner } from './replay-banner.js';
@@ -163,11 +166,14 @@ const _simResKey = _query.get('simRes') || mapDims(mapSizeKey).simRes;
 // if the worker or server cannot be reached before its first message, the
 // app falls back to LocalHost.
 // ?workerQueue=N caps ticks waiting on the worker (0 = none).
+const _env = import.meta.env || {};
+const _simBackend = simBackendFromQuery(location.search, _env.VITE_SIM_BACKEND);
+const _wasmUrl = defaultWasmUrl(_env.BASE_URL, location.href);
 const _hostOpts = {
   mapW: map_w, mapH: map_h, windAngle: wind_angle, windSpeed: wind_speed,
   simRes: _simResKey, texture: dataTextureMaterial, oversampling: texture_oversampling,
+  simBackend: _simBackend, wasmUrl: _wasmUrl,
 };
-const _env = import.meta.env || {};
 const _hostChoice = hostChoice(location.search, {
   hasWorker: typeof Worker === 'function', envHost: _env.VITE_SIM_HOST, envServer: _env.VITE_SIM_SERVER_URL, loc: location,
 });
@@ -212,6 +218,8 @@ try {
       worker: _query.get('worker') !== '0',
       memoryMB: Number.isFinite(replayMem) && replayMem > 0 ? replayMem : undefined,
       scan: _query.get('replayScan') !== '0',
+      simBackend: _simBackend,
+      wasmUrl: _wasmUrl,
     });
   } else if (_hostChoice.kind === 'worker') {
     host = new WorkerHost(_hostOpts, dataTextureMaterial, { maxInFlight: Number.isInteger(_workerQueue) && _workerQueue >= 0 && _query.has('workerQueue') ? _workerQueue : 4 });
@@ -225,12 +233,29 @@ try {
   console.warn('sim ' + _hostChoice.kind + ' host unavailable, running on the main thread', e);
   host = null;
 }
-if (!host) host = makeLocalHost();
-if (typeof window !== 'undefined') window.__simHost = host;
-// The client starts once the host has its info: at once on the main thread,
-// after the worker's or server's first message. A host that fails before
-// that is dropped for a LocalHost (the client has not attached to it yet).
-if (host.kind === 'local') startClient();
+const startLocal = () => {
+  if (_simBackend === 'js') {
+    host = makeLocalHost();
+    if (typeof window !== 'undefined') window.__simHost = host;
+    startClient();
+    return;
+  }
+  installBrowserBackend(_simBackend, { wasmUrl: _wasmUrl })
+    .catch((e) => console.warn('sim backend ' + _simBackend + ' failed on main thread, using js', e && (e.message || e)))
+    .then(() => {
+      host = makeLocalHost();
+      if (typeof window !== 'undefined') window.__simHost = host;
+      startClient();
+    });
+};
+if (!host) {
+  startLocal();
+} else {
+  if (typeof window !== 'undefined') window.__simHost = host;
+  // The client starts once the host has its info: at once on the main thread,
+  // after the worker's or server's first message. A host that fails before
+  // that is dropped for a LocalHost (the client has not attached to it yet).
+  if (host.kind === 'local') startClient();
 else if (host.kind === 'replay') {
   // No fallback: a replay that cannot load says so in its banner.
   setupReplayBanner(host);
@@ -238,10 +263,9 @@ else if (host.kind === 'replay') {
 } else host.ready.then(startClient, (e) => {
   console.warn('sim ' + host.kind + ' host failed to start, running on the main thread', e && (e.message || e));
   if (host.terminate) host.terminate();
-  host = makeLocalHost();
-  window.__simHost = host;
-  startClient();
+  startLocal();
 });
+}
 
 function startClient() {
   // Remote: a server room (host.info: the size it was created with), its

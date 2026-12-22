@@ -28,6 +28,7 @@ export class WorkerHost {
     this.worker = new Worker(new URL('./sim.worker.js', import.meta.url), { type: 'module' });
     this.ready = new Promise((resolve, reject) => {
       this._resolveReady = resolve;
+      this._rejectReady = reject;
       this.worker.onerror = (e) => reject(e);
     });
     this.worker.onmessage = (e) => this._onMessage(e.data);
@@ -40,6 +41,13 @@ export class WorkerHost {
       case 'info':
         this.info = m.info;
         this._resolveReady(m.info);
+        break;
+      case 'error':
+        if (this._rejectReady) {
+          const r = this._rejectReady;
+          this._rejectReady = null;
+          r(new Error(m.message || 'sim worker failed'));
+        }
         break;
       case 'event':
         for (const fn of this._listeners) fn(m.ev);

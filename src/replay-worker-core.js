@@ -31,6 +31,7 @@
 // farther apart than a short idle timeout, which would start the scan again.
 import { ReplayEngine } from './replay-engine.js';
 import { eventForClient } from './host-protocol.js';
+import { installBrowserBackend } from './sim-backend-browser.js';
 
 export const SEEK_CHUNK_MS = 30;
 export const SCAN_CHUNK_MS = 12;
@@ -121,15 +122,26 @@ export function createReplayWorker(post, {
       switch (m.type) {
         case 'init': {
           const o = m.opts || {};
-          engine = new ReplayEngine(m.record, {
-            memoryMB: o.memoryMB,
-            scan: o.scan !== false,
-          });
-          core = engine.core;
-          core.sim.on((ev) => post({ type: 'event', ev: eventForClient(core, ev) }));
-          // Status first: the page has the position before it starts.
-          sendStatus();
-          post({ type: 'info', info: { ...core.info(), mode: 'replay' } });
+          const finishInit = () => {
+            engine = new ReplayEngine(m.record, {
+              memoryMB: o.memoryMB,
+              scan: o.scan !== false,
+            });
+            core = engine.core;
+            core.sim.on((ev) => post({ type: 'event', ev: eventForClient(core, ev) }));
+            // Status first: the page has the position before it starts.
+            sendStatus();
+            post({ type: 'info', info: { ...core.info(), mode: 'replay' } });
+            if (paused) armIdleScan();
+          };
+          const backend = o.simBackend || 'js';
+          if (backend === 'js') {
+            finishInit();
+          } else {
+            installBrowserBackend(backend, { wasmUrl: o.wasmUrl, bytes: o.wasmBytes })
+              .then(finishInit)
+              .catch((err) => post({ type: 'error', message: err && err.message ? err.message : String(err) }));
+          }
           break;
         }
         case 'paused': {
