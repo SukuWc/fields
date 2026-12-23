@@ -201,16 +201,40 @@ export function keepClearThreat(me, others, windFromDeg, opts) {
 // zoneHit() tells whether a straight course on heading h at speed v enters
 // one within ZONE_LOOK_S (a zone she is already inside counts only while
 // she gets deeper into it).
+// Tiered danger levels for no-go zones (higher = worse risk; bot prefers
+// taking a lower-danger risk over a higher-danger one).
+export const DANGER_SOFT = 1;       // extensible: distant boats, dirty air
+export const DANGER_ROW = 2;        // Rules 10, 11, 12, 13 right-of-way boats
+export const DANGER_MARK = 3;       // Rule 18.2 mark-room / mark contact
+export const DANGER_BOUNDARY = 4;   // virtual room boundary (unavoidable penalty) & map walls
+
 export const ZONE_LOOK_S = 8;
 export const ZONE_STEP_S = 0.5;
 export const WALL_ZONE_M = 4;
+export const BOUNDARY_ZONE_CLEAR_M = 4;
 // Right-of-way ('row') zones: a tapered capsule, radius ZONE_R_NOW_M at the
 // boat's position now, ZONE_R_AHEAD_M at her position ZONE_LOOK_S ahead,
 // linear in between. Fixed (not speed dependent). The mark-room zone keeps
 // BOAT_LENGTH_M + MARK_ROOM_EXTRA_M at both ends.
 export const ZONE_R_NOW_M = 4;
 export const ZONE_R_AHEAD_M = 6;
-export function noGoZones(me, others, windFromDeg, { mark = null, map = null } = {}) {
+
+export function zoneDanger(z) {
+  if (!z) return 0;
+  if (Number.isFinite(z.danger)) return z.danger;
+  if (z.kind === 'boundary' || z.kind === 'wall') return DANGER_BOUNDARY;
+  if (z.kind === 'room') return DANGER_MARK;
+  if (z.kind === 'row') return DANGER_ROW;
+  return DANGER_SOFT;
+}
+
+export function threatDanger(rule) {
+  if (rule === 'Boundary') return DANGER_BOUNDARY;
+  if (rule === 'Rule 18' || rule === 'Rule 31') return DANGER_MARK;
+  return DANGER_ROW;
+}
+
+export function noGoZones(me, others, windFromDeg, { mark = null, map = null, boundary = null } = {}) {
   const zones = [];
   let room = false;
   const meP = proxyAt({ ...me, w: 0 }, 0);
@@ -221,10 +245,20 @@ export function noGoZones(me, others, windFromDeg, { mark = null, map = null } =
     if (!k && me.twa > 0 && o.twa < 0) k = { rule: 'Rule 10', giveWay: 'me' };
     if (!k || k.giveWay === 'other') continue;
     if (roomFor) room = true;
-    zones.push({ kind: 'row', rule: k.rule || null, other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: ZONE_R_NOW_M, r2: ZONE_R_AHEAD_M });
+    zones.push({ kind: 'row', danger: DANGER_ROW, rule: k.rule || null, other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: ZONE_R_NOW_M, r2: ZONE_R_AHEAD_M });
   }
-  if (room && mark) zones.push({ kind: 'room', other: null, x: mark.x, y: mark.y, vx: 0, vy: 0, r: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M, r2: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M });
-  if (map) zones.push({ kind: 'wall', halfW: map.width / 2 - WALL_ZONE_M, halfH: map.height / 2 - WALL_ZONE_M });
+  if (room && mark) zones.push({ kind: 'room', danger: DANGER_MARK, other: null, x: mark.x, y: mark.y, vx: 0, vy: 0, r: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M, r2: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M });
+  if (boundary && Number.isFinite(boundary.x)) {
+    zones.push({
+      kind: 'boundary',
+      danger: DANGER_BOUNDARY,
+      x: boundary.x,
+      halfW: Math.max(0, boundary.x - BOUNDARY_ZONE_CLEAR_M),
+      yMin: Number.isFinite(boundary.yMin) ? boundary.yMin : -Infinity,
+      yMax: Number.isFinite(boundary.yMax) ? boundary.yMax : Infinity,
+    });
+  }
+  if (map) zones.push({ kind: 'wall', danger: DANGER_BOUNDARY, halfW: map.width / 2 - WALL_ZONE_M, halfH: map.height / 2 - WALL_ZONE_M });
   return zones;
 }
 
@@ -263,17 +297,39 @@ export function zoneCapsule(z, look = ZONE_LOOK_S) {
 // t = step..look (a zone she is already inside counts only while she gets
 // deeper into it). Conservative against the two circles: it covers both
 // and the space between them, whatever time the other boat is there.
-export function zoneHit(me, h, v, zones, { look = ZONE_LOOK_S, step = ZONE_STEP_S, kinds = null } = {}) {
+export function zoneHit(me, h, v, zones, { look = ZONE_LOOK_S, step = ZONE_STEP_S, kinds = null, minDanger = 0 } = {}) {
   const ux = DMath.sin(h) * v, uy = -DMath.cos(h) * v;
   const n = Math.round(look / step);
-  for (const z of zones) {
+  let best = null;
+  const consider = (t, z) => {
+    const danger = zoneDanger(z);
+    if (!best || danger > best.danger || (danger === best.danger && t < best.t)) {
+      best = { t, zone: z, danger };
+    }
+  };
+  for (const z of zones || []) {
+    if (!z) continue;
     if (kinds && !kinds.includes(z.kind)) continue;
+    if (zoneDanger(z) < minDanger) continue;
+    if (z.kind === 'boundary') {
+      const yMin = Number.isFinite(z.yMin) ? z.yMin : -Infinity;
+      const yMax = Number.isFinite(z.yMax) ? z.yMax : Infinity;
+      const inY = (y) => y >= yMin && y <= yMax;
+      const out0 = inY(me.y) ? Math.abs(me.x) - z.halfW : -Infinity;
+      for (let i = 1; i <= n; i++) {
+        const t = i * step, x = me.x + ux * t, y = me.y + uy * t;
+        if (!inY(y)) continue;
+        const out = Math.abs(x) - z.halfW;
+        if (out > 0 && out > out0) { consider(t, z); break; }
+      }
+      continue;
+    }
     if (z.kind === 'wall') {
       const out0 = Math.max(Math.abs(me.x) - z.halfW, Math.abs(me.y) - z.halfH);
       for (let i = 1; i <= n; i++) {
         const t = i * step, x = me.x + ux * t, y = me.y + uy * t;
         const out = Math.max(Math.abs(x) - z.halfW, Math.abs(y) - z.halfH);
-        if (out > 0 && out > out0) return { t, zone: z };
+        if (out > 0 && out > out0) { consider(t, z); break; }
       }
       continue;
     }
@@ -282,10 +338,17 @@ export function zoneHit(me, h, v, zones, { look = ZONE_LOOK_S, step = ZONE_STEP_
     for (let i = 1; i <= n; i++) {
       const t = i * step;
       const d = capsuleOutside({ x: me.x + ux * t, y: me.y + uy * t }, cap);
-      if (d < 0 && d < d0 - 1e-6) return { t, zone: z };
+      if (d < 0 && d < d0 - 1e-6) { consider(t, z); break; }
     }
   }
-  return null;
+  return best;
+}
+
+// Highest danger level hit along straight course (heading h, speed v) within
+// look seconds, or 0 when clear.
+export function maxZoneDanger(me, h, v, zones, opts = {}) {
+  const hit = zoneHit(me, h, v, zones, opts);
+  return hit ? hit.danger : 0;
 }
 
 // Rule 13: would a tack / gybe onto heading h bring her within the safe

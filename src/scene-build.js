@@ -186,6 +186,7 @@ function dashedPolyline(out, pts, color, opacity, dashM, gapM) {
 export function botAimGuides(boats, view) {
   const out = [];
   if (!view || !view.bot_aim_point) return out;
+  const bzLabeled = new Set();
   (boats || []).forEach((b, i) => {
     if (!b || !Array.isArray(b.aim) || !Number.isFinite(b.aim[0]) || !Number.isFinite(b.aim[1])) return;
     const color = boatColor(i);
@@ -232,7 +233,23 @@ export function botAimGuides(boats, view) {
       }
       pts.push(pts[0]);
       dashedPolyline(out, pts, color, 0.6, BOT_AIM_DASH_M, BOT_AIM_GAP_M);
-      out.push({ type: 'label', badge: true, x: zx2, y: zy2 + rB + 1.2, lines: [{ text: 'danger zone', role: 'markno', id: 'botdz' + i + '_' + (dzn++) }] });
+      const danger = Number.isFinite(z[6]) ? z[6] : null;
+      const text = danger !== null ? 'danger zone · D' + danger : 'danger zone';
+      out.push({ type: 'label', badge: true, x: zx2, y: zy2 + rB + 1.2, lines: [{ text, role: 'markno', id: 'botdz' + i + '_' + (dzn++) }] });
+    }
+    // Boundary / wall danger strips (bz): dashed inner danger line + D4 badge.
+    let bzn = 0;
+    if (Array.isArray(b.bz)) for (const bz of b.bz) {
+      if (!Array.isArray(bz) || !bz.slice(0, 6).every(Number.isFinite)) continue;
+      const [side, xLine, xInner, yMin, yMax, danger] = bz;
+      dashedPolyline(out, [[xInner, yMin], [xInner, yMax]], color, 0.65, BOT_AIM_DASH_M, BOT_AIM_GAP_M);
+      const by = Number.isFinite(b.y) ? Math.max(yMin + 4, Math.min(yMax - 4, b.y)) : (yMin + yMax) / 2;
+      const showLabel = !Number.isFinite(b.x) || Math.abs(xLine - b.x) <= 35 || Math.abs(xLine - b.x) <= Math.abs(-xLine - b.x);
+      const bKey = side + ':' + xLine;
+      if (showLabel && !bzLabeled.has(bKey)) {
+        bzLabeled.add(bKey);
+        out.push({ type: 'label', badge: true, x: (xInner + xLine) / 2, y: by, lines: [{ text: 'boundary · D' + danger, role: 'markno', id: 'botbz' + i + '_' + (bzn++) }] });
+      }
     }
     // Meeting circles (mt): solid, white (orange when the path conflicts),
     // where the other boat will be at the closest approach and her radius

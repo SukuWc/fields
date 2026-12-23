@@ -24,7 +24,7 @@
 // DOM free, DMath only (det-math-guard SIM_FILES).
 
 import { DMath } from './det-math.js';
-import { capsuleOutside, zoneCapsule, ZONE_LOOK_S } from './bot-rules.js';
+import { capsuleOutside, zoneCapsule, zoneDanger, ZONE_LOOK_S, BOUNDARY_ZONE_CLEAR_M } from './bot-rules.js';
 
 const DEG = 180 / Math.PI;
 
@@ -68,9 +68,27 @@ export function polylineLength(pts) {
   return L;
 }
 
+function resolveBoundary(boundary, zones) {
+  let b = boundary && Number.isFinite(boundary.x) ? boundary : null;
+  if (!b) {
+    for (const z of zones || []) {
+      if (z && z.kind === 'boundary' && Number.isFinite(z.x)) { b = z; break; }
+    }
+  }
+  if (!b) return null;
+  const halfW = Number.isFinite(b.halfW) ? b.halfW : Math.max(0, b.x - BOUNDARY_ZONE_CLEAR_M);
+  return {
+    x: b.x,
+    limitX: halfW,
+    yMin: Number.isFinite(b.yMin) ? b.yMin : -Infinity,
+    yMax: Number.isFinite(b.yMax) ? b.yMax : Infinity,
+  };
+}
+
 // Zig-zag / straight base path from p to aim, first leg on tack s.
-// opts: { vmgDeg, wallC (half width in n of the sailable band, or null) }.
-export function basePath(p, aim, f, s, { vmgDeg, wallC = null } = {}) {
+// opts: { vmgDeg, wallC (half width in n of the sailable band, or null),
+// bound ({ limitX, yMin, yMax } virtual room boundary, or null) }.
+export function basePath(p, aim, f, s, { vmgDeg, wallC = null, bound = null } = {}) {
   const pts = [{ x: p.x, y: p.y }];
   const ang = offWindDeg(f, aim.x - p.x, aim.y - p.y);
   if (Math.abs(ang) >= vmgDeg) { pts.push({ x: aim.x, y: aim.y }); return { pts, tacks: 0, upwind: false }; }
@@ -88,16 +106,26 @@ export function basePath(p, aim, f, s, { vmgDeg, wallC = null } = {}) {
       L1 = 0;
     }
     const d = closeHauledDir(f, t, vmgDeg);
-    // Side wall on the side tack t heads for.
+    // Side wall or virtual room boundary on the side tack t heads for.
+    let room = Infinity;
     if (wallC !== null && L1 > 0) {
       const c = q.x * f.nx + q.y * f.ny;
-      const room = (t * wallC - c) / (t * sinV);        // distance to the wall along d
-      if (room < L1 && room > 0.5) {
-        q = { x: q.x + d.x * room, y: q.y + d.y * room };
-        pts.push(q);
-        t = -t; tacks++;
-        continue;
+      const rw = (t * wallC - c) / (t * sinV);        // distance to the wall along d
+      if (rw > 0.5 && rw < room) room = rw;
+    }
+    if (bound && L1 > 0 && Math.abs(d.x) > 1e-6) {
+      const sx = d.x > 0 ? 1 : -1;
+      const rb = (sx * bound.limitX - q.x) / d.x;
+      if (rb > 0.5 && rb < room) {
+        const yb = q.y + d.y * rb;
+        if (yb >= bound.yMin && yb <= bound.yMax) room = rb;
       }
+    }
+    if (room < L1 && room > 0.5) {
+      q = { x: q.x + d.x * room, y: q.y + d.y * room };
+      pts.push(q);
+      t = -t; tacks++;
+      continue;
     }
     if (L1 > 0) {
       q = { x: q.x + d.x * L1, y: q.y + d.y * L1 };
@@ -113,8 +141,145 @@ export function basePath(p, aim, f, s, { vmgDeg, wallC = null } = {}) {
 
 function zoneCaps(zones) {
   const out = [];
-  for (const z of zones || []) if (z && z.kind !== 'wall' && Number.isFinite(z.x) && Number.isFinite(z.r)) out.push({ z, cap: zoneCapsule(z), poly: null });
+  for (const z of zones || []) if (z && z.kind !== 'wall' && z.kind !== 'boundary' && Number.isFinite(z.x) && Number.isFinite(z.r)) out.push({ z, cap: zoneCapsule(z), poly: null });
   return out;
+}
+
+// Does polyline pts enter any zone with danger strictly greater than maxAllowed
+// (relative to starting point p0, so already-inside points only count when
+// getting deeper)?
+function polylineExceedsDanger(pts, zones, maxAllowed, p0) {
+  const higher = [];
+  for (const z of zones || []) {
+    if (!z || zoneDanger(z) <= maxAllowed) continue;
+    if (z.kind === 'boundary') {
+      const yMin = Number.isFinite(z.yMin) ? z.yMin : -Infinity;
+      const yMax = Number.isFinite(z.yMax) ? z.yMax : Infinity;
+      const out0 = p0.y >= yMin && p0.y <= yMax ? Math.abs(p0.x) - z.halfW : -Infinity;
+      higher.push({ kind: 'boundary', z, yMin, yMax, out0 });
+    } else if (z.kind === 'wall') {
+      const out0 = Math.max(Math.abs(p0.x) - z.halfW, Math.abs(p0.y) - z.halfH);
+      higher.push({ kind: 'wall', z, out0 });
+    } else if (Number.isFinite(z.x) && Number.isFinite(z.r)) {
+      const cap = zoneCapsule(z);
+      higher.push({ kind: 'cap', z, cap, d0: capsuleOutside(p0, cap) });
+    }
+  }
+  if (!higher.length) return false;
+  const hitPt = (q) => {
+    for (const h of higher) {
+      if (h.kind === 'boundary') {
+        if (q.y >= h.yMin && q.y <= h.yMax) {
+          const out = Math.abs(q.x) - h.z.halfW;
+          if (out > 0 && out > h.out0 + 1e-6) return true;
+        }
+      } else if (h.kind === 'wall') {
+        const out = Math.max(Math.abs(q.x) - h.z.halfW, Math.abs(q.y) - h.z.halfH);
+        if (out > 0 && out > h.out0 + 1e-6) return true;
+      } else {
+        const d = capsuleOutside(q, h.cap);
+        if (d < 0 && d < h.d0 - 1e-6) return true;
+      }
+    }
+    return false;
+  };
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const L = DMath.hypot(b.x - a.x, b.y - a.y);
+    const n = Math.max(1, Math.ceil(L / PATH_SAMPLE_M));
+    for (let k = 1; k <= n; k++) {
+      const u = k / n;
+      if (hitPt({ x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u })) return true;
+    }
+  }
+  return false;
+}
+
+// Danger evaluation along a planned polyline: { maxDanger, dangerCost }.
+// Checks static higher-danger zones (boundary, wall) and time-aware dynamic
+// zones (room, row) within PATH_HIT_S and the activation range.
+export function pathDanger(pts, zones, { speed = PATH_SPEED_MPS, dist0 = 0, active = null, range = PATH_ACTIVE_M } = {}) {
+  if (!pts || pts.length < 2 || !zones || !zones.length) return { maxDanger: 0, dangerCost: 0 };
+  const p0 = pts[0];
+  const statics = [];
+  const dynamics = [];
+  for (const z of zones) {
+    if (!z) continue;
+    const d = zoneDanger(z);
+    if (z.kind === 'boundary') {
+      const yMin = Number.isFinite(z.yMin) ? z.yMin : -Infinity;
+      const yMax = Number.isFinite(z.yMax) ? z.yMax : Infinity;
+      const out0 = p0.y >= yMin && p0.y <= yMax ? Math.abs(p0.x) - z.halfW : -Infinity;
+      statics.push({ kind: 'boundary', z, d, yMin, yMax, out0 });
+    } else if (z.kind === 'wall') {
+      const out0 = Math.max(Math.abs(p0.x) - z.halfW, Math.abs(p0.y) - z.halfH);
+      statics.push({ kind: 'wall', z, d, out0 });
+    } else if (Number.isFinite(z.x) && Number.isFinite(z.r)) {
+      dynamics.push({ z, d, key: zoneKey(z) });
+    }
+  }
+  let maxDanger = 0;
+  let dangerCost = 0;
+  let along = dist0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const L = DMath.hypot(b.x - a.x, b.y - a.y);
+    if (!(L > 1e-6)) continue;
+    const n = Math.max(1, Math.ceil(L / PATH_SAMPLE_M));
+    const stepL = L / n;
+    for (let k = 1; k <= n; k++) {
+      const u = k / n;
+      const x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u;
+      const distHere = along + stepL * k;
+      const t = distHere / speed;
+      let sampleD = 0;
+      for (const s of statics) {
+        if (s.kind === 'boundary') {
+          if (y >= s.yMin && y <= s.yMax) {
+            const out = Math.abs(x) - s.z.halfW;
+            if (out > 0 && out > s.out0 + 1e-6 && s.d > sampleD) sampleD = s.d;
+          }
+        } else {
+          const out = Math.max(Math.abs(x) - s.z.halfW, Math.abs(y) - s.z.halfH);
+          if (out > 0 && out > s.out0 + 1e-6 && s.d > sampleD) sampleD = s.d;
+        }
+      }
+      if (t > 0.05 && t <= PATH_HIT_S) {
+        const tt = t < ZONE_LOOK_S ? t : ZONE_LOOK_S;
+        for (const dyn of dynamics) {
+          const z = dyn.z;
+          if (z.kind === 'room' && t > PATH_HIT_ROOM_S) continue;
+          if (distHere > range + (active && active[dyn.key] ? PATH_ACTIVE_HYST_M : 0)) continue;
+          const r = z.r + ((Number.isFinite(z.r2) ? z.r2 : z.r) - z.r) * tt / ZONE_LOOK_S;
+          const cx = z.x + (z.vx || 0) * t, cy = z.y + (z.vy || 0) * t;
+          if (DMath.hypot(x - cx, y - cy) < r && dyn.d > sampleD) sampleD = dyn.d;
+        }
+      }
+      if (sampleD > 0) {
+        if (sampleD > maxDanger) maxDanger = sampleD;
+        dangerCost += stepL * sampleD * sampleD * 10;
+      }
+    }
+    along += L;
+  }
+  return { maxDanger, dangerCost };
+}
+
+// Pick the best candidate path: lowest maxDanger first, then lowest
+// danger-weighted effective length (dangerEff), then plain eff.
+export function chooseBestPath(candidates) {
+  let best = null;
+  for (const c of candidates || []) {
+    if (!c) continue;
+    if (!best) { best = c; continue; }
+    const mdA = Number.isFinite(c.maxDanger) ? c.maxDanger : 0;
+    const mdB = Number.isFinite(best.maxDanger) ? best.maxDanger : 0;
+    if (mdA !== mdB) { if (mdA < mdB) best = c; continue; }
+    const deA = Number.isFinite(c.dangerEff) ? c.dangerEff : c.eff;
+    const deB = Number.isFinite(best.dangerEff) ? best.dangerEff : best.eff;
+    if (deA < deB) best = c;
+  }
+  return best;
 }
 
 // Convex hull (CCW) of points, monotone chain.
@@ -255,10 +420,11 @@ function countTacks(pts, f, s) {
 // Full plan: { pts, length, tacks, eff (length + tacks x cost), upwind,
 // detours, blocked, s }. p: her position, aim: strategic aim, s: first tack,
 // zones: noGoZones() output, map: { width, height } (walls).
-export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wallMarginM = 9, depth = 0, dist0 = 0, speed = PATH_SPEED_MPS, sides = null, active = null, range = PATH_ACTIVE_M } = {}) {
+export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wallMarginM = 9, boundary = null, depth = 0, dist0 = 0, speed = PATH_SPEED_MPS, sides = null, active = null, range = PATH_ACTIVE_M } = {}) {
   const f = pathWindFrame(windFromDeg);
   const wallC = map ? map.width / 2 - 2 - wallMarginM : null;
-  const base = basePath(p, aim, f, s, { vmgDeg, wallC });
+  const bound = resolveBoundary(boundary, zones);
+  const base = basePath(p, aim, f, s, { vmgDeg, wallC, bound });
   const caps = zoneCaps(zones);
   let pts = base.pts, detours = 0, blocked = false;
   const usedSides = {}, usedActive = {};
@@ -313,17 +479,20 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
       // Commit: the side she wrapped this boat on last step stays first.
       const key = zoneKey(hit.zone.z);
       if (sides && (sides[key] === 1 || sides[key] === -1)) pref = [sides[key], -sides[key]];
+      const dZone = zoneDanger(hit.zone.z);
       let chosen = 0;
       let wrap = null;
       for (const side of pref) {
-        wrap = wrapZone(a, poly, side, t, f, vmgDeg, (E) => {
+        const cand = wrapZone(a, poly, side, t, f, vmgDeg, (E) => {
           // The zig-zag (or straight line) from E must start clear of her.
-          const nb = basePath(E, aim, f, t || s, { vmgDeg, wallC });
+          const nb = basePath(E, aim, f, t || s, { vmgDeg, wallC, bound });
           if (nb.pts.length < 2) return true;
           if (!beatLeg && !stepSailable(E, nb.pts[1], f, vmgDeg, 0)) return false;
           return segmentClear(E, nb.pts[1], [{ cap: circ }]);
         });
-        if (wrap) { chosen = side; break; }
+        // Never wrap a lower-danger zone into a higher-danger zone (e.g. a
+        // level-2 right-of-way boat across a level-4 room boundary or wall).
+        if (cand && !polylineExceedsDanger(cand.pts, zones, dZone, a)) { wrap = cand; chosen = side; break; }
       }
       if (!wrap) { blocked = true; out.push(b); dist += hit.L; continue; }
       usedSides[key] = chosen;
@@ -333,7 +502,7 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
       for (let k = 1; k < wrap.pts.length; k++) dist += DMath.hypot(wrap.pts[k].x - wrap.pts[k - 1].x, wrap.pts[k].y - wrap.pts[k - 1].y);
       const E = wrap.exit;
       if (depth < 3) {
-        const rest = planPath(E, aim, windFromDeg, t || s, zones, map, { vmgDeg, wallMarginM, depth: depth + 1, dist0: dist, speed, sides, active, range });
+        const rest = planPath(E, aim, windFromDeg, t || s, zones, map, { vmgDeg, wallMarginM, boundary, depth: depth + 1, dist0: dist, speed, sides, active, range });
         Object.assign(usedSides, rest.sides);
         Object.assign(usedActive, rest.active);
         for (let k = 1; k < rest.pts.length; k++) out.push(rest.pts[k]);
@@ -342,7 +511,7 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
       } else {
         // Depth limit: the plain zig-zag from the exit on (never a straight
         // line through the no-go angle, which would look shorter).
-        const nb = basePath(E, aim, f, t || s, { vmgDeg, wallC });
+        const nb = basePath(E, aim, f, t || s, { vmgDeg, wallC, bound });
         for (let k = 1; k < nb.pts.length; k++) out.push(nb.pts[k]);
       }
       done = true;
@@ -355,7 +524,10 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
   // same timing and radius as the planning check): the drawn meeting circle.
   const meets = depth === 0 ? meetings(pts, zones, speed, dist0, usedActive, active, range) : [];
   if (meets.some((m) => m.conflict)) blocked = true;
-  return { pts, length, tacks, eff: length + tacks * PATH_TACK_COST_M, upwind: base.upwind, detours, blocked, s, sides: usedSides, active: usedActive, meets };
+  const eff = length + tacks * PATH_TACK_COST_M;
+  const pd = depth === 0 ? pathDanger(pts, zones, { speed, dist0, active: usedActive, range }) : { maxDanger: 0, dangerCost: 0 };
+  if (pd.maxDanger > 0) blocked = true;
+  return { pts, length, tacks, eff, maxDanger: pd.maxDanger, dangerEff: eff + pd.dangerCost, upwind: base.upwind, detours, blocked, s, sides: usedSides, active: usedActive, meets };
 }
 
 // Closest approach of the path (arrival time = distance / speed) to each
