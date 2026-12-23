@@ -24,6 +24,7 @@ pub mod dmath;
 pub mod force;
 pub mod kernel;
 pub mod mask;
+pub mod sample;
 pub mod topo;
 pub mod tree;
 
@@ -97,7 +98,7 @@ pub unsafe extern "C" fn lat_curl(p: *mut Lattice) {
 /// Bumped when the export set or the memory layout changes.
 #[no_mangle]
 pub extern "C" fn sim_core_abi() -> u32 {
-    8
+    9
 }
 
 // ---------- phase 2a: refinement-domain hot path (amr.rs) ----------
@@ -843,4 +844,150 @@ pub unsafe extern "C" fn lat_largest_cluster(w: u32, h: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn lat_cluster_ptr() -> *const u32 {
     unsafe { (*core::ptr::addr_of!(CLUS)).as_ptr() }
+}
+
+// ---- Phase 3: boundary batching (deposit batches + ordered velocity/grid sampling) ----
+static mut DEP_IN: Vec<f64> = Vec::new();
+static mut SAMPLE_IN: Vec<f64> = Vec::new();
+static mut SAMPLE_OUT: Vec<f64> = Vec::new();
+static mut SAMPLE_FLAGS: Vec<u8> = Vec::new();
+
+/// Resize the batched deposit input buffer to `n_f64` doubles (no fixed cap)
+/// and return its pointer.
+#[no_mangle]
+pub extern "C" fn dep_batch_buf(n_f64: u32) -> *mut f64 {
+    unsafe {
+        let b = &mut *core::ptr::addr_of_mut!(DEP_IN);
+        b.clear();
+        b.resize(n_f64 as usize, 0.0);
+        b.as_mut_ptr()
+    }
+}
+
+/// Apply `n` sail/force segments from DEP_IN ([x0, y0, x1, y1, fx, fy] × n)
+/// in exact input order, sharing one parsed AMR tree. Fine kicks for all
+/// segments accumulate in DEP (read via dep_out / dep_out_len).
+///
+/// # Safety
+/// `lat` is the live root lattice; every pointer in the tree buffer is live;
+/// DEP_IN holds at least 6 * n f64s.
+#[no_mangle]
+pub unsafe extern "C" fn lat_deposit_segments(lat: *mut Lattice, res: f64, n: u32) {
+    let mut pos = 0;
+    let doms = deposit::parse_list(tree(), &mut pos);
+    let out = &mut *core::ptr::addr_of_mut!(DEP);
+    out.clear();
+    let inp = &*core::ptr::addr_of!(DEP_IN);
+    let mut d = deposit::Dep { root: &mut *lat, doms: &doms, out, res };
+    let count = (n as usize).min(inp.len() / 6);
+    for i in 0..count {
+        let o = i * 6;
+        d.apply_energy_segment(inp[o], inp[o + 1], inp[o + 2], inp[o + 3], inp[o + 4], inp[o + 5]);
+    }
+}
+
+/// Apply `n` point energy deposits from DEP_IN ([wx, wy, fx, fy] × n) in
+/// exact input order, sharing one parsed AMR tree.
+///
+/// # Safety
+/// `lat` is the live root lattice; every pointer in the tree buffer is live;
+/// DEP_IN holds at least 4 * n f64s.
+#[no_mangle]
+pub unsafe extern "C" fn lat_deposit_points(lat: *mut Lattice, res: f64, n: u32, drop: u32) {
+    let mut pos = 0;
+    let doms = deposit::parse_list(tree(), &mut pos);
+    let out = &mut *core::ptr::addr_of_mut!(DEP);
+    out.clear();
+    let inp = &*core::ptr::addr_of!(DEP_IN);
+    let mut d = deposit::Dep { root: &mut *lat, doms: &doms, out, res };
+    let count = (n as usize).min(inp.len() / 4);
+    let drop_b = drop != 0;
+    for i in 0..count {
+        let o = i * 4;
+        d.apply_energy(inp[o], inp[o + 1], inp[o + 2], inp[o + 3], drop_b);
+    }
+}
+
+/// Resize the velocity/wind sampling input buffer to `n` (wx, wy) pairs
+/// (2 * n f64s, no fixed cap) and return its pointer.
+#[no_mangle]
+pub extern "C" fn sample_in_buf(n: u32) -> *mut f64 {
+    unsafe {
+        let b = &mut *core::ptr::addr_of_mut!(SAMPLE_IN);
+        b.clear();
+        b.resize(n as usize * 2, 0.0);
+        b.as_mut_ptr()
+    }
+}
+
+/// Output buffer of the last sampling call: [vx0, vy0, ...].
+#[no_mangle]
+pub extern "C" fn sample_out() -> *const f64 {
+    unsafe { (*core::ptr::addr_of!(SAMPLE_OUT)).as_ptr() }
+}
+
+/// Cell flags of the last lat_sample_grid call (0 fluid, 1 barrier, 2 hidden).
+#[no_mangle]
+pub extern "C" fn sample_flags() -> *const u8 {
+    unsafe { (*core::ptr::addr_of!(SAMPLE_FLAGS)).as_ptr() }
+}
+
+/// Sample `n` world coordinates from SAMPLE_IN in exact order.
+///
+/// # Safety
+/// `lat` is the live root lattice; every pointer in the tree buffer is live.
+#[no_mangle]
+pub unsafe extern "C" fn lat_sample_velocity(lat: *const Lattice, res: f64, n: u32) {
+    let mut pos = 0;
+    let doms = deposit::parse_list(tree(), &mut pos);
+    let inp = &*core::ptr::addr_of!(SAMPLE_IN);
+    let len = (n as usize * 2).min(inp.len());
+    let out = &mut *core::ptr::addr_of_mut!(SAMPLE_OUT);
+    sample::sample_velocity_batch(&*lat, &doms, res, &inp[..len], out);
+}
+
+/// Sample `n` FluidWind stencil sums centered at SAMPLE_IN in exact order.
+///
+/// # Safety
+/// `lat` is the live root lattice; every pointer in the tree buffer is live.
+#[no_mangle]
+pub unsafe extern "C" fn lat_sample_wind_stencil(
+    lat: *const Lattice,
+    res: f64,
+    n: u32,
+    radius: i32,
+    step: i32,
+) {
+    let mut pos = 0;
+    let doms = deposit::parse_list(tree(), &mut pos);
+    let inp = &*core::ptr::addr_of!(SAMPLE_IN);
+    let len = (n as usize * 2).min(inp.len());
+    let out = &mut *core::ptr::addr_of_mut!(SAMPLE_OUT);
+    sample::sample_wind_stencil_batch(&*lat, &doms, res, &inp[..len], radius, step, out);
+}
+
+/// Sample one encoder grid (root if dom_lat is null, else domain interior).
+/// Writes flags to SAMPLE_FLAGS (w * h) and [vx, vy] to SAMPLE_OUT (2 * w * h).
+///
+/// # Safety
+/// `root` is the live root lattice; if `dom_lat` is non-null then `dom_lat`
+/// and `dom_amr` are live; every pointer in the tree buffer is live.
+#[no_mangle]
+pub unsafe extern "C" fn lat_sample_grid(
+    root: *const Lattice,
+    dom_lat: *const Lattice,
+    dom_amr: *const Amr,
+    res: f64,
+    x0: f64,
+    y0: f64,
+    dx: f64,
+    w: u32,
+    h: u32,
+) {
+    let mut pos = 0;
+    let doms = deposit::parse_list(tree(), &mut pos);
+    let dom = if dom_lat.is_null() { None } else { Some((&*dom_lat, &*dom_amr)) };
+    let out = &mut *core::ptr::addr_of_mut!(SAMPLE_OUT);
+    let flags = &mut *core::ptr::addr_of_mut!(SAMPLE_FLAGS);
+    sample::sample_grid(&*root, &doms, dom, res, x0, y0, dx, w as usize, h as usize, out, flags);
 }

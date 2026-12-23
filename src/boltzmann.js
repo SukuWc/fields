@@ -2373,7 +2373,10 @@ export class RefinementDomain {
 		const list = this.pendingInjections;
 		if (!list.length) return;
 		if (this._amr && this._lat) {
-			this._amr.putInjections(list);
+			if (!this._injUploaded) {
+				this._amr.putInjections(list);
+				if (this._lvlRoot && this._lvlRoot._inStep) this._injUploaded = true;
+			}
 			const n = this._amr.applyInjections(this._lat, this.dx);
 			if (n) {
 				let p = this;
@@ -3002,6 +3005,11 @@ export class Boltzmann {
 
 		const t_start = new Date();
 		const field_t0 = performance.now();
+		this._inStep = true;
+		function resetInjFlags(domains) {
+			for (const d of domains) { d._injUploaded = false; resetInjFlags(d.domains); }
+		}
+		resetInjFlags(this.domains);
 
 		// Eq. 10: omega_c = 1 / (3*nu + 0.5)  (coarse grid relaxation frequency)
 		// Eq. 24 (Lagrava): omega_f = 2*omega_c / (4 - omega_c)  (fine grid, per domain)
@@ -3042,9 +3050,10 @@ export class Boltzmann {
 		// Must happen here (not inside step()) so recursive child calls at any level
 		// still see the injections when they run their own sub-steps.
 		function clearInjections(domains) {
-			for (const d of domains) { d.pendingInjections.length = 0; clearInjections(d.domains); }
+			for (const d of domains) { d.pendingInjections.length = 0; d._injUploaded = false; clearInjections(d.domains); }
 		}
 		clearInjections(this.domains);
+		this._inStep = false;
 
 		this.computeCurl();
 
@@ -3254,6 +3263,177 @@ export class Boltzmann {
 			wins[out[o]].pendingInjections.push({ fi: out[o + 1], fj: out[o + 2], fx: out[o + 3], fy: out[o + 4] });
 		}
 		return r.r;
+	}
+
+	// Phase 3: batched sail/force segment deposit. Preserves exact input order
+	// and falls back to per-segment apply_energy_segment when not on sim-core.
+	// Accepts an array of { x0, y0, x1, y1, fx, fy } or a flat Float64Array
+	// with explicit count.
+	apply_energy_segments(segments, count = null) {
+		const isFlat = segments instanceof Float64Array;
+		const n = count !== null ? count : (isFlat ? (segments.length / 6) | 0 : (segments ? segments.length : 0));
+		if (!(n > 0)) return;
+		if (this._lat && this._lat.depositSegments) {
+			const words = [];
+			const wins = [];
+			if (depListWords(this.domains, words, wins)) {
+				let buf;
+				if (isFlat) {
+					buf = segments;
+				} else {
+					const need = n * 6;
+					if (!this._depSegBuf || this._depSegBuf.length < need) {
+						let cap = this._depSegBuf ? this._depSegBuf.length : 64 * 6;
+						while (cap < need) cap *= 2;
+						this._depSegBuf = new Float64Array(cap);
+					}
+					buf = this._depSegBuf;
+					for (let i = 0; i < n; i++) {
+						const s = segments[i];
+						const o = i * 6;
+						buf[o] = s.x0; buf[o + 1] = s.y0;
+						buf[o + 2] = s.x1; buf[o + 3] = s.y1;
+						buf[o + 4] = s.fx; buf[o + 5] = s.fy;
+					}
+				}
+				const r = this._lat.depositSegments(buf, n, this.resolution, words);
+				const out = r.out;
+				for (let k = 0; k < r.n; k++) {
+					const o = k * 5;
+					wins[out[o]].pendingInjections.push({ fi: out[o + 1], fj: out[o + 2], fx: out[o + 3], fy: out[o + 4] });
+				}
+				return;
+			}
+		}
+		if (isFlat) {
+			for (let i = 0; i < n; i++) {
+				const o = i * 6;
+				this.apply_energy_segment(segments[o], segments[o + 1], segments[o + 2], segments[o + 3], segments[o + 4], segments[o + 5]);
+			}
+		} else {
+			for (let i = 0; i < n; i++) {
+				const s = segments[i];
+				this.apply_energy_segment(s.x0, s.y0, s.x1, s.y1, s.fx, s.fy);
+			}
+		}
+	}
+
+	// Phase 3: batched point energy deposit. Accepts an array of
+	// { x, y, fx, fy } or a flat Float64Array [wx, wy, fx, fy, ...].
+	apply_energy_batch(samples, opts = null, count = null) {
+		const isFlat = samples instanceof Float64Array;
+		const n = count !== null ? count : (isFlat ? (samples.length / 4) | 0 : (samples ? samples.length : 0));
+		if (!(n > 0)) return;
+		const drop = !!(opts && opts.dropIfBlocked);
+		if (this._lat && this._lat.depositPoints) {
+			const words = [];
+			const wins = [];
+			if (depListWords(this.domains, words, wins)) {
+				let buf;
+				if (isFlat) {
+					buf = samples;
+				} else {
+					const need = n * 4;
+					if (!this._depPtBuf || this._depPtBuf.length < need) {
+						let cap = this._depPtBuf ? this._depPtBuf.length : 64 * 4;
+						while (cap < need) cap *= 2;
+						this._depPtBuf = new Float64Array(cap);
+					}
+					buf = this._depPtBuf;
+					for (let i = 0; i < n; i++) {
+						const s = samples[i];
+						const o = i * 4;
+						buf[o] = s.x; buf[o + 1] = s.y; buf[o + 2] = s.fx; buf[o + 3] = s.fy;
+					}
+				}
+				const r = this._lat.depositPoints(buf, n, drop, this.resolution, words);
+				const out = r.out;
+				for (let k = 0; k < r.n; k++) {
+					const o = k * 5;
+					wins[out[o]].pendingInjections.push({ fi: out[o + 1], fj: out[o + 2], fx: out[o + 3], fy: out[o + 4] });
+				}
+				return;
+			}
+		}
+		if (isFlat) {
+			for (let i = 0; i < n; i++) {
+				const o = i * 4;
+				this.apply_energy(samples[o], samples[o + 1], samples[o + 2], samples[o + 3], opts);
+			}
+		} else {
+			for (let i = 0; i < n; i++) {
+				const s = samples[i];
+				this.apply_energy(s.x, s.y, s.fx, s.fy, opts);
+			}
+		}
+	}
+
+	// Phase 3: ordered batch of world-space velocity samples.
+	// coords: Float64Array or Array of [wx0, wy0, ...]. Writes [vx0, vy0, ...]
+	// into `out` (or allocates a new Float64Array of length count * 2).
+	sampleFieldVelocities(coords, out = null, count = coords ? (coords.length >>> 1) : 0) {
+		const dst = out || new Float64Array(count * 2);
+		if (!(count > 0)) return dst;
+		if (this._lat && this._lat.sampleVelocities) {
+			const words = [];
+			const wins = [];
+			if (depListWords(this.domains, words, wins)) {
+				const view = this._lat.sampleVelocities(coords, count, this.resolution, words);
+				dst.set(view);
+				return dst;
+			}
+		}
+		for (let i = 0; i < count; i++) {
+			const v = this.get_field_velocity(coords[2 * i], coords[2 * i + 1]);
+			dst[2 * i] = v.x;
+			dst[2 * i + 1] = v.y;
+		}
+		return dst;
+	}
+
+	// Phase 3: ordered batch of FluidWind stencil sums centered at coords
+	// ([x0, y0, ...]). Writes raw sums [vx0, vy0, ...] (before velScale and /n).
+	sampleWindStencils(coords, radius = 2, step = 1, out = null, count = coords ? (coords.length >>> 1) : 0) {
+		const dst = out || new Float64Array(count * 2);
+		if (!(count > 0)) return dst;
+		if (this._lat && this._lat.sampleWindStencils) {
+			const words = [];
+			const wins = [];
+			if (depListWords(this.domains, words, wins)) {
+				const view = this._lat.sampleWindStencils(coords, count, this.resolution, radius, step, words);
+				dst.set(view);
+				return dst;
+			}
+		}
+		for (let i = 0; i < count; i++) {
+			const x = coords[2 * i];
+			const y = coords[2 * i + 1];
+			let vx = 0, vy = 0;
+			if (step > 0 && radius >= 0) {
+				for (let dx = -radius; dx <= radius; dx += step) {
+					for (let dy = -radius; dy <= radius; dy += step) {
+						const v = this.get_field_velocity(x + dx, y + dy);
+						vx += v.x;
+						vy += v.y;
+					}
+				}
+			}
+			dst[2 * i] = vx;
+			dst[2 * i + 1] = vy;
+		}
+		return dst;
+	}
+
+	// Phase 3: batched encoder grid sampling for one grid (root when dom is null,
+	// else a RefinementDomain's interior). Returns { out, flags } views valid
+	// until the next sim-core call, or null when not on sim-core.
+	sampleEncoderGrid(dom, x0, y0, dx, w, h) {
+		if (!(this._lat && this._lat.sampleGrid)) return null;
+		if (dom && (!dom._lat || !dom._amr || !dom._amrGeo || dom._amrX !== dom.cx0 || dom._amrY !== dom.cy0)) return null;
+		const words = [];
+		const wins = [];
+		if (!depListWords(this.domains, words, wins)) return null;
+		return this._lat.sampleGrid(dom ? dom._lat : null, dom ? dom._amr : null, this.resolution, x0, y0, dx, w, h, words);
 	}
 
 	apply_force_to_cell(x, y, fx, fy) {

@@ -88,12 +88,32 @@ function vectorGridList(bm) {
 // Encode the live lattice as a decoded vector-field message (kind: 'vec').
 export function encodeVectorGrids(bm, { vmax = SPEED_MAX_MPS } = {}) {
   const max = Number.isFinite(vmax) && vmax > 0 ? vmax : SPEED_MAX_MPS;
+  const vs = Number.isFinite(bm.velScale) ? bm.velScale : 1;
   const layout = vectorGridList(bm);
   const grids = [];
   for (const g of layout) {
     const n = g.w * g.h;
     const speed = new Uint8Array(n);
     const dir = new Uint8Array(n);
+    const sampled = typeof bm.sampleEncoderGrid === 'function'
+      ? bm.sampleEncoderGrid(g.root ? null : g.src, g.x0, g.y0, g.dx, g.w, g.h)
+      : null;
+    if (sampled) {
+      const out = sampled.out;
+      const flags = sampled.flags;
+      for (let k = 0; k < n; k++) {
+        const fl = flags[k];
+        if (fl === 2) { speed[k] = VECTOR_HIDDEN; continue; }
+        if (fl === 1) { speed[k] = VECTOR_BARRIER; continue; }
+        const u = out[2 * k] * FIELD_TO_MPS * vs;
+        const v = out[2 * k + 1] * FIELD_TO_MPS * vs;
+        const spd = DMath.hypot(u, v);
+        speed[k] = speedToByte(spd, max);
+        dir[k] = spd > 1e-12 ? dirToByte(u, v) : 0;
+      }
+      grids.push({ x0: g.x0, y0: g.y0, dx: g.dx, w: g.w, h: g.h, speed, dir });
+      continue;
+    }
     const cells = g.src.cells;
     if (g.root) {
       for (let j = 0; j < g.h; j++) {

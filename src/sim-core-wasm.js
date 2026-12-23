@@ -9,7 +9,7 @@
 export const FIELDS = ['f0', 'fN', 'fS', 'fE', 'fW', 'fNE', 'fSE', 'fNW', 'fSW',
   'fN_in', 'fS_in', 'fE_in', 'fW_in', 'fNE_in', 'fSE_in', 'fNW_in', 'fSW_in',
   'rho', 'ux', 'uy', 'curl'];
-export const SIM_CORE_ABI = 8;
+export const SIM_CORE_ABI = 9;
 export const KERNELS = { ref: 0, fused: 1 };
 
 /**
@@ -185,6 +185,87 @@ export async function createWasmRootBackend(bytes, { kernel = 'fused' } = {}) {
       const len = ex.dep_out_len();
       return { r, n: len / 5, out: new Float64Array(memory.buffer, ex.dep_out(), len) };
     }
+
+    // Phase 3: batched sail/force segment deposit (count segments, 6 f64 each:
+    // [x0, y0, x1, y1, fx, fy]). Shares one tree parse; fine kicks accumulate
+    // in dep_out in exact input order.
+    depositSegments(segs, count, res, words) {
+      if (!(count > 0)) return { n: 0, out: new Float64Array(0) };
+      putTree(words);
+      const nf = count * 6;
+      const p = ex.dep_batch_buf(nf);
+      refresh();
+      const dst = new Float64Array(memory.buffer, p, nf);
+      if (segs instanceof Float64Array && segs.length >= nf) dst.set(segs.subarray(0, nf));
+      else for (let i = 0; i < nf; i++) dst[i] = segs[i];
+      ex.lat_deposit_segments(this.ptr, res, count);
+      refresh();
+      const len = ex.dep_out_len();
+      return { n: len / 5, out: new Float64Array(memory.buffer, ex.dep_out(), len) };
+    }
+
+    // Phase 3: batched point energy deposit (count samples, 4 f64 each:
+    // [wx, wy, fx, fy]).
+    depositPoints(pts, count, drop, res, words) {
+      if (!(count > 0)) return { n: 0, out: new Float64Array(0) };
+      putTree(words);
+      const nf = count * 4;
+      const p = ex.dep_batch_buf(nf);
+      refresh();
+      const dst = new Float64Array(memory.buffer, p, nf);
+      if (pts instanceof Float64Array && pts.length >= nf) dst.set(pts.subarray(0, nf));
+      else for (let i = 0; i < nf; i++) dst[i] = pts[i];
+      ex.lat_deposit_points(this.ptr, res, count, drop ? 1 : 0);
+      refresh();
+      const len = ex.dep_out_len();
+      return { n: len / 5, out: new Float64Array(memory.buffer, ex.dep_out(), len) };
+    }
+
+    // Phase 3: ordered batch of world-space velocity queries ([wx, wy] * count).
+    // Returned view is valid until the next sim-core call.
+    sampleVelocities(coords, count, res, words) {
+      if (!(count > 0)) return new Float64Array(0);
+      putTree(words);
+      const nf = count * 2;
+      const p = ex.sample_in_buf(count);
+      refresh();
+      const dst = new Float64Array(memory.buffer, p, nf);
+      if (coords instanceof Float64Array && coords.length >= nf) dst.set(coords.subarray(0, nf));
+      else for (let i = 0; i < nf; i++) dst[i] = coords[i];
+      ex.lat_sample_velocity(this.ptr, res, count);
+      refresh();
+      return new Float64Array(memory.buffer, ex.sample_out(), nf);
+    }
+
+    // Phase 3: ordered batch of FluidWind stencil sums centered at coords
+    // ([x, y] * count). Returned view is valid until the next sim-core call.
+    sampleWindStencils(coords, count, res, radius, step, words) {
+      if (!(count > 0)) return new Float64Array(0);
+      putTree(words);
+      const nf = count * 2;
+      const p = ex.sample_in_buf(count);
+      refresh();
+      const dst = new Float64Array(memory.buffer, p, nf);
+      if (coords instanceof Float64Array && coords.length >= nf) dst.set(coords.subarray(0, nf));
+      else for (let i = 0; i < nf; i++) dst[i] = coords[i];
+      ex.lat_sample_wind_stencil(this.ptr, res, count, radius, step);
+      refresh();
+      return new Float64Array(memory.buffer, ex.sample_out(), nf);
+    }
+
+    // Phase 3: batched encoder grid sampling (root if domLat is null, else
+    // domain interior). Returned views are valid until the next sim-core call.
+    sampleGrid(domLat, domAmr, res, x0, y0, dx, w, h, words) {
+      putTree(words);
+      ex.lat_sample_grid(this.ptr, domLat ? domLat.ptr : 0, domAmr ? domAmr.ptr : 0, res, x0, y0, dx, w, h);
+      refresh();
+      const n = w * h;
+      return {
+        out: new Float64Array(memory.buffer, ex.sample_out(), n * 2),
+        flags: new Uint8Array(memory.buffer, ex.sample_flags(), n),
+      };
+    }
+
     free() {
       if (!this.ptr) return;
       live.delete(this._ref);

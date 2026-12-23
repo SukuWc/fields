@@ -3,11 +3,13 @@ import { World } from 'planck-js'
 import './planck-det.js';
 import { meanAngleDeg } from './utils.js';
 import { WALL_CATEGORY } from './finish-ghost.js';
-import {
-	ConstantWind,
-	FluidWind,
-	ringWindSample,
-} from './wind.js';
+import { DMath } from './det-math.js';
+import { BOAT_WIND_RING_N } from './wind.js';
+import { BOAT_WIND_RING_R } from './wind.js';
+import { ConstantWind } from './wind.js';
+import { FluidWind } from './wind.js';
+import { ringWindSample } from './wind.js';
+import { windSample } from './wind.js';
 
 let pl = planck, Vec2 = pl.Vec2;
 
@@ -73,7 +75,26 @@ export class Map{
 	}
 
 	// Boat true wind: mean vector of a 1 m, 20-point ring (wind.js ringWindSample).
-	get_wind_ring(x, y, r, n){
+	get_wind_ring(x, y, r = BOAT_WIND_RING_R, n = BOAT_WIND_RING_N){
+		if (this.wind && typeof this.wind.getWindBatch === 'function') {
+			const coords = new Float64Array(n * 2);
+			for (let i = 0; i < n; i++) {
+				const a = 2 * Math.PI * i / n;
+				coords[2 * i] = x + r * DMath.cos(a);
+				coords[2 * i + 1] = y + r * DMath.sin(a);
+			}
+			const samples = this.wind.getWindBatch(coords, n);
+			let sx = 0, sy = 0, k = 0, first = null, same = true;
+			for (let i = 0; i < n; i++) {
+				const w = samples[i];
+				if (!w || !Number.isFinite(w.vx) || !Number.isFinite(w.vy)) continue;
+				if (first === null) first = w;
+				else if (w.vx !== first.vx || w.vy !== first.vy) same = false;
+				sx += w.vx; sy += w.vy; k++;
+			}
+			if (!k) return null;
+			return same ? windSample(first.vx, first.vy) : windSample(sx / k, sy / k);
+		}
 		return ringWindSample((px, py) => this.wind.getWind(px, py), x, y, r, n)
 	}
 

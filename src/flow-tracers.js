@@ -98,17 +98,36 @@ export function sampleFlowGrid(map, maxX = FLOW_GRID_MAX_X) {
   const fluid = !map.devMode && map.bm;
   // Fast-wind grids run a lower lattice U (wind.js FluidWind): velScale.
   const vs = fluid && Number.isFinite(map.bm.velScale) ? map.bm.velScale : 1;
-  let k = 0;
-  for (let j = 0; j < ny; j++) {
-    const y = y0 + j * cell;
-    for (let i = 0; i < nx; i++) {
-      const x = x0 + i * cell;
-      let vx, vy;
-      if (fluid) { const f = map.bm.get_field_velocity(x, y); vx = f.x; vy = f.y; }
-      else { const f = map.get_wind(x, y); vx = f.vx; vy = f.vy; }
-      vx *= FIELD_TO_MPS * (fluid ? vs : 1); vy *= FIELD_TO_MPS * (fluid ? vs : 1);
-      v[k++] = Number.isFinite(vx) ? Math.round(vx * 1000) / 1000 : 0;
-      v[k++] = Number.isFinite(vy) ? Math.round(vy * 1000) / 1000 : 0;
+  if (fluid && map.bm._lat && typeof map.bm.sampleFieldVelocities === 'function') {
+    const count = nx * ny;
+    const coords = new Float64Array(count * 2);
+    let c = 0;
+    for (let j = 0; j < ny; j++) {
+      const y = y0 + j * cell;
+      for (let i = 0; i < nx; i++) {
+        coords[c++] = x0 + i * cell;
+        coords[c++] = y;
+      }
+    }
+    const sampled = map.bm.sampleFieldVelocities(coords, null, count);
+    const scale = FIELD_TO_MPS * vs;
+    for (let idx = 0; idx < count * 2; idx++) {
+      const val = sampled[idx] * scale;
+      v[idx] = Number.isFinite(val) ? Math.round(val * 1000) / 1000 : 0;
+    }
+  } else {
+    let k = 0;
+    for (let j = 0; j < ny; j++) {
+      const y = y0 + j * cell;
+      for (let i = 0; i < nx; i++) {
+        const x = x0 + i * cell;
+        let vx, vy;
+        if (fluid) { const f = map.bm.get_field_velocity(x, y); vx = f.x; vy = f.y; }
+        else { const f = map.get_wind(x, y); vx = f.vx; vy = f.vy; }
+        vx *= FIELD_TO_MPS * (fluid ? vs : 1); vy *= FIELD_TO_MPS * (fluid ? vs : 1);
+        v[k++] = Number.isFinite(vx) ? Math.round(vx * 1000) / 1000 : 0;
+        v[k++] = Number.isFinite(vy) ? Math.round(vy * 1000) / 1000 : 0;
+      }
     }
   }
   return { x0, y0, cell, nx, ny, v };
