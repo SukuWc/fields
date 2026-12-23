@@ -48,16 +48,16 @@ pub fn js_max(a: f64, b: f64) -> f64 {
 pub struct DNode {
     a: *const Amr,
     l: *mut Lattice,
-    kids: Vec<DNode>,
+    pub(crate) kids: Vec<DNode>,
 }
 
 impl DNode {
     #[inline(always)]
-    fn amr(&self) -> &Amr {
+    pub(crate) fn amr(&self) -> &Amr {
         unsafe { &*self.a }
     }
     #[inline(always)]
-    fn lat(&self) -> &Lattice {
+    pub(crate) fn lat(&self) -> &Lattice {
         unsafe { &*self.l }
     }
 }
@@ -128,12 +128,12 @@ fn contains_coarse(a: &Amr, cx: f64, cy: f64) -> bool {
 
 /// fineIndex(origin, c).
 #[inline(always)]
-fn fine_index(origin: i64, c: f64) -> f64 {
+pub(crate) fn fine_index(origin: i64, c: f64) -> f64 {
     (c - (origin - 1) as f64) * 2.0
 }
 
 /// levelAt(cx, cy), continuous coordinates.
-fn level_at(n: &DNode, cx: f64, cy: f64) -> f64 {
+pub(crate) fn level_at(n: &DNode, cx: f64, cy: f64) -> f64 {
     let a = n.amr();
     if !contains_coarse(a, cx, cy) {
         return 0.0;

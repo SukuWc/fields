@@ -101,19 +101,30 @@ export class ConstantWind {
 export class FluidWind {
   constructor(bm) {
     this.bm = bm;
+    this._pt = new Float64Array(2);
+    this._sum = new Float64Array(2);
   }
 
   getWind(x, y) {
     const WIND_SAMPLE_RADIUS = 2;
     const WIND_SAMPLE_STEP = 1;
-
-    let vx = 0, vy = 0, n = 0;
-    for (let dx = -WIND_SAMPLE_RADIUS; dx <= WIND_SAMPLE_RADIUS; dx += WIND_SAMPLE_STEP) {
-      for (let dy = -WIND_SAMPLE_RADIUS; dy <= WIND_SAMPLE_RADIUS; dy += WIND_SAMPLE_STEP) {
-        const v = this.bm.get_field_velocity(x + dx, y + dy);
-        vx += v.x;
-        vy += v.y;
-        n++;
+    let vx, vy, n;
+    if (this.bm && this.bm._lat && typeof this.bm.sampleWindStencils === 'function') {
+      this._pt[0] = x;
+      this._pt[1] = y;
+      this.bm.sampleWindStencils(this._pt, WIND_SAMPLE_RADIUS, WIND_SAMPLE_STEP, this._sum, 1);
+      vx = this._sum[0];
+      vy = this._sum[1];
+      n = 25;
+    } else {
+      vx = 0; vy = 0; n = 0;
+      for (let dx = -WIND_SAMPLE_RADIUS; dx <= WIND_SAMPLE_RADIUS; dx += WIND_SAMPLE_STEP) {
+        for (let dy = -WIND_SAMPLE_RADIUS; dy <= WIND_SAMPLE_RADIUS; dy += WIND_SAMPLE_STEP) {
+          const v = this.bm.get_field_velocity(x + dx, y + dy);
+          vx += v.x;
+          vy += v.y;
+          n++;
+        }
       }
     }
     // Fast-wind grids run a lower lattice U for the same physical wind;
@@ -121,6 +132,29 @@ export class FluidWind {
     const vs = this.bm.velScale;
     if (vs !== undefined && vs !== 1) { vx *= vs; vy *= vs; }
     return windSample(vx / n, vy / n);
+  }
+
+  // Ordered batch of wind samples at [x0, y0, ...] (count points).
+  getWindBatch(coords, count = coords ? (coords.length >>> 1) : 0) {
+    const out = new Array(count);
+    if (!(count > 0)) return out;
+    const WIND_SAMPLE_RADIUS = 2;
+    const WIND_SAMPLE_STEP = 1;
+    const n = 25;
+    const vs = this.bm.velScale;
+    const scale = vs !== undefined && vs !== 1;
+    if (this.bm && typeof this.bm.sampleWindStencils === 'function') {
+      const sums = this.bm.sampleWindStencils(coords, WIND_SAMPLE_RADIUS, WIND_SAMPLE_STEP, null, count);
+      for (let i = 0; i < count; i++) {
+        let vx = sums[2 * i];
+        let vy = sums[2 * i + 1];
+        if (scale) { vx *= vs; vy *= vs; }
+        out[i] = windSample(vx / n, vy / n);
+      }
+      return out;
+    }
+    for (let i = 0; i < count; i++) out[i] = this.getWind(coords[2 * i], coords[2 * i + 1]);
+    return out;
   }
 }
 

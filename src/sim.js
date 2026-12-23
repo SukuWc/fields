@@ -606,8 +606,14 @@ export class Sim {
       // Ghosts (finish-ghost.js: finish or penalty) put no momentum into the lattice.
       if (!map.devMode && this.options.boatEnergy && !isGhost(player)) {
         const eff = this.sailEfficiency();
-        for (const seg of player.getSailSegments()) {
-          bm.apply_energy_segment(seg.x0, seg.y0, seg.x1, seg.y1, seg.fx * eff, seg.fy * eff);
+        const segs = player.getSailSegments();
+        if (segs.length) {
+          for (let s = 0; s < segs.length; s++) {
+            segs[s].fx *= eff;
+            segs[s].fy *= eff;
+          }
+          if (typeof bm.apply_energy_segments === 'function') bm.apply_energy_segments(segs);
+          else for (const seg of segs) bm.apply_energy_segment(seg.x0, seg.y0, seg.x1, seg.y1, seg.fx, seg.fy);
         }
       }
       rec.physTimes.push(bm.t_delta);
