@@ -177,6 +177,35 @@ export function setupInstrumentPanel({ remote = false, lockstep = () => false } 
       drawCharts();
     }
   };
+
+  // Phones: the Player menu panel grows with its content (index.html,
+  // "Player menu on phones"). Publish its height (without the bottom safe-area
+  // inset) as --ph-h on the body, which places the touch controls and the HUD
+  // above the panel; back to the stylesheet value in the other modes.
+  const win = doc.defaultView;
+  const body = doc.body;
+  if (win && body && body.style && typeof root.getBoundingClientRect === 'function') {
+    const publishPhoneHeight = () => {
+      const html = doc.documentElement;
+      const phone = html && html.classList && html.classList.contains('bp-phone');
+      if (!phone || root.dataset.mode !== PLAYER) { body.style.removeProperty('--ph-h'); return; }
+      const rect = root.getBoundingClientRect();
+      if (!(rect.height > 0)) { body.style.removeProperty('--ph-h'); return; }
+      let inset = 0;
+      if (!html.classList.contains('bp-phone-landscape') && win.getComputedStyle) {
+        const pad = parseFloat(win.getComputedStyle(root).paddingBottom) || 0;
+        inset = Math.max(0, pad - 6); // portrait padding-bottom: 6px + safe area
+      }
+      body.style.setProperty('--ph-h', Math.ceil(rect.height - inset) + 'px');
+    };
+    if (typeof win.ResizeObserver === 'function') new win.ResizeObserver(publishPhoneHeight).observe(root);
+    if (typeof win.MutationObserver === 'function') {
+      new win.MutationObserver(publishPhoneHeight).observe(root, { attributes: true, attributeFilter: ['data-mode'] });
+      if (doc.documentElement) new win.MutationObserver(publishPhoneHeight).observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] });
+    }
+    win.addEventListener('resize', publishPhoneHeight);
+    publishPhoneHeight();
+  }
   return {
     setLayout,
     setOwnId(id) { ownId = id || null; buf.clear(); render(); drawCharts(); },
