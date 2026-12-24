@@ -689,21 +689,23 @@ export function resetFluidPlane(mapW, mapH, latticeW, latticeH, zoomMax) {
   if (camera && zoomMax) { camera.far = Math.max(85, zoomMax + 15); camera.updateProjectionMatrix(); }
 }
 
-// Flow tracers (flow-tracers.js): world-anchored ping-pong trail FBO
-// (earth.nullschool.net style). Two 8-bit RGBA WebGLRenderTargets cover the
-// course world bounds; each frame the previous target fades with an 8-bit-safe
-// floor clamp, and every advected particle stamps a 1-step anti-aliased quad.
-// A single composite quad (tracerLines) draws the trails at ORDER_TRACERS = 0.5
-// with a subtle dark-navy halo so streaks read on both black gusts and white lulls.
+// Flow tracers (flow-tracers.js): resolution-independent vector ribbon trails
+// (earth.nullschool.net style). Every tracer keeps a ring buffer of its recent
+// path; writeRibbons() packs each tail as a Catmull-Rom quad-strip ribbon into
+// one BufferGeometry, drawn in a single Mesh (tracerLines) at
+// ORDER_TRACERS = 0.5. The vertex shader offsets each ribbon edge sideways by a
+// width in CSS pixels (converted with the camera zoom and viewport height), so
+// streaks stay crisp at the native screen resolution at every zoom level. The
+// fragment shader draws a soft anti-aliased core plus a faint dark halo so the
+// streaks read on black gusts and white lulls.
 let tracers = null, tracerLines = null, _tracerT = null;
-let _trailRT = null, _trailIdx = 0, _trailW = 0, _trailH = 0;
-let _trailCam = null;
-let _trailFadeScene = null, _trailFadeMat = null;
-let _trailStepScene = null, _trailStepMesh = null, _trailStepCap = 0;
-let _trailNeedsClear = true;
+let _ribbonCap = 0, _ribbonPts = 0;
 // Luminous cool-white / pale ice-blue palette over the dark navy-to-black field.
 const TRACER_SLOW_ON_FIELD = [0.70, 0.86, 1.0], TRACER_FAST_ON_FIELD = [0.97, 0.99, 1.0];
 const TRACER_SLOW_RGB = [0.35, 0.68, 1.0], TRACER_FAST_RGB = [0.98, 0.99, 1.0];
+// Ribbon half extent (CSS px) including the soft edge and halo; the bright core
+// is the inner ~45% → ~1.5 CSS px core width.
+const TRACER_RIBBON_HALF_PX = 1.7;
 // Live settings from the Tracers / Life / Tail inputs (setTracerParams).
 // count null = auto (tracerCountFor the map size and device).
 const _tracerParams = { count: null, lifetime: TRACER_LIFETIME_S, tail: TRACER_TAIL_S };
@@ -716,221 +718,89 @@ function autoTracerCount() {
 }
 function autoTracerQuality() { return isTouchDevice() ? 'lite' : 'full'; }
 
-function trailTargetSize(mw, mh) {
-  const touch = isTouchDevice();
-  const pxPerM = touch ? 6 : 11;
-  const maxDim = touch ? 1024 : 2048;
-  const minDim = 256;
-  const scale = Math.min(1, maxDim / Math.max(mw * pxPerM, mh * pxPerM));
-  const w = Math.max(minDim, Math.round((mw * pxPerM * scale) / 4) * 4);
-  const h = Math.max(minDim, Math.round((mh * pxPerM * scale) / 4) * 4);
-  return { w, h };
-}
-
-function clearTrailTargets() {
-  if (!renderer || !_trailRT) { _trailNeedsClear = true; return; }
-  const prevTarget = renderer.getRenderTarget();
-  const prevColor = new THREE.Color();
-  renderer.getClearColor(prevColor);
-  const prevAlpha = renderer.getClearAlpha();
-  renderer.setClearColor(0x000000, 0);
-  for (let i = 0; i < 2; i++) {
-    renderer.setRenderTarget(_trailRT[i]);
-    renderer.clear(true, false, false);
-  }
-  renderer.setClearColor(prevColor, prevAlpha);
-  renderer.setRenderTarget(prevTarget);
-  _trailNeedsClear = false;
-}
-
-function ensureTrailResources(count) {
-  const mw = _planeBase ? _planeBase.w : 100, mh = _planeBase ? _planeBase.h : 200;
-  const { w, h } = trailTargetSize(mw, mh);
-  if (!_trailRT || _trailW !== w || _trailH !== h) {
-    if (_trailRT) { _trailRT[0].dispose(); _trailRT[1].dispose(); }
-    const opts = {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
-      depthBuffer: false,
-      stencilBuffer: false,
-    };
-    _trailRT = [new THREE.WebGLRenderTarget(w, h, opts), new THREE.WebGLRenderTarget(w, h, opts)];
-    _trailW = w; _trailH = h;
-    _trailIdx = 0;
-    _trailNeedsClear = true;
-  }
-  if (!_trailCam) {
-    _trailCam = new THREE.OrthographicCamera(-mw / 2, mw / 2, mh / 2, -mh / 2, -1, 1);
-  } else {
-    _trailCam.left = -mw / 2; _trailCam.right = mw / 2;
-    _trailCam.top = mh / 2; _trailCam.bottom = -mh / 2;
-    _trailCam.updateProjectionMatrix();
-  }
-  if (!_trailFadeScene) {
-    _trailFadeScene = new THREE.Scene();
-    _trailFadeMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uPrev: { value: null },
-        uDecay: { value: 0.96 },
-        uFloorSub: { value: 1.0 / 255.0 },
-      },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = vec4(position.xy * 2.0, 0.0, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform sampler2D uPrev;
-        uniform float uDecay;
-        uniform float uFloorSub;
-        varying vec2 vUv;
-        void main() {
-          vec4 c = texture2D(uPrev, vUv);
-          float a = max(0.0, c.a * uDecay - uFloorSub);
-          vec3 rgb = c.a > 0.001 ? c.rgb * (a / c.a) : vec3(0.0);
-          gl_FragColor = vec4(rgb, a);
-        }
-      `,
-      depthTest: false,
-      depthWrite: false,
-      transparent: false,
-      side: THREE.DoubleSide,
-    });
-    _trailFadeScene.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), _trailFadeMat));
-  }
-  if (!_trailStepScene || _trailStepCap < count) {
-    if (_trailStepMesh) _trailStepMesh.geometry.dispose();
-    const cap = Math.max(count, 256);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cap * 4 * 3), 3).setUsage(THREE.DynamicDrawUsage));
-    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(cap * 4 * 2), 2).setUsage(THREE.DynamicDrawUsage));
-    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cap * 4 * 4), 4).setUsage(THREE.DynamicDrawUsage));
-    const idx = new Uint32Array(cap * 6);
-    for (let i = 0; i < cap; i++) {
-      const v = i * 4, o = i * 6;
-      idx[o] = v; idx[o + 1] = v + 1; idx[o + 2] = v + 2;
-      idx[o + 3] = v; idx[o + 4] = v + 2; idx[o + 5] = v + 3;
+function ribbonBuffers(count) {
+  const P = tracers ? tracers.ribbonPointsMax() : TRACER_TAIL_POINTS * TRACER_TAIL_SUBDIV + 1;
+  const verts = count * P * 2;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aNormal', new THREE.BufferAttribute(new Float32Array(verts * 2), 2).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aAlong', new THREE.BufferAttribute(new Float32Array(verts * 2), 2).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(verts * 4), 4).setUsage(THREE.DynamicDrawUsage));
+  const idx = verts > 65535 ? new Uint32Array(count * (P - 1) * 6) : new Uint16Array(count * (P - 1) * 6);
+  let o = 0;
+  for (let i = 0; i < count; i++) {
+    const base = i * P * 2;
+    for (let k = 0; k < P - 1; k++) {
+      const l0 = base + k * 2, r0 = l0 + 1, l1 = l0 + 2, r1 = l0 + 3;
+      idx[o++] = l0; idx[o++] = r0; idx[o++] = r1;
+      idx[o++] = l0; idx[o++] = r1; idx[o++] = l1;
     }
-    geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    geo.setDrawRange(0, 0);
-    if (!_trailStepScene) {
-      _trailStepScene = new THREE.Scene();
-      const stepMat = new THREE.ShaderMaterial({
-        vertexShader: `
-          attribute vec4 color;
-          varying vec2 vUv;
-          varying vec4 vColor;
-          void main() {
-            vUv = uv;
-            vColor = color;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
-        uniforms: {
-          uStepDecay: { value: 0.96 },
-        },
-        fragmentShader: `
-          uniform float uStepDecay;
-          varying vec2 vUv;
-          varying vec4 vColor;
-          void main() {
-            // Smooth transverse anti-aliasing + continuous longitudinal fade across step.
-            float edge = smoothstep(1.0, 0.18, abs(vUv.x));
-            float grad = mix(uStepDecay, 1.0, clamp(vUv.y, 0.0, 1.0));
-            float a = vColor.a * edge * grad;
-            if (a < 0.004) discard;
-            gl_FragColor = vec4(vColor.rgb * a, a);
-          }
-        `,
-        depthTest: false,
-        depthWrite: false,
-        transparent: true,
-        side: THREE.DoubleSide,
-        blending: THREE.CustomBlending,
-        blendEquation: THREE.MaxEquation,
-        blendSrc: THREE.OneFactor,
-        blendDst: THREE.OneFactor,
-      });
-      _trailStepMesh = new THREE.Mesh(geo, stepMat);
-      _trailStepMesh.frustumCulled = false;
-      _trailStepScene.add(_trailStepMesh);
-    } else {
-      _trailStepMesh.geometry = geo;
-    }
-    _trailStepCap = cap;
   }
-  if (!tracerLines) {
-    const compMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTrail: { value: _trailRT[0].texture },
-        uTexel: { value: new THREE.Vector2(1 / w, 1 / h) },
-        uOpacity: { value: 0.72 },
-        uHaloStrength: { value: 0.38 },
-      },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform sampler2D uTrail;
-        uniform vec2 uTexel;
-        uniform float uOpacity;
-        uniform float uHaloStrength;
-        varying vec2 vUv;
-        void main() {
-          vec4 c = texture2D(uTrail, vUv);
-          float h = 0.0;
-          if (uHaloStrength > 0.001) {
-            vec2 d = uTexel * 1.6;
-            h = max(
-              max(texture2D(uTrail, vUv + vec2(d.x, 0.0)).a, texture2D(uTrail, vUv - vec2(d.x, 0.0)).a),
-              max(texture2D(uTrail, vUv + vec2(0.0, d.y)).a, texture2D(uTrail, vUv - vec2(0.0, d.y)).a)
-            );
-          }
-          float haloA = h * uHaloStrength * (1.0 - c.a * 0.65);
-          vec3 haloCol = vec3(0.04, 0.09, 0.22);
-          vec3 rgb = c.rgb * uOpacity + haloCol * haloA * (1.0 - c.a * uOpacity);
-          float a = clamp(c.a * uOpacity + haloA * (1.0 - c.a * uOpacity), 0.0, 1.0);
-          if (a < 0.004) discard;
-          gl_FragColor = vec4(rgb / max(a, 0.001), a);
-        }
-      `,
-      transparent: true,
-    });
-    markOverlay(compMat);
-    tracerLines = new THREE.Mesh(new THREE.PlaneGeometry(mw, mh), compMat);
-    tracerLines.position.z = 0.005;
-    tracerLines.renderOrder = ORDER_TRACERS;
-    tracerLines.frustumCulled = false;
-    tracerLines.visible = false;
-    scene.add(tracerLines);
-  } else {
-    tracerLines.material.uniforms.uTexel.value.set(1 / w, 1 / h);
-  }
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  _ribbonCap = count; _ribbonPts = P;
+  if (tracerLines) { tracerLines.geometry.dispose(); tracerLines.geometry = geo; return; }
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uWorldPerPx: { value: 0.1 },
+      uHalfPx: { value: TRACER_RIBBON_HALF_PX },
+      uHalo: { value: 0.35 },
+    },
+    vertexShader: `
+      attribute vec2 aNormal;
+      attribute vec2 aAlong;
+      attribute vec4 color;
+      uniform float uWorldPerPx;
+      uniform float uHalfPx;
+      varying vec2 vAlong;
+      varying vec4 vColor;
+      void main() {
+        vAlong = aAlong;
+        vColor = color;
+        // position.z carries the taper factor (1 at the head → tailWidth at the end).
+        float w = uHalfPx * position.z * uWorldPerPx;
+        vec2 p = position.xy + aNormal * aAlong.y * w;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 0.005, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uHalo;
+      varying vec2 vAlong;
+      varying vec4 vColor;
+      void main() {
+        float d = abs(vAlong.y);
+        // Crisp core with ~1 px soft edge, then a faint halo out to the ribbon edge.
+        float core = 1.0 - smoothstep(0.36, 0.60, d);
+        float halo = (1.0 - smoothstep(0.45, 1.0, d)) * uHalo;
+        float aCore = vColor.a * core;
+        float aHalo = vColor.a * halo * (1.0 - core);
+        vec3 haloCol = vec3(0.03, 0.07, 0.18);
+        float a = aCore + aHalo;
+        if (a < 0.004) discard;
+        vec3 rgb = (vColor.rgb * aCore + haloCol * aHalo) / a;
+        gl_FragColor = vec4(rgb, a);
+      }
+    `,
+    transparent: true,
+    side: THREE.DoubleSide,
+  });
+  markOverlay(mat);
+  tracerLines = new THREE.Mesh(geo, mat);
+  tracerLines.renderOrder = ORDER_TRACERS;
+  tracerLines.frustumCulled = false;
+  tracerLines.visible = false;
+  scene.add(tracerLines);
 }
 
-function resizeTracerPlane(mapW, mapH) {
-  if (tracerLines) {
-    tracerLines.geometry.dispose();
-    tracerLines.geometry = new THREE.PlaneGeometry(mapW, mapH);
-  }
-  if (_trailCam) {
-    _trailCam.left = -mapW / 2; _trailCam.right = mapW / 2;
-    _trailCam.top = mapH / 2; _trailCam.bottom = -mapH / 2;
-    _trailCam.updateProjectionMatrix();
-  }
-  _trailNeedsClear = true;
-  if (tracers && !_tracerParams.count) {
-    tracers.setCount(autoTracerCount());
-    ensureTrailResources(tracers.count);
-  }
+function resizeTracerPlane() {
+  // Ribbons are resolution independent; nothing to resize. Kept for resetFluidPlane.
+}
+
+// World units per CSS pixel at the z = 0 plane (perspective camera looking down -z).
+function worldPerCssPx() {
+  if (!camera || !renderer) return 0.1;
+  const h = renderer.domElement.clientHeight || renderer.domElement.height || 1;
+  const dist = Math.max(0.01, camera.position.z);
+  return (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / h;
 }
 
 // p: { count (null/0 = auto), lifetime (s), tail (s) }; applies live.
@@ -941,12 +811,9 @@ export function setTracerParams(p = {}) {
   if (!tracers) return;
   tracers.setLifetime(_tracerParams.lifetime);
   tracers.setTail(_tracerParams.tail);
-  tracers.setQuality(autoTracerQuality());
-  const changed = tracers.setCount(_tracerParams.count || autoTracerCount());
-  if (changed) {
-    ensureTrailResources(tracers.count);
-    _trailNeedsClear = true;
-  }
+  let rebuild = tracers.setQuality(autoTracerQuality());
+  rebuild = tracers.setCount(_tracerParams.count || autoTracerCount()) || rebuild;
+  if (rebuild || !tracerLines) ribbonBuffers(tracers.count);
 }
 export function getTracerParams() { return { ..._tracerParams, count: tracers ? tracers.count : (_tracerParams.count || autoTracerCount()) }; }
 export function setFlowGrid(grid) {
@@ -954,20 +821,19 @@ export function setFlowGrid(grid) {
   if (!tracers) {
     const count = Math.min(TRACER_COUNT_LIMIT, _tracerParams.count || autoTracerCount());
     tracers = new FlowTracers({ count, lifetime: _tracerParams.lifetime, tail: _tracerParams.tail, quality: autoTracerQuality() });
-    ensureTrailResources(count);
+    ribbonBuffers(count);
   }
   tracers.setGrid(grid);
 }
 export function getTracers() { return tracers; }
-// After a replay seek: respawn the pool on the current grid, clear old FBO
-// trails, and reset the advection clock so a long seek dt does not fling tails.
+// After a replay seek: respawn the pool on the current grid (clears every tail
+// history) and reset the advection clock.
 export function reseedFlowTracers() {
   _tracerT = null;
   if (tracers && tracers.grid) tracers.reseed();
-  clearTrailTargets();
 }
 
-// Replay pause / end: freeze advection and trail decay (keep current FBO intact).
+// Replay pause / end: freeze advection (still draw the current ribbons).
 let _tracersFrozen = false;
 export function setFlowTracersFrozen(on) {
   _tracersFrozen = !!on;
@@ -977,7 +843,7 @@ export function flowTracersFrozen() { return _tracersFrozen; }
 
 // Headless browser checks read the live pool (count, lifetime, tail, quality).
 if (typeof window !== 'undefined') {
-  window.__tracers = () => tracers && { count: tracers.count, lifetime: tracers.lifetime, tail: tracers.tail, quality: tracers.quality, segments: tracers.segments, visible: !!(tracerLines && tracerLines.visible), frozen: _tracersFrozen, fbo: _trailRT ? [_trailW, _trailH] : null };
+  window.__tracers = () => tracers && { count: tracers.count, lifetime: tracers.lifetime, tail: tracers.tail, quality: tracers.quality, segments: tracers.segments, visible: !!(tracerLines && tracerLines.visible), frozen: _tracersFrozen, ribbons: true };
   window.__tracerSnapshot = () => {
     if (!tracers) return null;
     const n = tracers.count;
@@ -990,79 +856,41 @@ if (typeof window !== 'undefined') {
 function renderTracers() {
   const now = performance.now();
   const on = !!(_view && _view.show_fields && tracers && tracers.grid);
-  if (tracerLines) {
-    if (!on && tracerLines.visible) clearTrailTargets();
-    tracerLines.visible = on;
+  if (tracerLines) tracerLines.visible = on;
+  if (!on) {
+    // Toggled off: drop the tail histories so stale trails never flash back.
+    if (tracers && tracers.grid && _tracerT !== null) { tracers.reseed(); }
+    _tracerT = null;
+    return;
   }
-  if (!on) { _tracerT = null; return; }
-  ensureTrailResources(tracers.count);
-  if (_trailNeedsClear) clearTrailTargets();
+  if (!tracerLines || _ribbonCap !== tracers.count || _ribbonPts !== tracers.ribbonPointsMax()) ribbonBuffers(tracers.count);
+
+  if (!_tracersFrozen) {
+    const dt = _tracerT === null ? 0 : Math.min(0.1, (now - _tracerT) / 1000);
+    _tracerT = now;
+    if (dt > 0) tracers.step(dt);
+  } else {
+    _tracerT = null;
+  }
 
   const onField = !!(fluidPlane && fluidPlane.visible);
-  tracerLines.material.uniforms.uHaloStrength.value = onField ? 0.34 : 0.0;
-  tracerLines.material.uniforms.uOpacity.value = onField ? 0.64 : 0.86;
-
-  if (_tracersFrozen) {
-    _tracerT = null;
-    tracerLines.material.uniforms.uTrail.value = _trailRT[_trailIdx].texture;
-    return;
-  }
-
-  const dt = _tracerT === null ? 0 : Math.min(0.1, (now - _tracerT) / 1000);
-  _tracerT = now;
-  if (!(dt > 0)) {
-    tracerLines.material.uniforms.uTrail.value = _trailRT[_trailIdx].texture;
-    return;
-  }
-
-  tracers.step(dt);
-
-  const mw = _planeBase ? _planeBase.w : 100;
-  const texelM = _trailW > 0 ? mw / _trailW : 0.1;
-  const halfWidth = Math.max(texelM * 0.85, Math.min(0.13, mw * 0.00082));
-  const geo = _trailStepMesh.geometry;
-  const quads = tracers.writeStepQuads(
-    geo.attributes.position.array,
-    geo.attributes.uv.array,
-    geo.attributes.color.array,
+  const mat = tracerLines.material;
+  mat.uniforms.uWorldPerPx.value = worldPerCssPx();
+  mat.uniforms.uHalo.value = onField ? 0.35 : 0.0;
+  const g = tracerLines.geometry;
+  tracers.writeRibbons(
+    g.attributes.position.array, g.attributes.aNormal.array, g.attributes.aAlong.array, g.attributes.color.array,
     {
-      halfWidth,
-      minAlpha: 0.24,
-      maxAlpha: 0.90,
+      minAlpha: onField ? 0.32 : 0.4,
+      maxAlpha: onField ? 0.9 : 0.95,
       slow: onField ? TRACER_SLOW_ON_FIELD : TRACER_SLOW_RGB,
       fast: onField ? TRACER_FAST_ON_FIELD : TRACER_FAST_RGB,
     },
   );
-  geo.setDrawRange(0, quads * 6);
-  geo.attributes.position.needsUpdate = true;
-  geo.attributes.uv.needsUpdate = true;
-  geo.attributes.color.needsUpdate = true;
-
-  // Ping-pong: fade prev -> curr, then stamp this frame's step quads onto curr.
-  const prevIdx = _trailIdx;
-  const nextIdx = 1 - _trailIdx;
-  const tailS = tracers.tail;
-  const decay = tailS > 0.02 ? Math.exp(-dt / (tailS * 0.72)) : 0.0;
-  const floorSub = tailS > 0.02 ? Math.max(0.65 / 255.0, (dt / Math.max(0.2, tailS)) * (1.1 / 255.0)) : 1.0;
-  _trailStepMesh.material.uniforms.uStepDecay.value = decay;
-
-  const prevTarget = renderer.getRenderTarget();
-  const prevAutoClear = renderer.autoClear;
-  renderer.autoClear = false;
-
-  _trailFadeMat.uniforms.uPrev.value = _trailRT[prevIdx].texture;
-  _trailFadeMat.uniforms.uDecay.value = decay;
-  _trailFadeMat.uniforms.uFloorSub.value = floorSub;
-
-  renderer.setRenderTarget(_trailRT[nextIdx]);
-  renderer.render(_trailFadeScene, _trailCam);
-  if (quads > 0) renderer.render(_trailStepScene, _trailCam);
-
-  renderer.setRenderTarget(prevTarget);
-  renderer.autoClear = prevAutoClear;
-
-  _trailIdx = nextIdx;
-  tracerLines.material.uniforms.uTrail.value = _trailRT[_trailIdx].texture;
+  g.attributes.position.needsUpdate = true;
+  g.attributes.aNormal.needsUpdate = true;
+  g.attributes.aAlong.needsUpdate = true;
+  g.attributes.color.needsUpdate = true;
 }
 
 // Boat trails (boat-trails.js): one Points buffer, world-size round dots with

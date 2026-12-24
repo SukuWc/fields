@@ -164,10 +164,10 @@ function grid(w, h, cell, f) {
 {
   const c = (w, h, o) => T.tracerCountFor(w, h, o);
   assert(c(100, 200) === T.TRACER_COUNT && c(50, 100) === T.TRACER_COUNT_MIN && c(200, 400) === T.TRACER_COUNT_MAX, `count: 50×100 ${c(50, 100)}, 100×200 ${c(100, 200)}, 200×400 ${c(200, 400)}`);
-  assert(c(100, 200) === 3200 && c(50, 100) === 1200 && c(200, 400) === 5000, "defaults: 3200 on 100×200, 1200 on 50×100, 5000 on 200×400");
-  assert(c(100, 200, { touch: true }) === 1280 && c(50, 100, { touch: true }) === T.TRACER_COUNT_TOUCH_MIN && c(200, 400, { touch: true }) === 2000 && c(100, 200, { override: 800 }) === 800, "touch: 40% (min 1000); ?tracers=N overrides");
+  assert(c(100, 200) === 2200 && c(50, 100) === 1000 && c(200, 400) === 3600, "defaults: 2200 on 100×200, 1000 on 50×100, 3600 on 200×400");
+  assert(c(100, 200, { touch: true }) === 924 && c(50, 100, { touch: true }) === T.TRACER_COUNT_TOUCH_MIN && c(200, 400, { touch: true }) === 1512 && c(100, 200, { override: 800 }) === 800, "touch: 42% (min 800); ?tracers=N overrides");
   assert(T.TRACER_LIFETIME_S === 6 && T.TRACER_TAIL_S === 1.5, "defaults: 6 s life, 1.5 s tail");
-  assert(T.TRACER_SEGMENTS_LITE === 5 && T.tracerSegmentsFor('lite') === 5 && T.tracerSegmentsFor('full') === T.TRACER_SEGMENTS, "lite quality: 5 polyline segments; full: 20 Catmull-Rom");
+  assert( T.tracerSegmentsFor('lite') === 24 && T.tracerSegmentsFor('full') === T.TRACER_SEGMENTS, "lite quality: 24 Catmull-Rom segments; full: 36 Catmull-Rom");
 }
 
 // --- Lite quality (touch): fewer points, packed write still fades ---

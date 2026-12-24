@@ -44,10 +44,10 @@ export const FLOW_GRID_EVERY = 3;
 // from per-frame DynamicDraw uploads of transparent LineSegments (including
 // alpha-0 padding). UI / URL: Tracers (?tracers=N, empty = this auto count),
 // Life (?tracerLife=s), Tail (?tracerTail=s).
-export const TRACER_COUNT = 3200;
-export const TRACER_COUNT_MIN = 1200;
-export const TRACER_COUNT_MAX = 5000;
-export const TRACER_COUNT_TOUCH_MIN = 1000;
+export const TRACER_COUNT = 2200;
+export const TRACER_COUNT_MIN = 1000;
+export const TRACER_COUNT_MAX = 3600;
+export const TRACER_COUNT_TOUCH_MIN = 800;
 export const TRACER_COUNT_LIMIT = 20000;
 export const TRACER_LIFETIME_S = 6;
 // Fraction of the lifetime spent fading in (and again fading out).
@@ -58,10 +58,10 @@ export const TRACER_TAIL_MAX_S = 10;
 // Stored past positions per tracer, and Catmull-Rom segments per interval.
 // "lite" (touch): fewer history points, polyline (subdiv 1) — ~4× less
 // geometry per tracer; desktop keeps the smooth Catmull-Rom.
-export const TRACER_TAIL_POINTS = 10;
+export const TRACER_TAIL_POINTS = 18;
 export const TRACER_TAIL_SUBDIV = 2;
-export const TRACER_TAIL_POINTS_LITE = 5;
-export const TRACER_TAIL_SUBDIV_LITE = 1;
+export const TRACER_TAIL_POINTS_LITE = 12;
+export const TRACER_TAIL_SUBDIV_LITE = 2;
 // LineSegments segments per tracer at full quality (buffer sizing / checks).
 export const TRACER_SEGMENTS = TRACER_TAIL_POINTS * TRACER_TAIL_SUBDIV;
 export const TRACER_SEGMENTS_LITE = TRACER_TAIL_POINTS_LITE * TRACER_TAIL_SUBDIV_LITE;
@@ -78,8 +78,10 @@ export function tracerCountFor(mapW, mapH, { touch = false, override } = {}) {
   n = Math.max(TRACER_COUNT_MIN, Math.min(TRACER_COUNT_MAX, n));
   // Touch: ~40% of desktop pool keeps 60 FPS on Firefox mobile with the
   // ping-pong trail FBO (1 step quad per particle instead of 20-seg lines).
-  return touch ? Math.max(TRACER_COUNT_TOUCH_MIN, Math.round(n * 0.4)) : n;
+  return touch ? Math.max(TRACER_COUNT_TOUCH_MIN, Math.round(n * 0.42)) : n;
 }
+
+const k2_ = (k, n) => (k + 2 < n ? k + 2 : n - 1);
 
 export function tracerSegmentsFor(quality = 'full') {
   const q = TRACER_QUALITY[quality] || TRACER_QUALITY.full;
@@ -517,60 +519,102 @@ export class FlowTracers {
     return totalSegs;
   }
 
-  // Pack 1 anti-aliased world-space quad (4 vertices, 2 triangles) per moved
-  // particle for stamping into the world-anchored ping-pong trail FBO.
-  // Returns the number of active quads written.
-  writeStepQuads(positions, uvs, colors, {
-    halfWidth = 0.14,
-    minAlpha = 0.22,
-    maxAlpha = 0.95,
-    slow = [0.72, 0.88, 1.0],
-    fast = [0.96, 0.99, 1.0],
-  } = {}) {
-    const span = this.maxSpeed - this.minSpeed;
-    const inv = span > 1e-6 ? 1 / span : 0;
-    let op = 0, ou = 0, oc = 0, quads = 0;
-    for (let i = 0; i < this.count; i++) {
-      if (!this.moved[i]) continue;
-      const x0 = this.px[i], y0 = this.py[i];
-      const x1 = this.x[i], y1 = this.y[i];
-      const dx = x1 - x0, dy = y1 - y0;
-      const len = Math.hypot(dx, dy);
-      if (len < 1e-4) continue;
-      const tx = dx / len, ty = dy / len;
-      const nx = -ty, ny = tx;
-      const u = inv ? Math.max(0, Math.min(1, (this.speed[i] - this.minSpeed) * inv)) : 0.7;
-      const hw = halfWidth * (0.78 + 0.36 * u);
-      const cap = hw * 0.65;
-      const sx0 = x0 - tx * cap, sy0 = y0 - ty * cap;
-      const sx1 = x1 + tx * cap, sy1 = y1 + ty * cap;
-      const ox = nx * hw, oy = ny * hw;
+  // Points per tracer ribbon at most (head + history, subdivided).
+  ribbonPointsMax() { return this.H * this.subdiv + 1; }
 
-      const a = this.alpha(i) * (minAlpha + (maxAlpha - minAlpha) * Math.pow(u, 0.75));
-      if (a < 0.01) continue;
+  // Pack every tracer's tail as a quad-strip ribbon into fixed slots (tracer i
+  // owns ribbonPointsMax() points = 2 vertices each), so the index buffer is
+  // static. Each vertex stores the centre-line position, the unit normal
+  // (scaled by the miter factor at joints), the side (-1 / +1, in aAlong.y),
+  // the position along the tail (0 = tail end, 1 = head) and an RGBA colour
+  // whose alpha is the life fade × speed brightness × longitudinal fade.
+  // The renderer expands the ribbon to a constant pixel width in the vertex
+  // shader. Returns the number of tracers with a visible ribbon.
+  writeRibbons(position, normal, along, color, {
+    minAlpha = 0.35,
+    maxAlpha = 0.95,
+    tailWidth = 0.45,
+    slow = [0.70, 0.86, 1.0],
+    fast = [0.97, 0.99, 1.0],
+  } = {}) {
+    const span = this.maxSpeed - this.minSpeed, inv = span > 1e-6 ? 1 / span : 0;
+    const S = this.subdiv, P = this.ribbonPointsMax();
+    const v = this._w || (this._w = { x: 0, y: 0 });
+    if (!this._px || this._px.length < this.H + 1) { this._px = new Float32Array(this.H + 1); this._py = new Float32Array(this.H + 1); }
+    if (!this._rx || this._rx.length < P) { this._rx = new Float32Array(P); this._ry = new Float32Array(P); this._rl = new Float32Array(P); }
+    const px = this._px, py = this._py, rx = this._rx, ry = this._ry, rl = this._rl;
+    let live = 0;
+    for (let i = 0; i < this.count; i++) {
+      const base = i * P;
+      const n = this.tail > 0 ? this.tailPoints(i, px, py) : 1;
+      let m = 0;
+      if (n >= 2) {
+        // Catmull-Rom through head → newest → … → oldest.
+        rx[0] = px[0]; ry[0] = py[0]; m = 1;
+        for (let k = 0; k < n - 1; k++) {
+          const k0 = k > 0 ? k - 1 : 0, k3 = k + 2 < n ? k + 2 : n - 1;
+          for (let s = 1; s <= S; s++) {
+            const t = s / S, t2 = t * t, t3 = t2 * t;
+            rx[m] = 0.5 * ((2 * px[k]) + (-px[k0] + px[k + 1]) * t + (2 * px[k0] - 5 * px[k] + 4 * px[k + 1] - px[k2_(k, n)]) * t2 + (-px[k0] + 3 * px[k] - 3 * px[k + 1] + px[k2_(k, n)]) * t3);
+            ry[m] = 0.5 * ((2 * py[k]) + (-py[k0] + py[k + 1]) * t + (2 * py[k0] - 5 * py[k] + 4 * py[k + 1] - py[k2_(k, n)]) * t2 + (-py[k0] + 3 * py[k] - 3 * py[k + 1] + py[k2_(k, n)]) * t3);
+            m++;
+          }
+        }
+      }
+      if (m < 2) {
+        // No ribbon: collapse the slot to degenerate, transparent vertices.
+        for (let q = 0; q < P * 2; q++) {
+          const o = (base * 2 + q);
+          position[o * 3] = this.x[i]; position[o * 3 + 1] = this.y[i]; position[o * 3 + 2] = 0;
+          normal[o * 2] = 0; normal[o * 2 + 1] = 0;
+          along[o * 2] = 0; along[o * 2 + 1] = 0;
+          color[o * 4 + 3] = 0;
+        }
+        continue;
+      }
+      live++;
+      // Arc length from the head.
+      rl[0] = 0;
+      for (let k = 1; k < m; k++) rl[k] = rl[k - 1] + Math.hypot(rx[k] - rx[k - 1], ry[k] - ry[k - 1]);
+      const total = rl[m - 1] > 1e-9 ? rl[m - 1] : 1e-9;
+      this.velocityAt(rx[0], ry[0], v);
+      const u = inv ? Math.max(0, Math.min(1, (Math.hypot(v.x, v.y) - this.minSpeed) * inv)) : 1;
+      const a0 = this.alpha(i) * (minAlpha + (maxAlpha - minAlpha) * Math.pow(u, 0.75));
       const r = slow[0] + (fast[0] - slow[0]) * u;
       const g = slow[1] + (fast[1] - slow[1]) * u;
       const b = slow[2] + (fast[2] - slow[2]) * u;
-
-      // v0: start-left, v1: start-right, v2: end-right, v3: end-left
-      positions[op] = sx0 - ox; positions[op + 1] = sy0 - oy; positions[op + 2] = 0;
-      positions[op + 3] = sx0 + ox; positions[op + 4] = sy0 + oy; positions[op + 5] = 0;
-      positions[op + 6] = sx1 + ox; positions[op + 7] = sy1 + oy; positions[op + 8] = 0;
-      positions[op + 9] = sx1 - ox; positions[op + 10] = sy1 - oy; positions[op + 11] = 0;
-      op += 12;
-
-      uvs[ou] = -1; uvs[ou + 1] = 0;
-      uvs[ou + 2] = 1; uvs[ou + 3] = 0;
-      uvs[ou + 4] = 1; uvs[ou + 5] = 1;
-      uvs[ou + 6] = -1; uvs[ou + 7] = 1;
-      ou += 8;
-
-      for (let v = 0; v < 4; v++) {
-        colors[oc] = r; colors[oc + 1] = g; colors[oc + 2] = b; colors[oc + 3] = a;
-        oc += 4;
+      for (let k = 0; k < P; k++) {
+        const kk = Math.min(k, m - 1);
+        const ka = kk > 0 ? kk - 1 : 0, kb = kk < m - 1 ? kk + 1 : m - 1;
+        let tx = rx[ka] - rx[kb], ty = ry[ka] - ry[kb];
+        let tl = Math.hypot(tx, ty);
+        if (tl < 1e-9) { tx = 1; ty = 0; tl = 1; }
+        tx /= tl; ty /= tl;
+        let nx = -ty, ny = tx, miter = 1;
+        if (kk > 0 && kk < m - 1) {
+          // Miter: scale normal by 1 / cos(half turn) using the incoming segment normal.
+          let sx = rx[kk - 1] - rx[kk], sy = ry[kk - 1] - ry[kk];
+          const sl = Math.hypot(sx, sy);
+          if (sl > 1e-9) {
+            sx /= sl; sy /= sl;
+            const snx = -sy, sny = sx;
+            const d = nx * snx + ny * sny;
+            if (d > 0.35) miter = 1 / d;
+          }
+        }
+        nx *= miter; ny *= miter;
+        const f = k < m ? 1 - rl[kk] / total : 0; // 1 at head → 0 at tail end
+        const w = tailWidth + (1 - tailWidth) * f;
+        const a = k < m ? a0 * Math.pow(f, 0.85) : 0;
+        for (let side = 0; side < 2; side++) {
+          const o = base * 2 + k * 2 + side;
+          position[o * 3] = rx[kk]; position[o * 3 + 1] = ry[kk]; position[o * 3 + 2] = w;
+          normal[o * 2] = nx; normal[o * 2 + 1] = ny;
+          along[o * 2] = f; along[o * 2 + 1] = side === 0 ? -1 : 1;
+          color[o * 4] = r; color[o * 4 + 1] = g; color[o * 4 + 2] = b; color[o * 4 + 3] = a;
+        }
       }
-      quads++;
     }
-    return quads;
+    return live;
   }
 }

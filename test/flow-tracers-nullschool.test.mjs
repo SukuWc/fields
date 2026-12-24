@@ -1,7 +1,6 @@
 // Nullschool-style flow traces (src/flow-tracers.js, src/renderer.js):
 // stratified initial seeding, occupancy-grid anti-clumping respawn, the dense
-// auto particle counts for the ping-pong trail FBO, step quads stamped into
-// the trail target, and Dev TOML compatibility (flow_tracers, tracer_count,
+// auto particle counts for the ribbon trails, ribbon packing, and Dev TOML compatibility (flow_tracers, tracer_count,
 // tracer_life_s, tracer_tail_s).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -73,10 +72,10 @@ function runPool(count, seed, old) {
   return { t, init, later: { cv: avg('cv'), empty: avg('empty'), max: avg('max') }, slowShare: slow / count };
 }
 
-test('auto tracer counts: dense pool for the trail FBO, ~40% on touch', () => {
-  assert.equal(TRACER_COUNT, 3200);
-  assert.equal(tracerCountFor(100, 200), 3200);
-  assert.equal(tracerCountFor(100, 200, { touch: true }), 1280);
+test('auto tracer counts: dense pool for the ribbon trails, ~42% on touch', () => {
+  assert.equal(TRACER_COUNT, 2200);
+  assert.equal(tracerCountFor(100, 200), 2200);
+  assert.equal(tracerCountFor(100, 200, { touch: true }), 924);
   // Scaled with map area and clamped.
   assert.equal(tracerCountFor(50, 100), TRACER_COUNT_MIN);
   assert.equal(tracerCountFor(400, 800), TRACER_COUNT_MAX);
@@ -87,14 +86,14 @@ test('auto tracer counts: dense pool for the trail FBO, ~40% on touch', () => {
   assert.equal(tracerCountFor(100, 200, { override: 1e6 }), TRACER_COUNT_LIMIT);
 });
 
-for (const count of [3200, 1280]) {
+for (const count of [2200, 924]) {
   test(`stratified initial seeding spreads ${count} tracers more evenly than random`, () => {
     const t = new FlowTracers({ count, rng: mulberry32(7) });
     t.setGrid(grid());
     const s = poolSpread(t), r = randomPoints(count, 7);
     assert.ok(s.cv < r.cv * 0.7, `cv ${s.cv.toFixed(3)} vs random ${r.cv.toFixed(3)}`);
     assert.ok(s.max < r.max, `max bin ${s.max} vs random ${r.max}`);
-    assert.ok(s.empty <= 2 && s.empty <= r.empty, `empty bins ${s.empty} vs random ${r.empty}`);
+    assert.ok(s.empty <= r.empty * 0.25, `empty bins ${s.empty} vs random ${r.empty}`);
     // Every tracer is inside the map and ages are staggered.
     for (let i = 0; i < count; i++) {
       assert.ok(t.x[i] >= -50 && t.x[i] <= 50 && t.y[i] >= -100 && t.y[i] <= 100);
@@ -126,23 +125,31 @@ test('occupancy grid counts every live tracer exactly once', () => {
   assert.deepEqual(Array.from(recount), Array.from(t._occ));
 });
 
-test('writeStepQuads writes one quad per moved tracer, none for freshly spawned ones', () => {
+test('writeRibbons packs one fixed ribbon slot per tracer with a head-to-tail fade', () => {
   const t = new FlowTracers({ count: 200, rng: mulberry32(5) });
   t.setGrid(grid());
-  const pos = new Float32Array(200 * 12), uv = new Float32Array(200 * 8), col = new Float32Array(200 * 16);
-  assert.equal(t.writeStepQuads(pos, uv, col), 0); // just seeded: nothing moved yet
-  t.step(1 / 30);
-  const q = t.writeStepQuads(pos, uv, col);
-  let moved = 0;
-  for (let i = 0; i < t.count; i++) if (t.moved[i]) moved++;
-  assert.ok(q > 0 && q <= moved);
-  for (let k = 0; k < q * 4; k++) {
-    const a = col[k * 4 + 3];
-    assert.ok(a >= 0 && a <= 1);
-    assert.ok(pos[k * 3] >= -51 && pos[k * 3] <= 51);
+  for (let k = 0; k < 60; k++) t.step(1 / 30);
+  const P = t.ribbonPointsMax(), V = t.count * P * 2;
+  assert.equal(P, t.H * t.subdiv + 1);
+  const pos = new Float32Array(V * 3), nor = new Float32Array(V * 2), along = new Float32Array(V * 2), col = new Float32Array(V * 4);
+  const live = t.writeRibbons(pos, nor, along, col);
+  assert.ok(live > t.count * 0.8, 'live ribbons ' + live + ' of ' + t.count);
+  let checked = 0;
+  for (let i = 0; i < t.count && checked < 20; i++) {
+    const base = i * P * 2;
+    if (col[(base) * 4 + 3] <= 0) continue;
+    checked++;
+    assert.ok(Math.hypot(pos[base * 3] - t.x[i], pos[base * 3 + 1] - t.y[i]) < 1e-4);
+    assert.equal(along[base * 2], 1);
+    assert.equal(along[base * 2 + 1], -1);
+    assert.equal(along[(base + 1) * 2 + 1], 1);
+    for (let k = 1; k < P; k++) assert.ok(col[(base + k * 2) * 4 + 3] <= col[(base + (k - 1) * 2) * 4 + 3] + 1e-6);
+    assert.ok(col[(base + (P - 1) * 2) * 4 + 3] < 1e-6, 'tail end fades to 0');
   }
-  assert.equal(uv[0], -1);
-  assert.equal(uv[2], 1);
+  assert.ok(checked > 0);
+  for (let k = 0; k < V; k++) assert.ok(Number.isFinite(pos[k * 3]) && Number.isFinite(nor[k * 2]));
+  t.reseed();
+  assert.equal(t.writeRibbons(pos, nor, along, col), 0);
 });
 
 test('Dev TOML flow tracer keys still map to the client tracer settings', () => {
@@ -169,10 +176,11 @@ test('Dev TOML flow tracer keys still map to the client tracer settings', () => 
   assert.equal(fx2.tracerTail, 2.5);
 });
 
-test('renderer draws the tracers from the world-anchored ping-pong trail targets', () => {
+test('renderer draws the tracers as screen-space-width ribbon geometry, no trail render target', () => {
   const src = readFileSync(new URL('../src/renderer.js', import.meta.url), 'utf8');
-  assert.match(src, /new THREE\.WebGLRenderTarget\(/);
-  assert.match(src, /type: THREE\.UnsignedByteType/);
+  assert.match(src, /tracers\.writeRibbons\(/);
+  assert.match(src, /uWorldPerPx/);
   assert.match(src, /tracerLines\.renderOrder = ORDER_TRACERS;/);
+  assert.doesNotMatch(src, /_trailRT/);
   assert.doesNotMatch(src, /new THREE\.LineSegments\(geo, mat\)/);
 });
