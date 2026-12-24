@@ -97,6 +97,7 @@ export const DEV_TOML_FIELDS = [
   { key: 'tracer_count', id: 'tracers', zeroMeansAuto: true },
   { key: 'tracer_life_s', id: 'tracerLife' },
   { key: 'tracer_tail_s', id: 'tracerTail' },
+  // ribbon styling keys (TRACER_STYLE_FIELDS) follow here
   { key: 'show_forces', id: 'show_forces' },
   { key: 'show_refinement', id: 'show_refinement' },
   { key: 'perf_overlay', id: 'perf' },
@@ -158,8 +159,51 @@ export const WIND_BLENDS = ['screen', 'linear'];
 export const WIND_SCALE_RANGE = [0.05, 20];
 export const WIND_OFFSET_RANGE = [-1, 1];
 
-export const DEV_CONFIG_KEYS = DEV_TOML_FIELDS.map((f) => f.key).concat(PANEL_LAYOUT_FIELDS.map((f) => f.key), WIND_PALETTE_FIELDS.map((f) => f.key));
-export const DEV_DISPLAY_KEYS = DEV_TOML_FIELDS.filter((f) => isReplayDisplaySetting(f.id)).map((f) => f.key).concat(PANEL_LAYOUT_FIELDS.map((f) => f.key), WIND_PALETTE_FIELDS.map((f) => f.key));
+// Flow tracer ribbon styling (no registry setting, not in the URL). This page
+// only, applied live on Apply through setTracerParams → renderer uniforms /
+// writeRibbons options. Widths are CSS pixels.
+//   tracer_width_px          bright core width at the head
+//   tracer_aa_px             anti-aliasing feather per side outside the core
+//   tracer_halo_px           soft dark halo per side beyond the feather
+//   tracer_tail_taper        core width at the tail end, fraction of the head
+//   tracer_opacity           overall opacity multiplier
+//   tracer_min_opacity       head opacity of tracers in the slowest flow
+//   tracer_max_opacity       head opacity of tracers in the fastest flow
+//   tracer_nofield_min_opacity / tracer_nofield_max_opacity: the same when the
+//                            wind field is hidden (or in dev mode)
+//   tracer_halo_opacity      dark halo opacity over the wind field (0 hidden field)
+//   tracer_halo_color        dark halo colour
+//   tracer_tail_fade         exponent of the head → tail alpha fade
+//   tracer_speed_fade        exponent of the slow → fast opacity ramp
+//   tracer_life_fade         fraction of a tracer's life spent fading in / out
+//   tracer_slow_color / tracer_fast_color  colour in slow / fast flow over the field
+//   tracer_nofield_slow_color / tracer_nofield_fast_color  the same, field hidden
+// Like the wind colours, a bad value falls back to that key's default with a warning.
+export const TRACER_STYLE_FIELDS = [
+  { key: 'tracer_width_px', def: 2.4, min: 0.5, max: 12, effect: 'tracerWidthPx' },
+  { key: 'tracer_aa_px', def: 1.1, min: 0, max: 6, effect: 'tracerAaPx' },
+  { key: 'tracer_halo_px', def: 0.6, min: 0, max: 6, effect: 'tracerHaloPx' },
+  { key: 'tracer_tail_taper', def: 0.6, min: 0, max: 1, effect: 'tracerTailTaper' },
+  { key: 'tracer_opacity', def: 1, min: 0, max: 2, effect: 'tracerOpacity' },
+  { key: 'tracer_min_opacity', def: 0.32, min: 0, max: 1, effect: 'tracerMinOpacity' },
+  { key: 'tracer_max_opacity', def: 0.9, min: 0, max: 1, effect: 'tracerMaxOpacity' },
+  { key: 'tracer_nofield_min_opacity', def: 0.4, min: 0, max: 1, effect: 'tracerNofieldMinOpacity' },
+  { key: 'tracer_nofield_max_opacity', def: 0.95, min: 0, max: 1, effect: 'tracerNofieldMaxOpacity' },
+  { key: 'tracer_halo_opacity', def: 0.35, min: 0, max: 1, effect: 'tracerHaloOpacity' },
+  { key: 'tracer_halo_color', def: '#08122E', exact: [0.03, 0.07, 0.18], color: true, effect: 'tracerHaloColor' },
+  { key: 'tracer_tail_fade', def: 0.85, min: 0, max: 5, effect: 'tracerTailFade' },
+  { key: 'tracer_speed_fade', def: 0.75, min: 0, max: 5, effect: 'tracerSpeedFade' },
+  { key: 'tracer_life_fade', def: 0.25, min: 0, max: 0.5, effect: 'tracerLifeFade' },
+  { key: 'tracer_slow_color', def: '#B3DBFF', exact: [0.70, 0.86, 1.0], color: true, effect: 'tracerSlowColor' },
+  { key: 'tracer_fast_color', def: '#F7FCFF', exact: [0.97, 0.99, 1.0], color: true, effect: 'tracerFastColor' },
+  { key: 'tracer_nofield_slow_color', def: '#59ADFF', exact: [0.35, 0.68, 1.0], color: true, effect: 'tracerNofieldSlowColor' },
+  { key: 'tracer_nofield_fast_color', def: '#FAFCFF', exact: [0.98, 0.99, 1.0], color: true, effect: 'tracerNofieldFastColor' },
+];
+const TRACER_STYLE_KEYS = TRACER_STYLE_FIELDS.map((f) => f.key);
+
+const withTracerStyle = (keys) => { const i = keys.indexOf('tracer_tail_s') + 1; return keys.slice(0, i).concat(TRACER_STYLE_KEYS, keys.slice(i)); };
+export const DEV_CONFIG_KEYS = withTracerStyle(DEV_TOML_FIELDS.map((f) => f.key).concat(PANEL_LAYOUT_FIELDS.map((f) => f.key), WIND_PALETTE_FIELDS.map((f) => f.key)));
+export const DEV_DISPLAY_KEYS = withTracerStyle(DEV_TOML_FIELDS.filter((f) => isReplayDisplaySetting(f.id)).map((f) => f.key)).concat(PANEL_LAYOUT_FIELDS.map((f) => f.key), WIND_PALETTE_FIELDS.map((f) => f.key));
 const KNOWN_KEYS = new Set(DEV_CONFIG_KEYS);
 const FIELD_BY_ID = new Map(DEV_TOML_FIELDS.map((f) => [f.id, f]));
 
@@ -186,6 +230,10 @@ const HEADER = [
   '# A bad wind colour value falls back to its default (a warning is shown). To compare with the old jet colormap, replace the wind_palette and wind_palette_blend lines with these two:',
   '# wind_palette = [{ at = 0.0, color = "#0000BC" }, { at = 0.125, color = "#0000FF" }, { at = 0.375, color = "#00FFFF" }, { at = 0.625, color = "#FFFF00" }, { at = 0.875, color = "#FF0000" }, { at = 1.0, color = "#BC0000" }]',
   '# wind_palette_blend = "linear"',
+  '# tracer_width_px / tracer_aa_px / tracer_halo_px (defaults 2.4 / 1.1 / 0.6, CSS px): flow tracer bright core width at the head (0.5..12), anti-aliasing feather per side (0..6), soft dark halo per side (0..6). tracer_tail_taper (0.6, 0..1): core width at the tail end as a fraction of the head.',
+  '# tracer_opacity (1, 0..2): overall tracer opacity. tracer_min_opacity / tracer_max_opacity (0.32 / 0.9, 0..1): head opacity in the slowest / fastest flow over the wind field; tracer_nofield_min_opacity / tracer_nofield_max_opacity (0.4 / 0.95) when the field is hidden. tracer_halo_opacity (0.35, 0..1) and tracer_halo_color ("#08122E"): the dark halo over the field.',
+  '# tracer_tail_fade (0.85, 0..5) / tracer_speed_fade (0.75, 0..5): exponents of the head → tail alpha fade and the slow → fast opacity ramp. tracer_life_fade (0.25, 0..0.5): fraction of a tracer life spent fading in and out.',
+  '# tracer_slow_color / tracer_fast_color ("#B3DBFF" / "#F7FCFF"): tracer colour in slow / fast flow over the field; tracer_nofield_slow_color / tracer_nofield_fast_color ("#59ADFF" / "#FAFCFF") when the field is hidden.',
   '# autopilot_holdoff_ms: after Left / Right is released, heading hold engages on the then-current heading after this many ms (default 750; 0 = at once, -1 = never). Up / Down never disengage the autopilot.',
   '',
 ].join('\n');
@@ -199,6 +247,7 @@ function defaultValue(field) {
 export const DEV_CONFIG_DEFAULTS = Object.freeze(Object.fromEntries(
   DEV_TOML_FIELDS.map((f) => [f.key, defaultValue(f)])
     .concat(PANEL_LAYOUT_FIELDS.map((f) => [f.key, f.ids ? f.ids : 0]))
+    .concat(TRACER_STYLE_FIELDS.map((f) => [f.key, f.def]))
     .concat([['wind_palette', [...WIND_PALETTE_DEFAULT]], ['wind_palette_blend', 'screen'], ['wind_speed_scale', WIND_SCALE_DEFAULT], ['wind_speed_offset', WIND_OFFSET_DEFAULT]]),
 ));
 
@@ -422,6 +471,20 @@ export function windPaletteSpec(cfg = DEV_CONFIG_DEFAULTS) {
   };
 }
 
+// One tracer styling key → value. Missing or bad: the default plus a warning.
+function validateTracerStyleValue(field, v, warnings) {
+  if (v === undefined) return field.def;
+  const bad = (why) => { warnings.push(field.key + ' ' + why + '; using the default'); return field.def; };
+  if (field.color) return normalizeHexColor(v) || bad('must be "#RRGGBB"');
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < field.min || v > field.max) return bad('must be ' + field.min + '..' + field.max);
+  return v;
+}
+
+/** Normalized rgb triple (0..1) of a "#RRGGBB" colour. */
+export function hexToRgb01(h) {
+  return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+}
+
 export function validateDevConfig(cfg) {
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return { error: 'config must be an object' };
   const unknown = Object.keys(cfg).filter((k) => !KNOWN_KEYS.has(k) && !k.startsWith('_'));
@@ -459,6 +522,7 @@ export function validateDevConfig(cfg) {
       throw field.key + ' is not a dev setting';
     }
     for (const field of PANEL_LAYOUT_FIELDS) out[field.key] = validateLayoutValue(field, cfg[field.key], warnings);
+    for (const field of TRACER_STYLE_FIELDS) out[field.key] = validateTracerStyleValue(field, cfg[field.key], warnings);
     for (const field of WIND_PALETTE_FIELDS) out[field.key] = validateWindValue(field.key, cfg[field.key], warnings);
   } catch (msg) {
     return { error: typeof msg === 'string' ? msg : String(msg) };
@@ -511,6 +575,19 @@ export function devBoatCommand(cfg) {
   return { type: 'autopilotGains', ...autopilotGainsOf(cfg), rudderMax: cfg.rudder_max_deg, rudderMaxForce: cfg.rudder_max_force_n, autopilotHoldoffMs: cfg.autopilot_holdoff_ms };
 }
 
+/** Flow tracer ribbon styling from a validated config (colours as 0..1 rgb). */
+export function tracerStyleEffects(cfg) {
+  const out = {};
+  for (const f of TRACER_STYLE_FIELDS) {
+    const v = cfg[f.key] !== undefined ? cfg[f.key] : f.def;
+    // The default hex is the rounded form of the renderer's original float
+    // colour; an unchanged default keeps those exact values.
+    if (f.color && f.exact && normalizeHexColor(v) === f.def) out[f.effect] = [...f.exact];
+    else out[f.effect] = f.color ? hexToRgb01(normalizeHexColor(v) || f.def) : v;
+  }
+  return out;
+}
+
 /** What the client applies locally from a validated config. PID is separate (the sim command). */
 export function devClientEffects(cfg) {
   return {
@@ -522,6 +599,7 @@ export function devClientEffects(cfg) {
     tracerCount: cfg.tracer_count === 0 ? null : cfg.tracer_count,
     tracerLife: cfg.tracer_life_s,
     tracerTail: cfg.tracer_tail_s,
+    ...tracerStyleEffects(cfg),
     showForces: cfg.show_forces,
     showRefinement: cfg.show_refinement,
     perf: cfg.perf_overlay,

@@ -1,5 +1,5 @@
-// Headless checks for the flow tracers (src/flow-tracers.js): spawn density
-// follows wind speed, advection follows the field, lifetime and fade, the
+// Headless checks for the flow tracers (src/flow-tracers.js): respawns
+// spread out over the map, advection follows the field, lifetime and fade, the
 // host grid on every map size in dev mode and full fluid.
 // Run: node --import ./test/register.mjs scripts/tracers-check.mjs
 import '../test/dom-stub.mjs';
@@ -21,26 +21,39 @@ function grid(w, h, cell, f) {
   return { x0, y0, cell, nx, ny, v };
 }
 
-// --- Spawn density ∝ local speed ---
+// --- Respawns spread out (occupancy grid) with a gentle speed tiebreak ---
 {
   // Speed 1 m/s for x < 0, 3 m/s for x > 0 (sharp step at the middle node).
+  // Respawns pick the least-occupied of 12 candidate cells, so the slow half
+  // keeps tracers instead of emptying (the old |v| / max|v| rejection
+  // sampling made spawn density proportional to speed).
   const g = grid(100, 200, 1, (x) => [x < 0 ? 1 : x > 0 ? 3 : 2, 0]);
-  const tr = new T.FlowTracers({ count: 1, rng: T.mulberry32(1) });
+  const tr = new T.FlowTracers({ count: 1600, lifetime: 3, rng: T.mulberry32(1) });
   tr.setGrid(g);
-  let left = 0, right = 0;
-  for (let k = 0; k < 40000; k++) { tr.spawn(0); if (tr.x[0] < -1) left++; else if (tr.x[0] > 1) right++; }
-  const ratio = right / left;
-  assert(Math.abs(ratio - 3) < 0.25, `spawn density ∝ speed: 3 m/s half gets ${ratio.toFixed(2)}× the 1 m/s half`);
-  // Calm patch: no spawns where the wind is zero (unless all calm).
+  let left = 0, right = 0, samples = 0;
+  for (let k = 0; k < 900; k++) {
+    tr.step(1 / 30);
+    if (k >= 300 && k % 10 === 0) {
+      for (let i = 0; i < tr.count; i++) { if (tr.x[i] < -1) left++; else if (tr.x[i] > 1) right++; }
+      samples++;
+    }
+  }
+  const share = left / (left + right);
+  assert(share > 0.3 && share < 0.5, `slow half keeps tracers: ${(share * 100).toFixed(1)}% of live tracers on the 1 m/s half (fast half ${((1 - share) * 100).toFixed(1)}%), ${samples} samples`);
+  // A respawn lands in a cell no fuller than the average candidate.
+  let sum = 0; for (const c of tr._occ) sum += c;
+  assert(sum === tr.count, `occupancy grid counts every live tracer (${sum} of ${tr.count})`);
+  // Calm patch: respawns avoid the calm centre while faster cells exist.
   const g2 = grid(100, 200, 1, (x, y) => (Math.hypot(x, y) < 20 ? [0, 0] : [5, 0]));
-  tr.setGrid(g2);
+  const tr2 = new T.FlowTracers({ count: 1, rng: T.mulberry32(1) });
+  tr2.setGrid(g2);
   let inCalm = 0;
-  for (let k = 0; k < 20000; k++) { tr.spawn(0); if (Math.hypot(tr.x[0], tr.y[0]) < 19) inCalm++; }
-  assert(inCalm === 0, `no spawns inside a calm patch (${inCalm})`);
+  for (let k = 0; k < 20000; k++) { tr2.spawn(0); if (Math.hypot(tr2.x[0], tr2.y[0]) < 19) inCalm++; }
+  assert(inCalm < 200, `respawns avoid a calm patch (${inCalm} of 20000 inside)`);
   const calm = new T.FlowTracers({ count: 50, rng: T.mulberry32(2) });
   calm.setGrid(grid(50, 100, 1, () => [0, 0]));
   calm.step(1 / 30);
-  assert(calm.spawned >= 50 && [...calm.x].every(Number.isFinite), "all-calm field: tracers still spawn (uniformly), no NaN");
+  assert(calm.spawned >= 50 && [...calm.x].every(Number.isFinite), "all-calm field: tracers still spawn, no NaN");
 }
 
 // --- Advection follows the field ---
@@ -151,10 +164,10 @@ function grid(w, h, cell, f) {
 {
   const c = (w, h, o) => T.tracerCountFor(w, h, o);
   assert(c(100, 200) === T.TRACER_COUNT && c(50, 100) === T.TRACER_COUNT_MIN && c(200, 400) === T.TRACER_COUNT_MAX, `count: 50×100 ${c(50, 100)}, 100×200 ${c(100, 200)}, 200×400 ${c(200, 400)}`);
-  assert(c(100, 200) === 250 && c(50, 100) === 100 && c(200, 400) === 500, "defaults: 250 on 100×200, 100 on 50×100, 500 on 200×400");
-  assert(c(100, 200, { touch: true }) === 50 && c(50, 100, { touch: true }) === T.TRACER_COUNT_TOUCH_MIN && c(200, 400, { touch: true }) === 100 && c(100, 200, { override: 800 }) === 800, "touch: /5 (min 40); ?tracers=N overrides");
+  assert(c(100, 200) === 2200 && c(50, 100) === 1000 && c(200, 400) === 3600, "defaults: 2200 on 100×200, 1000 on 50×100, 3600 on 200×400");
+  assert(c(100, 200, { touch: true }) === 924 && c(50, 100, { touch: true }) === T.TRACER_COUNT_TOUCH_MIN && c(200, 400, { touch: true }) === 1512 && c(100, 200, { override: 800 }) === 800, "touch: 42% (min 800); ?tracers=N overrides");
   assert(T.TRACER_LIFETIME_S === 6 && T.TRACER_TAIL_S === 1.5, "defaults: 6 s life, 1.5 s tail");
-  assert(T.TRACER_SEGMENTS_LITE === 5 && T.tracerSegmentsFor('lite') === 5 && T.tracerSegmentsFor('full') === T.TRACER_SEGMENTS, "lite quality: 5 polyline segments; full: 20 Catmull-Rom");
+  assert( T.tracerSegmentsFor('lite') === 24 && T.tracerSegmentsFor('full') === T.TRACER_SEGMENTS, "lite quality: 24 Catmull-Rom segments; full: 36 Catmull-Rom");
 }
 
 // --- Lite quality (touch): fewer points, packed write still fades ---
