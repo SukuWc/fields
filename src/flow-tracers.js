@@ -386,7 +386,6 @@ export class FlowTracers {
       if (score < bestScore) {
         bestScore = score;
         bestX = tx; bestY = ty; bestCell = cell;
-        if (occ === 0 && speedBonus > 0.3) break;
       }
     }
     this.x[i] = bestX; this.y[i] = bestY;
