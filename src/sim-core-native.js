@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module';
+import { createRequire as createNativeRequire } from 'node:module';
 // Loader for the native sim-core addon (sim-core-native/, the same sim-core
 // Rust crate compiled for the host, raw Node-API exports).
 // Generated from sim-core-wasm.js: same classes and call order, but views are
@@ -31,7 +31,7 @@ export const KERNELS = { ref: 0, fused: 1 };
  */
 export function createNativeRootBackend(addonPath, { kernel = 'fused' } = {}) {
   if (!(kernel in KERNELS)) throw new Error(`sim-core: unknown kernel '${kernel}' (known: ${Object.keys(KERNELS).join(', ')})`);
-  const raw = createRequire(import.meta.url)(addonPath);
+  const raw = createNativeRequire(import.meta.url)(addonPath);
   const wrap = raw.wrap;
   // Persistent view: an external ArrayBuffer over sim-core memory at `p`.
   const extView = (Ctor, p, len, keep) => {
