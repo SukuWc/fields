@@ -4,20 +4,23 @@ import assert from 'node:assert/strict';
 import { noGoZones, zoneHit, WALL_ZONE_M, segmentDistance, capsuleOutside, zoneCapsule, ZONE_R_NOW_M, ZONE_R_AHEAD_M } from '../src/bot-rules.js';
 import { botAimGuides } from '../src/scene-build.js';
 
+// Right-of-way ovals are level 1 and ignored by zoneHit unless asked for.
+const SOFT = { minDanger: 1 };
+
 test('a moving right-of-way zone blocks the heading into it, not the one away', () => {
   const me = { x: 0, y: 0 };
   // Zone 20 m to the east, moving west at 1 m/s, radius 6.
   const zones = [{ kind: 'row', other: 'o', x: 20, y: 0, vx: -1, vy: 0, r: 6 }];
   const east = Math.PI / 2, west = -Math.PI / 2;   // heading (sin h, -cos h)
-  const hit = zoneHit(me, east, 2, zones);
+  const hit = zoneHit(me, east, 2, zones, SOFT);
   assert.ok(hit && hit.zone.other === 'o' && hit.t <= 8, JSON.stringify(hit));
-  assert.equal(zoneHit(me, west, 2, zones), null);
+  assert.equal(zoneHit(me, west, 2, zones, SOFT), null);
 });
 
 test('a zone she is already inside only counts while she gets deeper', () => {
   const zones = [{ kind: 'row', other: 'o', x: 2, y: 0, vx: 0, vy: 0, r: 6 }];
-  assert.ok(zoneHit({ x: 0, y: 0 }, Math.PI / 2, 2, zones));
-  assert.equal(zoneHit({ x: 0, y: 0 }, -Math.PI / 2, 2, zones), null);
+  assert.ok(zoneHit({ x: 0, y: 0 }, Math.PI / 2, 2, zones, SOFT));
+  assert.equal(zoneHit({ x: 0, y: 0 }, -Math.PI / 2, 2, zones, SOFT), null);
 });
 
 test('walls: the map edge WALL_ZONE_M inside it', () => {
@@ -34,14 +37,14 @@ test('capsule covers the space between the two circles', () => {
   const zones = [{ kind: 'row', other: 'o', x: 20, y: 0, vx: 2.5, vy: 0, r: 6 }];
   // A boat south of the middle, heading north at 2 m/s: crosses between the
   // two circles (mid-segment, 10 m from each centre).
-  const hit = zoneHit({ x: 30, y: -20 }, Math.PI, 2, zones);
+  const hit = zoneHit({ x: 30, y: -20 }, Math.PI, 2, zones, SOFT);
   assert.ok(hit && hit.zone.other === 'o', JSON.stringify(hit));
   // Heading away: none.
-  assert.equal(zoneHit({ x: 30, y: -20 }, 0, 2, zones), null);
+  assert.equal(zoneHit({ x: 30, y: -20 }, 0, 2, zones, SOFT), null);
   // Past the far end cap: within r beyond (40, 0).
-  assert.ok(zoneHit({ x: 44, y: -20 }, Math.PI, 2, zones));
+  assert.ok(zoneHit({ x: 44, y: -20 }, Math.PI, 2, zones, SOFT));
   // Beyond the cap: (48, 0) is 8 m past the end.
-  assert.equal(zoneHit({ x: 48, y: -20 }, Math.PI, 2, zones), null);
+  assert.equal(zoneHit({ x: 48, y: -20 }, Math.PI, 2, zones, SOFT), null);
 });
 
 test('segment distance', () => {

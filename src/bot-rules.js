@@ -203,10 +203,13 @@ export function keepClearThreat(me, others, windFromDeg, opts) {
 // she gets deeper into it).
 // Tiered danger levels for no-go zones (higher = worse risk; bot prefers
 // taking a lower-danger risk over a higher-danger one).
-export const DANGER_SOFT = 1;       // extensible: distant boats, dirty air
-export const DANGER_ROW = 2;        // Rules 10, 11, 12, 13 right-of-way boats
+export const DANGER_SOFT = 1;       // level 1: the 8 s oval in front of a right-of-way boat (ignored by default)
+export const DANGER_ROW = 2;        // level 2: the proposed collision point region (time-matched meeting circle) of a Rules 10-13 boat
 export const DANGER_MARK = 3;       // Rule 18.2 mark-room / mark contact
 export const DANGER_BOUNDARY = 4;   // virtual room boundary (unavoidable penalty) & map walls
+// Zones below this level are ignored unless a caller asks for them
+// (minDanger: DANGER_SOFT): the level-1 right-of-way ovals by default.
+export const DEFAULT_MIN_DANGER = DANGER_ROW;
 
 export const ZONE_LOOK_S = 8;
 export const ZONE_STEP_S = 0.5;
@@ -224,8 +227,18 @@ export function zoneDanger(z) {
   if (Number.isFinite(z.danger)) return z.danger;
   if (z.kind === 'boundary' || z.kind === 'wall') return DANGER_BOUNDARY;
   if (z.kind === 'room') return DANGER_MARK;
-  if (z.kind === 'row') return DANGER_ROW;
+  if (z.kind === 'row') return DANGER_SOFT;
   return DANGER_SOFT;
+}
+
+// Danger of the time-matched meeting circle of a zone (where our path meets
+// her boat at the same time, the proposed collision point region): level 2
+// for a right-of-way boat (its static 8 s oval is level 1), the zone's own
+// level otherwise (mark-room 3).
+export function meetingDanger(z) {
+  if (!z) return 0;
+  if (z.kind === 'row') return Number.isFinite(z.meetDanger) ? z.meetDanger : DANGER_ROW;
+  return zoneDanger(z);
 }
 
 export function threatDanger(rule) {
@@ -245,7 +258,7 @@ export function noGoZones(me, others, windFromDeg, { mark = null, map = null, bo
     if (!k && me.twa > 0 && o.twa < 0) k = { rule: 'Rule 10', giveWay: 'me' };
     if (!k || k.giveWay === 'other') continue;
     if (roomFor) room = true;
-    zones.push({ kind: 'row', danger: DANGER_ROW, rule: k.rule || null, other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: ZONE_R_NOW_M, r2: ZONE_R_AHEAD_M });
+    zones.push({ kind: 'row', danger: DANGER_SOFT, meetDanger: DANGER_ROW, rule: k.rule || null, other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: ZONE_R_NOW_M, r2: ZONE_R_AHEAD_M });
   }
   if (room && mark) zones.push({ kind: 'room', danger: DANGER_MARK, other: null, x: mark.x, y: mark.y, vx: 0, vy: 0, r: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M, r2: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M });
   if (boundary && Number.isFinite(boundary.x)) {
@@ -297,7 +310,7 @@ export function zoneCapsule(z, look = ZONE_LOOK_S) {
 // t = step..look (a zone she is already inside counts only while she gets
 // deeper into it). Conservative against the two circles: it covers both
 // and the space between them, whatever time the other boat is there.
-export function zoneHit(me, h, v, zones, { look = ZONE_LOOK_S, step = ZONE_STEP_S, kinds = null, minDanger = 0 } = {}) {
+export function zoneHit(me, h, v, zones, { look = ZONE_LOOK_S, step = ZONE_STEP_S, kinds = null, minDanger = DEFAULT_MIN_DANGER } = {}) {
   const ux = DMath.sin(h) * v, uy = -DMath.cos(h) * v;
   const n = Math.round(look / step);
   let best = null;

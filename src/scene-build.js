@@ -232,8 +232,9 @@ export function botAimGuides(boats, view) {
         pts.push([zx + rA * Math.cos(a), zy + rA * Math.sin(a)]);
       }
       pts.push(pts[0]);
-      dashedPolyline(out, pts, color, 0.6, BOT_AIM_DASH_M, BOT_AIM_GAP_M);
       const danger = Number.isFinite(z[6]) ? z[6] : null;
+      // Level-1 ovals (ignored by default) are drawn fainter than D2-D4.
+      dashedPolyline(out, pts, color, danger === 1 ? 0.35 : 0.6, BOT_AIM_DASH_M, BOT_AIM_GAP_M);
       const text = danger !== null ? 'danger zone · D' + danger : 'danger zone';
       out.push({ type: 'label', badge: true, x: zx2, y: zy2 + rB + 1.2, lines: [{ text, role: 'markno', id: 'botdz' + i + '_' + (dzn++) }] });
     }
@@ -255,6 +256,7 @@ export function botAimGuides(boats, view) {
     // where the other boat will be at the closest approach and her radius
     // then (the planner's check, bot-path.js meetings), plus a faint ring
     // where this boat will be at that moment.
+    let mtn = 0;
     if (Array.isArray(b.mt)) for (const m of b.mt) {
       if (!Array.isArray(m) || !m.slice(0, 5).every(Number.isFinite)) continue;
       const [mx, my, mr, ox, oy] = m;
@@ -266,6 +268,11 @@ export function botAimGuides(boats, view) {
         out.push({ type: 'guide', color: mc, opacity: 0.35 * fo, x1: ox + Math.cos(a0), y1: oy + Math.sin(a0), x2: ox + Math.cos(a1), y2: oy + Math.sin(a1) });
       }
       out.push({ type: 'guide', color: mc, opacity: 0.35 * fo, x1: ox, y1: oy, x2: mx, y2: my });
+      // The meeting circle is the proposed collision point region (level 2
+      // for a right-of-way boat). Far meetings (drawn, ignored) get no badge.
+      if (Number.isFinite(m[6]) && m[5] !== 2) {
+        out.push({ type: 'label', badge: true, x: mx, y: my + mr + 1.2, lines: [{ text: 'danger zone · D' + m[6], role: 'markno', id: 'botmt' + i + '_' + (mtn++) }] });
+      }
     }
     // Planned paths: the one she follows solid, the one after tacking now
     // fainter and dashed, each with its effective length above its first leg.
