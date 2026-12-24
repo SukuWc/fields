@@ -28,6 +28,7 @@ import {
   TRACER_LIFETIME_S,
   TRACER_SEGMENTS,
   TRACER_TAIL_S,
+  TRACER_FADE,
   tracerCountFor,
 } from './flow-tracers.js';
 // TRACER_SEGMENTS is the full-quality max; live segment count is tracers.segments.
@@ -715,6 +716,32 @@ const TRACER_RIBBON_HALF_PX = TRACER_CORE_HALF_PX + TRACER_AA_PX + TRACER_HALO_P
 // Live settings from the Tracers / Life / Tail inputs (setTracerParams).
 // count null = auto (tracerCountFor the map size and device).
 const _tracerParams = { count: null, lifetime: TRACER_LIFETIME_S, tail: TRACER_TAIL_S };
+// Live ribbon styling (Dev TOML tracer_* keys, see dev-config.js TRACER_STYLE_FIELDS).
+const _tracerStyle = {
+  widthPx: TRACER_CORE_HALF_PX * 2, aaPx: TRACER_AA_PX, haloPx: TRACER_HALO_PX, tailTaper: 0.6,
+  opacity: 1, minOpacity: 0.32, maxOpacity: 0.9, nofieldMinOpacity: 0.4, nofieldMaxOpacity: 0.95,
+  haloOpacity: 0.35, haloColor: [0.03, 0.07, 0.18], tailFade: 0.85, speedFade: 0.75, lifeFade: TRACER_FADE,
+  slowColor: TRACER_SLOW_ON_FIELD, fastColor: TRACER_FAST_ON_FIELD,
+  nofieldSlowColor: TRACER_SLOW_RGB, nofieldFastColor: TRACER_FAST_RGB,
+};
+const TRACER_STYLE_EFFECTS = {
+  tracerWidthPx: 'widthPx', tracerAaPx: 'aaPx', tracerHaloPx: 'haloPx', tracerTailTaper: 'tailTaper',
+  tracerOpacity: 'opacity', tracerMinOpacity: 'minOpacity', tracerMaxOpacity: 'maxOpacity',
+  tracerNofieldMinOpacity: 'nofieldMinOpacity', tracerNofieldMaxOpacity: 'nofieldMaxOpacity',
+  tracerHaloOpacity: 'haloOpacity', tracerHaloColor: 'haloColor', tracerTailFade: 'tailFade',
+  tracerSpeedFade: 'speedFade', tracerLifeFade: 'lifeFade',
+  tracerSlowColor: 'slowColor', tracerFastColor: 'fastColor',
+  tracerNofieldSlowColor: 'nofieldSlowColor', tracerNofieldFastColor: 'nofieldFastColor',
+};
+export function getTracerStyle() { return { ..._tracerStyle }; }
+function applyTracerStyleUniforms() {
+  if (!tracerLines) return;
+  const u = tracerLines.material.uniforms, s = _tracerStyle;
+  u.uCoreHalfPx.value = s.widthPx / 2;
+  u.uAaPx.value = s.aaPx;
+  u.uHalfPx.value = s.widthPx / 2 + s.aaPx + s.haloPx;
+  u.uHaloColor.value.setRGB(s.haloColor[0], s.haloColor[1], s.haloColor[2]);
+}
 function isTouchDevice() {
   return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 }
@@ -752,6 +779,7 @@ function ribbonBuffers(count) {
       uCoreHalfPx: { value: TRACER_CORE_HALF_PX },
       uAaPx: { value: TRACER_AA_PX },
       uHalo: { value: 0.35 },
+      uHaloColor: { value: new THREE.Color(0.03, 0.07, 0.18) },
     },
     vertexShader: `
       attribute vec2 aNormal;
@@ -776,6 +804,7 @@ function ribbonBuffers(count) {
     `,
     fragmentShader: `
       uniform float uHalo;
+      uniform vec3 uHaloColor;
       uniform float uHalfPx;
       uniform float uCoreHalfPx;
       uniform float uAaPx;
@@ -791,7 +820,7 @@ function ribbonBuffers(count) {
         float halo = (1.0 - smoothstep(coreHalf, uHalfPx, distPx)) * uHalo;
         float aCore = vColor.a * core;
         float aHalo = vColor.a * halo * (1.0 - core);
-        vec3 haloCol = vec3(0.03, 0.07, 0.18);
+        vec3 haloCol = uHaloColor;
         float a = aCore + aHalo;
         if (a < 0.004) discard;
         vec3 rgb = (vColor.rgb * aCore + haloCol * aHalo) / a;
@@ -803,6 +832,7 @@ function ribbonBuffers(count) {
   });
   markOverlay(mat);
   tracerLines = new THREE.Mesh(geo, mat);
+  applyTracerStyleUniforms();
   tracerLines.renderOrder = ORDER_TRACERS;
   tracerLines.frustumCulled = false;
   tracerLines.visible = false;
@@ -821,8 +851,17 @@ function worldPerCssPx() {
   return (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / h;
 }
 
-// p: { count (null/0 = auto), lifetime (s), tail (s) }; applies live.
+// p: { count (null/0 = auto), lifetime (s), tail (s), style (devClientEffects) }; applies live.
 export function setTracerParams(p = {}) {
+  if (p.style) {
+    for (const [k, name] of Object.entries(TRACER_STYLE_EFFECTS)) {
+      const v = p.style[k];
+      if (Array.isArray(v) && v.length === 3) _tracerStyle[name] = v.map(Number);
+      else if (typeof v === 'number' && Number.isFinite(v)) _tracerStyle[name] = v;
+    }
+    if (tracers) tracers.fade = _tracerStyle.lifeFade;
+    applyTracerStyleUniforms();
+  }
   if ('count' in p) _tracerParams.count = p.count >= 10 ? p.count : null;
   if (p.lifetime > 0) _tracerParams.lifetime = p.lifetime;
   if (p.tail >= 0) _tracerParams.tail = p.tail;
@@ -838,7 +877,7 @@ export function setFlowGrid(grid) {
   if (!grid || !scene) return;
   if (!tracers) {
     const count = Math.min(TRACER_COUNT_LIMIT, _tracerParams.count || autoTracerCount());
-    tracers = new FlowTracers({ count, lifetime: _tracerParams.lifetime, tail: _tracerParams.tail, quality: autoTracerQuality() });
+    tracers = new FlowTracers({ count, lifetime: _tracerParams.lifetime, tail: _tracerParams.tail, fade: _tracerStyle.lifeFade, quality: autoTracerQuality() });
     ribbonBuffers(count);
   }
   tracers.setGrid(grid);
@@ -894,15 +933,21 @@ function renderTracers() {
   const onField = !!(fluidPlane && fluidPlane.visible);
   const mat = tracerLines.material;
   mat.uniforms.uWorldPerPx.value = worldPerCssPx();
-  mat.uniforms.uHalo.value = onField ? 0.35 : 0.0;
+  const st = _tracerStyle;
+  mat.uniforms.uHalo.value = onField ? st.haloOpacity : 0.0;
+  applyTracerStyleUniforms();
   const g = tracerLines.geometry;
   tracers.writeRibbons(
     g.attributes.position.array, g.attributes.aNormal.array, g.attributes.aAlong.array, g.attributes.color.array,
     {
-      minAlpha: onField ? 0.32 : 0.4,
-      maxAlpha: onField ? 0.9 : 0.95,
-      slow: onField ? TRACER_SLOW_ON_FIELD : TRACER_SLOW_RGB,
-      fast: onField ? TRACER_FAST_ON_FIELD : TRACER_FAST_RGB,
+      minAlpha: onField ? st.minOpacity : st.nofieldMinOpacity,
+      maxAlpha: onField ? st.maxOpacity : st.nofieldMaxOpacity,
+      slow: onField ? st.slowColor : st.nofieldSlowColor,
+      fast: onField ? st.fastColor : st.nofieldFastColor,
+      tailCore: st.tailTaper,
+      opacity: st.opacity,
+      tailFade: st.tailFade,
+      speedFade: st.speedFade,
     },
   );
   g.attributes.position.needsUpdate = true;

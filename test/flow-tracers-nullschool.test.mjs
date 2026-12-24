@@ -211,3 +211,124 @@ test('ribbons are anti-aliased in screen pixels with a ~2.4 CSS px core and a qu
   for (let o = 0; o < V; o++) if (col[o * 4 + 3] > 0) minScale = Math.min(minScale, pos[o * 3 + 2]);
   assert.ok(minScale >= 0.5, 'core taper stays >= 0.5 (' + minScale + ')');
 });
+
+// Dev TOML ribbon styling keys (tracer_width_px …) and their live mapping.
+const STYLE_DEFAULTS = {
+  tracer_width_px: 2.4, tracer_aa_px: 1.1, tracer_halo_px: 0.6, tracer_tail_taper: 0.6,
+  tracer_opacity: 1, tracer_min_opacity: 0.32, tracer_max_opacity: 0.9,
+  tracer_nofield_min_opacity: 0.4, tracer_nofield_max_opacity: 0.95,
+  tracer_halo_opacity: 0.35, tracer_halo_color: '#08122E',
+  tracer_tail_fade: 0.85, tracer_speed_fade: 0.75, tracer_life_fade: 0.25,
+  tracer_slow_color: '#B3DBFF', tracer_fast_color: '#F7FCFF',
+  tracer_nofield_slow_color: '#59ADFF', tracer_nofield_fast_color: '#FAFCFF',
+};
+
+test('Dev TOML exposes every ribbon styling key with the current defaults, right after tracer_tail_s', async () => {
+  const { TRACER_STYLE_FIELDS, DEV_CONFIG_KEYS, DEV_DISPLAY_KEYS } = await import('../src/dev-config.js');
+  assert.deepEqual(TRACER_STYLE_FIELDS.map((f) => f.key), Object.keys(STYLE_DEFAULTS));
+  for (const [k, v] of Object.entries(STYLE_DEFAULTS)) assert.equal(DEV_CONFIG_DEFAULTS[k], v, k);
+  const i = DEV_CONFIG_KEYS.indexOf('tracer_tail_s');
+  assert.deepEqual(DEV_CONFIG_KEYS.slice(i + 1, i + 1 + TRACER_STYLE_FIELDS.length), Object.keys(STYLE_DEFAULTS));
+  // The replay Dev TOML carries the styling keys too.
+  for (const k of Object.keys(STYLE_DEFAULTS)) assert.ok(DEV_DISPLAY_KEYS.includes(k), k + ' in replay display keys');
+});
+
+test('ribbon styling keys round-trip through TOML', async () => {
+  const cfg = { ...DEV_CONFIG_DEFAULTS, tracer_width_px: 3.6, tracer_opacity: 0.5, tracer_slow_color: '#FF8800', tracer_halo_px: 0 };
+  const text = stringifyDevConfig(cfg);
+  assert.match(text, /^tracer_width_px = 3\.6$/m);
+  assert.match(text, /^tracer_slow_color = "#FF8800"$/m);
+  const v = parseAndValidateDevConfig(text);
+  assert.equal(v.error, undefined);
+  for (const k of Object.keys(cfg)) assert.deepEqual(v.config[k], cfg[k], k);
+  // A document saved before these keys existed gets the defaults.
+  const old = stringifyDevConfig(DEV_CONFIG_DEFAULTS).split('\n').filter((l) => !/^tracer_(width|aa|halo|tail_taper|opacity|min|max|nofield|tail_fade|speed_fade|life_fade|slow|fast)/.test(l)).join('\n');
+  const o = parseAndValidateDevConfig(old);
+  assert.equal(o.error, undefined);
+  for (const [k, d] of Object.entries(STYLE_DEFAULTS)) assert.equal(o.config[k], d, k);
+});
+
+test('ribbon styling keys accept their bounds and fall back to the default outside them', async () => {
+  const { TRACER_STYLE_FIELDS } = await import('../src/dev-config.js');
+  for (const f of TRACER_STYLE_FIELDS) {
+    if (f.color) {
+      const ok = parseAndValidateDevConfig(stringifyDevConfig(DEV_CONFIG_DEFAULTS).replace(f.key + ' = "' + f.def + '"', f.key + ' = "#abc"'));
+      assert.equal(ok.config[f.key], '#AABBCC', f.key + ' normalizes short hex');
+      const bad = parseAndValidateDevConfig(stringifyDevConfig(DEV_CONFIG_DEFAULTS).replace(f.key + ' = "' + f.def + '"', f.key + ' = "blue"'));
+      assert.equal(bad.config[f.key], f.def, f.key + ' bad colour → default');
+      assert.ok(bad.warnings.some((w) => w.startsWith(f.key)), f.key + ' warns');
+      continue;
+    }
+    for (const v of [f.min, f.max]) {
+      const r = parseAndValidateDevConfig(stringifyDevConfig({ ...DEV_CONFIG_DEFAULTS, [f.key]: v }));
+      assert.equal(r.error, undefined);
+      assert.equal(r.config[f.key], v, f.key + ' = ' + v);
+      assert.equal(r.warnings, undefined, f.key + ' bound has no warning');
+    }
+    for (const v of [f.min - 0.1, f.max + 0.1]) {
+      const r = parseAndValidateDevConfig(stringifyDevConfig({ ...DEV_CONFIG_DEFAULTS, [f.key]: v }));
+      assert.equal(r.error, undefined);
+      assert.equal(r.config[f.key], f.def, f.key + ' = ' + v + ' → default');
+      assert.ok(r.warnings.some((w) => w.startsWith(f.key)), f.key + ' warns');
+    }
+    const t = parseAndValidateDevConfig(stringifyDevConfig(DEV_CONFIG_DEFAULTS).replace(new RegExp('^' + f.key + ' = .*$', 'm'), f.key + ' = "wide"'));
+    assert.equal(t.config[f.key], f.def, f.key + ' string → default');
+  }
+});
+
+test('devClientEffects maps the styling keys; defaults keep the original float colours', async () => {
+  const e = devClientEffects(DEV_CONFIG_DEFAULTS);
+  assert.equal(e.tracerWidthPx, 2.4);
+  assert.equal(e.tracerAaPx, 1.1);
+  assert.equal(e.tracerHaloPx, 0.6);
+  assert.equal(e.tracerOpacity, 1);
+  assert.deepEqual(e.tracerSlowColor, [0.70, 0.86, 1.0]);
+  assert.deepEqual(e.tracerFastColor, [0.97, 0.99, 1.0]);
+  assert.deepEqual(e.tracerNofieldSlowColor, [0.35, 0.68, 1.0]);
+  assert.deepEqual(e.tracerHaloColor, [0.03, 0.07, 0.18]);
+  const c = devClientEffects({ ...DEV_CONFIG_DEFAULTS, tracer_width_px: 5, tracer_slow_color: '#FF0000', tracer_life_fade: 0.1 });
+  assert.equal(c.tracerWidthPx, 5);
+  assert.deepEqual(c.tracerSlowColor, [1, 0, 0]);
+  assert.equal(c.tracerLifeFade, 0.1);
+  const prefs = readFileSync(new URL('../src/dev-prefs.js', import.meta.url), 'utf8');
+  assert.match(prefs, /setTracerParams\(\{[^}]*style: effects \}\)/);
+});
+
+test('renderer applies the styling live: core half = width / 2, quad half = core + AA + halo', () => {
+  const src = readFileSync(new URL('../src/renderer.js', import.meta.url), 'utf8');
+  assert.match(src, /u\.uCoreHalfPx\.value = s\.widthPx \/ 2;/);
+  assert.match(src, /u\.uHalfPx\.value = s\.widthPx \/ 2 \+ s\.aaPx \+ s\.haloPx;/);
+  assert.match(src, /uniform vec3 uHaloColor;/);
+  for (const k of ['tracerWidthPx', 'tracerAaPx', 'tracerHaloPx', 'tracerTailTaper', 'tracerOpacity', 'tracerMinOpacity', 'tracerMaxOpacity', 'tracerNofieldMinOpacity', 'tracerNofieldMaxOpacity', 'tracerHaloOpacity', 'tracerHaloColor', 'tracerTailFade', 'tracerSpeedFade', 'tracerLifeFade', 'tracerSlowColor', 'tracerFastColor', 'tracerNofieldSlowColor', 'tracerNofieldFastColor']) {
+    assert.match(src, new RegExp(k + ': '), k + ' wired');
+  }
+});
+
+test('writeRibbons honours opacity, tail taper and fade exponents', () => {
+  const t = new FlowTracers({ count: 100, rng: mulberry32(4) });
+  t.setGrid(grid());
+  for (let k = 0; k < 60; k++) t.step(1 / 30);
+  const P = t.ribbonPointsMax(), V = t.count * P * 2;
+  const pack = (opts) => {
+    const pos = new Float32Array(V * 3), nor = new Float32Array(V * 2), along = new Float32Array(V * 2), col = new Float32Array(V * 4);
+    t.writeRibbons(pos, nor, along, col, { minAlpha: 0.9, maxAlpha: 0.9, ...opts });
+    return { pos, col };
+  };
+  const a = pack({}), half = pack({ opacity: 0.5 }), flat = pack({ tailFade: 0 }), noTaper = pack({ tailCore: 1 });
+  let checked = 0;
+  for (let i = 0; i < t.count; i++) {
+    const head = (i * P * 2) * 4 + 3;
+    if (!(a.col[head] > 0)) continue;
+    assert.ok(Math.abs(half.col[head] - a.col[head] * 0.5) < 1e-6);
+    // Last real ribbon point (padding points after it are transparent).
+    let last = i * P * 2;
+    while (last + 2 < (i + 1) * P * 2 && flat.col[(last + 2) * 4 + 3] > 0) last += 2;
+    // Default taper 0.6 at the tail end; tailCore 1 keeps the head width.
+    assert.ok(Math.abs(a.pos[last * 3 + 2] - 0.6) < 1e-6);
+    assert.ok(Math.abs(noTaper.pos[last * 3 + 2] - 1) < 1e-6);
+    // tailFade 0: no longitudinal fade, the tail end keeps the head alpha.
+    assert.ok(Math.abs(flat.col[last * 4 + 3] - flat.col[head]) < 1e-6);
+    checked++;
+  }
+  assert.ok(checked > 10);
+});

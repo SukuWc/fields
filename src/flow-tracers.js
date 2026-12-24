@@ -539,6 +539,9 @@ export class FlowTracers {
     minAlpha = 0.35,
     maxAlpha = 0.95,
     tailCore = 0.6,
+    opacity = 1,
+    tailFade = 0.85,
+    speedFade = 0.75,
     slow = [0.70, 0.86, 1.0],
     fast = [0.97, 0.99, 1.0],
   } = {}) {
@@ -584,7 +587,7 @@ export class FlowTracers {
       const total = rl[m - 1] > 1e-9 ? rl[m - 1] : 1e-9;
       this.velocityAt(rx[0], ry[0], v);
       const u = inv ? Math.max(0, Math.min(1, (Math.hypot(v.x, v.y) - this.minSpeed) * inv)) : 1;
-      const a0 = this.alpha(i) * (minAlpha + (maxAlpha - minAlpha) * Math.pow(u, 0.75));
+      const a0 = Math.min(1, this.alpha(i) * (minAlpha + (maxAlpha - minAlpha) * Math.pow(u, speedFade)) * opacity);
       const r = slow[0] + (fast[0] - slow[0]) * u;
       const g = slow[1] + (fast[1] - slow[1]) * u;
       const b = slow[2] + (fast[2] - slow[2]) * u;
@@ -610,7 +613,7 @@ export class FlowTracers {
         nx *= miter; ny *= miter;
         const f = k < m ? 1 - rl[kk] / total : 0; // 1 at head → 0 at tail end
         const w = tailCore + (1 - tailCore) * f;
-        const a = k < m ? a0 * Math.pow(f, 0.85) : 0;
+        const a = k < m ? a0 * Math.pow(f, tailFade) : 0;
         for (let side = 0; side < 2; side++) {
           const o = base * 2 + k * 2 + side;
           position[o * 3] = rx[kk]; position[o * 3 + 1] = ry[kk]; position[o * 3 + 2] = w;
