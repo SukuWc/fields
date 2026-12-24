@@ -19,7 +19,7 @@ import { planPath, chooseBestPath } from '../src/bot-path.js';
 import { headingForTwa } from '../src/course-bot.js';
 import { SimCore } from '../src/host.js';
 import { botAimGuides } from '../src/scene-build.js';
-import { pendingPenaltyCount } from '../src/rules.js';
+import { pendingPenaltyCount, getIncidents } from '../src/rules.js';
 import { Boundary } from '../src/boundary.js';
 
 const DT = 1 / 30;
@@ -225,4 +225,88 @@ test('rule13Filter never postpones a boundary-avoiding tack (danger 4) for a low
   bot0.zones = noGoZones(me, [blocker], 90, { map: sim.map, boundary: sim.boundary });
   const out = bot0.rule13Filter(b0, me, [blocker], 1, 90, -50);
   assert.equal(out, -50, 'boundary-avoiding tack onto starboard (-50) is not postponed');
+});
+
+// Bot debug overlay during a penalty turn: step() returns early while she takes
+// the 360° turn, so the last planned zones / paths must not stay frozen in
+// place; they come back on the first planning step after the turn.
+test('bot danger zones and planned paths are cleared while a bot takes a penalty turn, and return after it', async () => {
+  const { chargePendingPenalty } = await import('../src/rules.js');
+  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  core.command({ type: 'devMode', on: true });
+  core.command({ type: 'restart', scenario: 32 });
+  const sim = core.sim;
+  let state = null;
+  const tick = () => { state = core.tick({ dt: DT, held: [], present: true }).state; };
+  for (let i = 0; i < 60; i++) tick();
+  const bot = sim.raceBots[0], b = sim.players[0];
+
+  // Before: zones planned, scene emits zn / bz and the planned path.
+  assert.ok(bot.zones.length > 0, 'zones planned before the penalty');
+  assert.ok(bot.path, 'path planned before the penalty');
+  assert.ok(state.boats[0].zn && state.boats[0].zn.length >= 1, 'zn emitted before the penalty');
+  assert.ok(state.boats[0].bz && state.boats[0].bz.length >= 1, 'bz emitted before the penalty');
+  assert.ok(state.boats[0].pth, 'pth emitted before the penalty');
+
+  chargePendingPenalty(b, { time: sim.rulesTime });
+  tick();
+  assert.equal(!!b.penalty_turn, true, 'bot entered the penalty turn');
+  let turnSteps = 0;
+  while (b.penalty_turn && turnSteps < 30 * 30) {
+    assert.deepEqual(bot.zones, [], `zones cleared during the penalty turn (step ${turnSteps})`);
+    assert.equal(bot.path, null, `path cleared during the penalty turn (step ${turnSteps})`);
+    assert.equal(bot.pathTack, null, `tack path cleared during the penalty turn (step ${turnSteps})`);
+    const sb = state.boats[0];
+    assert.equal(sb.zn, undefined, 'no frozen zn during the penalty turn');
+    assert.equal(sb.bz, undefined, 'no frozen bz during the penalty turn');
+    assert.equal(sb.pth, undefined, 'no frozen pth during the penalty turn');
+    assert.equal(sb.ptk, undefined, 'no frozen ptk during the penalty turn');
+    assert.equal(sb.mt, undefined, 'no frozen mt during the penalty turn');
+    tick();
+    turnSteps++;
+  }
+  assert.ok(turnSteps > 30, `penalty turn lasted ${turnSteps} steps`);
+  assert.equal(!!b.penalty_turn, false, 'penalty turn ended');
+
+  // After: the step that ends the turn plans again.
+  assert.ok(bot.zones.length > 0, 'zones populated again once the penalty turn ended');
+  assert.ok(bot.path, 'path planned again once the penalty turn ended');
+  assert.ok(state.boats[0].zn && state.boats[0].zn.length >= 1, 'zn emitted again after the penalty turn');
+  assert.ok(state.boats[0].bz && state.boats[0].bz.length >= 1, 'bz emitted again after the penalty turn');
+  assert.equal(bot.heldPaths, null, 'held paths restored');
+  assert.equal(bot.stopped, false, 'bot still sailing');
+});
+
+test('Scenario 30: port bot ignores the far starboard boat (~50 m) and tacks only once she is close, with no fouls', () => {
+  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  core.command({ type: 'devMode', on: true });
+  core.command({ type: 'restart', scenario: 30 });
+  core.tick({ dt: DT, held: [], present: false });
+  const sim = core.sim;
+  const boats = sim.players.slice();
+  const [port, stbd] = boats.slice().sort((a, b) => b.twa - a.twa);
+  const pb = sim.raceBots[boats.indexOf(port)];
+  const tack0 = pb.tacks, sign0 = Math.sign(port.twa);
+  const gap = () => Math.hypot(port.x - stbd.x, port.y - stbd.y);
+  const prevP = boats.map((b) => pendingPenaltyCount(b));
+  let pens = 0, coll = 0, wasT = false, tackAt = null, gapAt3s = null;
+  for (let i = 0; i < 30 * 30; i++) {   // 30 s
+    core.tick({ dt: DT, held: [], present: false });
+    const t = (i + 1) * DT;
+    if (tackAt === null && (pb.tacks > tack0 || Math.sign(port.twa) !== sign0)) tackAt = { t, gap: gap() };
+    if (i === 3 * 30 - 1) gapAt3s = gap();
+    boats.forEach((b, k) => { const n = pendingPenaltyCount(b); if (n > prevP[k]) pens += n - prevP[k]; prevP[k] = n; });
+    let touching = false;
+    for (const b of boats) for (let e = b.physics_model.getContactList(); e; e = e.next) if (e.contact.isTouching() && boats.some((o) => o !== b && o.physics_model === e.other)) touching = true;
+    if (touching && !wasT) coll++;
+    wasT = touching;
+  }
+  // On main (40 m activation range) she tacked at 0.03 s, 51.8 m apart.
+  assert.ok(gapAt3s > 35, 'still well apart after 3 s: ' + gapAt3s);
+  assert.ok(tackAt, 'the port boat does tack for the starboard boat');
+  assert.ok(tackAt.t > 3, 'no early tack while far away: tacked at ' + tackAt.t.toFixed(2) + ' s');
+  assert.ok(tackAt.gap < 45, 'tacks once the starboard boat is closer: ' + tackAt.gap.toFixed(1) + ' m apart');
+  assert.equal(getIncidents().length, 0, 'no infringements');
+  assert.equal(pens, 0, 'no penalties');
+  assert.equal(coll, 0, 'no collisions');
 });

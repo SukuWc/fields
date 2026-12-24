@@ -28,6 +28,7 @@ import {
   TRACER_LIFETIME_S,
   TRACER_SEGMENTS,
   TRACER_TAIL_S,
+  TRACER_FADE,
   tracerCountFor,
 } from './flow-tracers.js';
 // TRACER_SEGMENTS is the full-quality max; live segment count is tracers.segments.
@@ -685,22 +686,62 @@ export function resetFluidPlane(mapW, mapH, latticeW, latticeH, zoomMax) {
   fluidPlane.geometry = new THREE.PlaneGeometry(mapW, mapH);
   _planeBase = { w: mapW, h: mapH };
   setFluidPlaneSize(latticeW, latticeH);
+  resizeTracerPlane(mapW, mapH);
   if (camera && zoomMax) { camera.far = Math.max(85, zoomMax + 15); camera.updateProjectionMatrix(); }
 }
 
-// Flow tracers (flow-tracers.js): one LineSegments buffer for the whole pool
-// (tracers.segments per tracer), created on the first grid and rebuilt when
-// the count or quality changes. Live segments are packed densely and drawn
-// via setDrawRange. Shown while view.show_fields (Flow tracers box).
+// Flow tracers (flow-tracers.js): resolution-independent vector ribbon trails
+// (earth.nullschool.net style). Every tracer keeps a ring buffer of its recent
+// path; writeRibbons() packs each tail as a Catmull-Rom quad-strip ribbon into
+// one BufferGeometry, drawn in a single Mesh (tracerLines) at
+// ORDER_TRACERS = 0.5. The vertex shader offsets each ribbon edge sideways by a
+// width in CSS pixels (converted with the camera zoom and viewport height), so
+// streaks stay crisp at the native screen resolution at every zoom level. The
+// fragment shader draws a soft anti-aliased core plus a faint dark halo so the
+// streaks read on black gusts and white lulls.
 let tracers = null, tracerLines = null, _tracerT = null;
-// Tail colour, slow (wind shadow) → fast. Over the colour field plot the
-// tracers are dark (navy → black) so they read on the bright palette; on the
-// black background (dev mode, field plot off) blue → warm white.
-const TRACER_SLOW_RGB = [0.1, 0.35, 1], TRACER_FAST_RGB = [1, 1, 0.85];
-const TRACER_SLOW_ON_FIELD = [0.05, 0.12, 0.45], TRACER_FAST_ON_FIELD = [0, 0, 0];
+let _ribbonCap = 0, _ribbonPts = 0;
+// Luminous cool-white / pale ice-blue palette over the dark navy-to-black field.
+const TRACER_SLOW_ON_FIELD = [0.70, 0.86, 1.0], TRACER_FAST_ON_FIELD = [0.97, 0.99, 1.0];
+const TRACER_SLOW_RGB = [0.35, 0.68, 1.0], TRACER_FAST_RGB = [0.98, 0.99, 1.0];
+// Ribbon widths in CSS pixels. The bright core is ~2.4 CSS px wide at the head
+// (tapering to ~60% at the tail end); the quad extends an AA feather (~1.1 px)
+// plus a soft halo (~0.6 px) beyond the core on each side, so the quad is
+// ~5.8 CSS px wide at the head and never thinner (the taper is in the core
+// and alpha, not the quad). The fragment shader anti-aliases in screen pixels.
+const TRACER_CORE_HALF_PX = 1.2;
+const TRACER_AA_PX = 1.1;
+const TRACER_HALO_PX = 0.6;
+const TRACER_RIBBON_HALF_PX = TRACER_CORE_HALF_PX + TRACER_AA_PX + TRACER_HALO_PX;
 // Live settings from the Tracers / Life / Tail inputs (setTracerParams).
 // count null = auto (tracerCountFor the map size and device).
 const _tracerParams = { count: null, lifetime: TRACER_LIFETIME_S, tail: TRACER_TAIL_S };
+// Live ribbon styling (Dev TOML tracer_* keys, see dev-config.js TRACER_STYLE_FIELDS).
+const _tracerStyle = {
+  widthPx: TRACER_CORE_HALF_PX * 2, aaPx: TRACER_AA_PX, haloPx: TRACER_HALO_PX, tailTaper: 0.6,
+  opacity: 1, minOpacity: 0.32, maxOpacity: 0.9, nofieldMinOpacity: 0.4, nofieldMaxOpacity: 0.95,
+  haloOpacity: 0.35, haloColor: [0.03, 0.07, 0.18], tailFade: 0.85, speedFade: 0.75, lifeFade: TRACER_FADE,
+  slowColor: TRACER_SLOW_ON_FIELD, fastColor: TRACER_FAST_ON_FIELD,
+  nofieldSlowColor: TRACER_SLOW_RGB, nofieldFastColor: TRACER_FAST_RGB,
+};
+const TRACER_STYLE_EFFECTS = {
+  tracerWidthPx: 'widthPx', tracerAaPx: 'aaPx', tracerHaloPx: 'haloPx', tracerTailTaper: 'tailTaper',
+  tracerOpacity: 'opacity', tracerMinOpacity: 'minOpacity', tracerMaxOpacity: 'maxOpacity',
+  tracerNofieldMinOpacity: 'nofieldMinOpacity', tracerNofieldMaxOpacity: 'nofieldMaxOpacity',
+  tracerHaloOpacity: 'haloOpacity', tracerHaloColor: 'haloColor', tracerTailFade: 'tailFade',
+  tracerSpeedFade: 'speedFade', tracerLifeFade: 'lifeFade',
+  tracerSlowColor: 'slowColor', tracerFastColor: 'fastColor',
+  tracerNofieldSlowColor: 'nofieldSlowColor', tracerNofieldFastColor: 'nofieldFastColor',
+};
+export function getTracerStyle() { return { ..._tracerStyle }; }
+function applyTracerStyleUniforms() {
+  if (!tracerLines) return;
+  const u = tracerLines.material.uniforms, s = _tracerStyle;
+  u.uCoreHalfPx.value = s.widthPx / 2;
+  u.uAaPx.value = s.aaPx;
+  u.uHalfPx.value = s.widthPx / 2 + s.aaPx + s.haloPx;
+  u.uHaloColor.value.setRGB(s.haloColor[0], s.haloColor[1], s.haloColor[2]);
+}
 function isTouchDevice() {
   return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 }
@@ -709,25 +750,118 @@ function autoTracerCount() {
   return tracerCountFor(mw, mh, { touch: isTouchDevice() });
 }
 function autoTracerQuality() { return isTouchDevice() ? 'lite' : 'full'; }
-function tracerBuffers(count, segments) {
-  const segs = segments || (tracers ? tracers.segments : TRACER_SEGMENTS);
-  const v = count * segs * 2;
+
+function ribbonBuffers(count) {
+  const P = tracers ? tracers.ribbonPointsMax() : TRACER_TAIL_POINTS * TRACER_TAIL_SUBDIV + 1;
+  const verts = count * P * 2;
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(v * 3), 3).setUsage(THREE.DynamicDrawUsage));
-  // RGBA: the alpha carries the life fade and the fade along the tail.
-  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(v * 4), 4).setUsage(THREE.DynamicDrawUsage));
-  geo.setDrawRange(0, 0);
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aNormal', new THREE.BufferAttribute(new Float32Array(verts * 2), 2).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('aAlong', new THREE.BufferAttribute(new Float32Array(verts * 2), 2).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(verts * 4), 4).setUsage(THREE.DynamicDrawUsage));
+  const idx = verts > 65535 ? new Uint32Array(count * (P - 1) * 6) : new Uint16Array(count * (P - 1) * 6);
+  let o = 0;
+  for (let i = 0; i < count; i++) {
+    const base = i * P * 2;
+    for (let k = 0; k < P - 1; k++) {
+      const l0 = base + k * 2, r0 = l0 + 1, l1 = l0 + 2, r1 = l0 + 3;
+      idx[o++] = l0; idx[o++] = r0; idx[o++] = r1;
+      idx[o++] = l0; idx[o++] = r1; idx[o++] = l1;
+    }
+  }
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  _ribbonCap = count; _ribbonPts = P;
   if (tracerLines) { tracerLines.geometry.dispose(); tracerLines.geometry = geo; return; }
-  const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true });
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uWorldPerPx: { value: 0.1 },
+      uHalfPx: { value: TRACER_RIBBON_HALF_PX },
+      uCoreHalfPx: { value: TRACER_CORE_HALF_PX },
+      uAaPx: { value: TRACER_AA_PX },
+      uHalo: { value: 0.35 },
+      uHaloColor: { value: new THREE.Color(0.03, 0.07, 0.18) },
+    },
+    vertexShader: `
+      attribute vec2 aNormal;
+      attribute vec2 aAlong;
+      attribute vec4 color;
+      uniform float uWorldPerPx;
+      uniform float uHalfPx;
+      varying vec2 vAlong;
+      varying float vCoreScale;
+      varying vec4 vColor;
+      void main() {
+        vAlong = aAlong;
+        vColor = color;
+        // Constant quad width; position.z carries the core taper (1 → tailCore).
+        vCoreScale = position.z;
+        float w = uHalfPx * uWorldPerPx;
+        // aNormal is the unit normal; aAlong.y = side × miter.
+        vec2 n = normalize(aNormal + vec2(1e-6, 0.0));
+        vec2 p = position.xy + n * aAlong.y * w;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 0.005, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uHalo;
+      uniform vec3 uHaloColor;
+      uniform float uHalfPx;
+      uniform float uCoreHalfPx;
+      uniform float uAaPx;
+      varying vec2 vAlong;
+      varying float vCoreScale;
+      varying vec4 vColor;
+      void main() {
+        // Distance from the centre line in CSS pixels (aAlong.y = side × miter).
+        float distPx = abs(vAlong.y) * uHalfPx;
+        float coreHalf = uCoreHalfPx * vCoreScale;
+        // Analytic AA: ~1 px feather outside the core edge, at every angle.
+        float core = 1.0 - smoothstep(coreHalf - 0.25, coreHalf + uAaPx, distPx);
+        float halo = (1.0 - smoothstep(coreHalf, uHalfPx, distPx)) * uHalo;
+        float aCore = vColor.a * core;
+        float aHalo = vColor.a * halo * (1.0 - core);
+        vec3 haloCol = uHaloColor;
+        float a = aCore + aHalo;
+        if (a < 0.004) discard;
+        vec3 rgb = (vColor.rgb * aCore + haloCol * aHalo) / a;
+        gl_FragColor = vec4(rgb, a);
+      }
+    `,
+    transparent: true,
+    side: THREE.DoubleSide,
+  });
   markOverlay(mat);
-  tracerLines = new THREE.LineSegments(geo, mat);
+  tracerLines = new THREE.Mesh(geo, mat);
+  applyTracerStyleUniforms();
   tracerLines.renderOrder = ORDER_TRACERS;
   tracerLines.frustumCulled = false;
   tracerLines.visible = false;
   scene.add(tracerLines);
 }
-// p: { count (null/0 = auto), lifetime (s), tail (s) }; applies live.
+
+function resizeTracerPlane() {
+  // Ribbons are resolution independent; nothing to resize. Kept for resetFluidPlane.
+}
+
+// World units per CSS pixel at the z = 0 plane (perspective camera looking down -z).
+function worldPerCssPx() {
+  if (!camera || !renderer) return 0.1;
+  const h = renderer.domElement.clientHeight || renderer.domElement.height || 1;
+  const dist = Math.max(0.01, camera.position.z);
+  return (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / h;
+}
+
+// p: { count (null/0 = auto), lifetime (s), tail (s), style (devClientEffects) }; applies live.
 export function setTracerParams(p = {}) {
+  if (p.style) {
+    for (const [k, name] of Object.entries(TRACER_STYLE_EFFECTS)) {
+      const v = p.style[k];
+      if (Array.isArray(v) && v.length === 3) _tracerStyle[name] = v.map(Number);
+      else if (typeof v === 'number' && Number.isFinite(v)) _tracerStyle[name] = v;
+    }
+    if (tracers) tracers.fade = _tracerStyle.lifeFade;
+    applyTracerStyleUniforms();
+  }
   if ('count' in p) _tracerParams.count = p.count >= 10 ? p.count : null;
   if (p.lifetime > 0) _tracerParams.lifetime = p.lifetime;
   if (p.tail >= 0) _tracerParams.tail = p.tail;
@@ -736,28 +870,27 @@ export function setTracerParams(p = {}) {
   tracers.setTail(_tracerParams.tail);
   let rebuild = tracers.setQuality(autoTracerQuality());
   rebuild = tracers.setCount(_tracerParams.count || autoTracerCount()) || rebuild;
-  if (rebuild) tracerBuffers(tracers.count, tracers.segments);
+  if (rebuild || !tracerLines) ribbonBuffers(tracers.count);
 }
 export function getTracerParams() { return { ..._tracerParams, count: tracers ? tracers.count : (_tracerParams.count || autoTracerCount()) }; }
 export function setFlowGrid(grid) {
   if (!grid || !scene) return;
   if (!tracers) {
     const count = Math.min(TRACER_COUNT_LIMIT, _tracerParams.count || autoTracerCount());
-    tracers = new FlowTracers({ count, lifetime: _tracerParams.lifetime, tail: _tracerParams.tail, quality: autoTracerQuality() });
-    tracerBuffers(count, tracers.segments);
+    tracers = new FlowTracers({ count, lifetime: _tracerParams.lifetime, tail: _tracerParams.tail, fade: _tracerStyle.lifeFade, quality: autoTracerQuality() });
+    ribbonBuffers(count);
   }
   tracers.setGrid(grid);
 }
 export function getTracers() { return tracers; }
-// After a replay seek: respawn the pool on the current grid and reset the
-// advection clock so a long seek dt does not fling the old tails.
+// After a replay seek: respawn the pool on the current grid (clears every tail
+// history) and reset the advection clock.
 export function reseedFlowTracers() {
   _tracerT = null;
   if (tracers && tracers.grid) tracers.reseed();
 }
 
-// Replay pause / end: freeze advection (still draw the current positions).
-// A seek while frozen reseeds for the new tick, then stays still.
+// Replay pause / end: freeze advection (still draw the current ribbons).
 let _tracersFrozen = false;
 export function setFlowTracersFrozen(on) {
   _tracersFrozen = !!on;
@@ -767,7 +900,7 @@ export function flowTracersFrozen() { return _tracersFrozen; }
 
 // Headless browser checks read the live pool (count, lifetime, tail, quality).
 if (typeof window !== 'undefined') {
-  window.__tracers = () => tracers && { count: tracers.count, lifetime: tracers.lifetime, tail: tracers.tail, quality: tracers.quality, segments: tracers.segments, visible: !!(tracerLines && tracerLines.visible), frozen: _tracersFrozen };
+  window.__tracers = () => tracers && { count: tracers.count, lifetime: tracers.lifetime, tail: tracers.tail, quality: tracers.quality, segments: tracers.segments, visible: !!(tracerLines && tracerLines.visible), frozen: _tracersFrozen, ribbons: true };
   window.__tracerSnapshot = () => {
     if (!tracers) return null;
     const n = tracers.count;
@@ -781,19 +914,45 @@ function renderTracers() {
   const now = performance.now();
   const on = !!(_view && _view.show_fields && tracers && tracers.grid);
   if (tracerLines) tracerLines.visible = on;
-  if (!on) { _tracerT = null; return; }
-  if (_tracersFrozen) _tracerT = null;
-  else {
-    const dt = _tracerT === null ? 0 : (now - _tracerT) / 1000;
-    _tracerT = now;
-    tracers.step(dt);
+  if (!on) {
+    // Toggled off: drop the tail histories so stale trails never flash back.
+    if (tracers && tracers.grid && _tracerT !== null) { tracers.reseed(); }
+    _tracerT = null;
+    return;
   }
-  const g = tracerLines.geometry;
+  if (!tracerLines || _ribbonCap !== tracers.count || _ribbonPts !== tracers.ribbonPointsMax()) ribbonBuffers(tracers.count);
+
+  if (!_tracersFrozen) {
+    const dt = _tracerT === null ? 0 : Math.min(0.1, (now - _tracerT) / 1000);
+    _tracerT = now;
+    if (dt > 0) tracers.step(dt);
+  } else {
+    _tracerT = null;
+  }
+
   const onField = !!(fluidPlane && fluidPlane.visible);
-  const segs = tracers.write(g.attributes.position.array, g.attributes.color.array, 0.005,
-    onField ? TRACER_SLOW_ON_FIELD : TRACER_SLOW_RGB, onField ? TRACER_FAST_ON_FIELD : TRACER_FAST_RGB);
-  g.setDrawRange(0, segs * 2);
+  const mat = tracerLines.material;
+  mat.uniforms.uWorldPerPx.value = worldPerCssPx();
+  const st = _tracerStyle;
+  mat.uniforms.uHalo.value = onField ? st.haloOpacity : 0.0;
+  applyTracerStyleUniforms();
+  const g = tracerLines.geometry;
+  tracers.writeRibbons(
+    g.attributes.position.array, g.attributes.aNormal.array, g.attributes.aAlong.array, g.attributes.color.array,
+    {
+      minAlpha: onField ? st.minOpacity : st.nofieldMinOpacity,
+      maxAlpha: onField ? st.maxOpacity : st.nofieldMaxOpacity,
+      slow: onField ? st.slowColor : st.nofieldSlowColor,
+      fast: onField ? st.fastColor : st.nofieldFastColor,
+      tailCore: st.tailTaper,
+      opacity: st.opacity,
+      tailFade: st.tailFade,
+      speedFade: st.speedFade,
+    },
+  );
   g.attributes.position.needsUpdate = true;
+  g.attributes.aNormal.needsUpdate = true;
+  g.attributes.aAlong.needsUpdate = true;
   g.attributes.color.needsUpdate = true;
 }
 
