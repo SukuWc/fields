@@ -16,56 +16,12 @@ use sim_core::Lattice;
 // wasm32, where pointers are offsets into linear memory, but on a 64-bit host
 // glibc serves large allocations (>= 128 KiB, e.g. a domain lattice) with
 // mmap, which ASLR can place above 4 GiB. Such a pointer is truncated to its
-// low 32 bits and sim-core dereferences garbage (intermittent segfault in
-// sample_domain_velocity / lat_sample_wind_stencil on the AMR fixtures).
-// Fix: serve every native allocation from mappings in the low 2 GiB
-// (mmap MAP_32BIT), so every pointer sim-core hands out fits in 32 bits.
-use std::alloc::GlobalAlloc;
-use std::alloc::Layout;
-
-extern "C" {
-    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
-    fn munmap(addr: *mut c_void, len: usize) -> i32;
-}
-const PROT_READ: i32 = 1;
-const PROT_WRITE: i32 = 2;
-const MAP_PRIVATE: i32 = 0x02;
-const MAP_ANONYMOUS: i32 = 0x20;
-const MAP_32BIT: i32 = 0x40;
-const PAGE: usize = 4096;
-const HDR: usize = 16;
-
-struct Low32Alloc;
-
-unsafe impl GlobalAlloc for Low32Alloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let align = layout.align().max(HDR);
-        // [mapping base: usize][mapping len: usize] right before the block.
-        let need = layout.size() + align + HDR;
-        let len = (need + PAGE - 1) & !(PAGE - 1);
-        let base = mmap(std::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
-        if base as isize == -1 || base.is_null() { return std::ptr::null_mut(); }
-        let start = base as usize;
-        let user = (start + HDR + align - 1) & !(align - 1);
-        *((user - 16) as *mut usize) = start;
-        *((user - 8) as *mut usize) = len;
-        debug_assert!(user + layout.size() <= (1usize << 32));
-        user as *mut u8
-    }
-    unsafe fn dealloc(&self, p: *mut u8, _layout: Layout) {
-        let user = p as usize;
-        let start = *((user - 16) as *const usize);
-        let len = *((user - 8) as *const usize);
-        munmap(start as *mut c_void, len);
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // Anonymous mmap memory is zero-filled.
-        self.alloc(layout)
-    }
-}
-
-#[global_allocator]
-static LOW32: Low32Alloc = Low32Alloc;
+// low 32 bits and sim-core dereferences garbage.
+// Fix (sim-core/src/handles.rs, compiled only for 64-bit targets): every
+// Lattice / Amr gets a 1-based u32 handle at creation; tree_words() below
+// swaps the pointer words for their handles and writes them into sim-core's
+// tree buffer, and sim-core's parsers resolve handles back to full pointers.
+// The addon therefore uses the standard system allocator.
 
 type napi_env = *mut c_void;
 type napi_value = *mut c_void;
@@ -544,6 +500,27 @@ unsafe extern "C" fn js_copy_in(env: napi_env, info: napi_callback_info) -> napi
     undef(env)
 }
 
+// tree_words(words: Float64Array, treePtr): narrow the tree words to u32 into
+// sim-core's tree buffer at treePtr, replacing each live Amr / Lattice
+// pointer with its 1-based handle (other words: child counts, sibling
+// indices, are kept as they are).
+unsafe extern "C" fn js_tree_words(env: napi_env, info: napi_callback_info) -> napi_value {
+    let (argv, argc) = argv_of::<2>(env, info);
+    if argc < 2 { return undef(env); }
+    let (src, src_len) = ta_info(env, argv[0]);
+    let mut p = 0.0;
+    napi_get_value_double(env, argv[1], &mut p);
+    let dst = ptr(p) as *mut u32;
+    if !src.is_null() && !dst.is_null() {
+        let n = src_len / 8;
+        for i in 0..n {
+            let w = std::ptr::read_unaligned((src as *const f64).add(i));
+            *dst.add(i) = sim_core::handles::word(w);
+        }
+    }
+    undef(env)
+}
+
 // copy_out(ptr, bytes, jsTypedArray?, byteOffset?) -> the TypedArray, or a new
 // ArrayBuffer holding a copy of sim-core memory at ptr.
 unsafe extern "C" fn js_copy_out(env: napi_env, info: napi_callback_info) -> napi_value {
@@ -619,6 +596,7 @@ pub unsafe extern "C" fn napi_register_module_v1(env: napi_env, exports: napi_va
         (b"amr_fill_list\0", js_amr_fill_list),
         (b"amr_slide\0", js_amr_slide),
         (b"tree_buf\0", js_tree_buf),
+        (b"tree_words\0", js_tree_words),
         (b"amr_restrict_tree\0", js_amr_restrict_tree),
         (b"amr_restrict_leaving\0", js_amr_restrict_leaving),
         (b"amr_next_buf\0", js_amr_next_buf),

@@ -87,8 +87,10 @@ export function createNativeRootBackend(addonPath, { kernel = 'fused' } = {}) {
   // words (Amr pointers and child counts, see tree.rs).
   function putTree(words) {
     const p = ex.tree_buf(words.length);
-    const t = Uint32Array.from(words);
-    copyIn(t, p);
+    // words may hold 64-bit Amr / Lattice pointers: send them as f64 and let
+    // the addon narrow them to u32, swapping pointers for 1-based handles
+    // (sim-core/src/handles.rs), so nothing is truncated.
+    raw.tree_words(Float64Array.from(words), p);
   }
 
   class RootLattice {
