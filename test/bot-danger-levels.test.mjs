@@ -384,3 +384,58 @@ test('D1/D2 split: scene emits the row oval as D1 and the meeting circle as D2; 
   const faint = guides.filter((g) => g.type === 'guide' && g.opacity === 0.35);
   assert.ok(faint.length > 0, 'level-1 oval drawn fainter');
 });
+
+// Meeting circles (b.mt) and their D2 badge only for a real proposed
+// collision point (gap <= 0) or a circle the plan wrapped round; a
+// non-colliding pass (0 < gap, not wrapped) is not drawn.
+test('meeting circles: a non-colliding pass within ~5-6 m draws no mt circle and no D2 badge, a wrapped crossing does', () => {
+  // Scenario 32: the port boat is clearly behind the crossing and passes
+  // astern of the starboard boat with a positive gap, never wrapping.
+  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  core.command({ type: 'devMode', on: true });
+  core.command({ type: 'restart', scenario: 32 });
+  const sim = core.sim;
+  let passSteps = 0, znOnPass = 0, mtOnPass = 0, d2OnPass = 0;
+  for (let i = 0; i < 30 * 20; i++) {
+    const state = core.tick({ dt: DT, held: [], present: true }).state;
+    const labels = botAimGuides(state.boats, { bot_aim_point: true }).filter((g) => g.type === 'label').flatMap((g) => g.lines.map((l) => l.text));
+    (sim.raceBots || []).forEach((bt, k) => {
+      const meets = bt.path && Array.isArray(bt.path.meets) ? bt.path.meets : [];
+      const pass = meets.some((m) => m.t > 0.05 && m.gap > 0 && m.gap < 8 && !m.wrapped);
+      if (!pass) return;
+      passSteps++;
+      const sb = state.boats[k];
+      if (sb.zn && sb.zn.some((z) => z[6] === DANGER_SOFT)) znOnPass++;
+      if (sb.mt) mtOnPass++;
+    });
+    if (passSteps > 0 && labels.includes('danger zone · D2')) d2OnPass++;
+  }
+  assert.ok(passSteps > 30, 'scenario 32 has non-colliding passes with 0 < gap < 8: ' + passSteps);
+  assert.ok(znOnPass > 0, 'the D1 oval (zn) is still emitted on those steps');
+  assert.equal(mtOnPass, 0, 'no mt circle on a non-colliding pass');
+  assert.equal(d2OnPass, 0, 'no danger zone · D2 badge on a non-colliding pass');
+
+  // Scenario 31: the port boat ducks, wrapping the starboard boat's meeting
+  // circle: mt and the D2 badge are emitted.
+  const c2 = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  c2.command({ type: 'devMode', on: true });
+  c2.command({ type: 'restart', scenario: 31 });
+  let wrappedMt = 0, wrappedD2 = 0, farReal = 0;
+  for (let i = 0; i < 30 * 14; i++) {
+    const state = c2.tick({ dt: DT, held: [], present: true }).state;
+    const labels = botAimGuides(state.boats, { bot_aim_point: true }).filter((g) => g.type === 'label').flatMap((g) => g.lines.map((l) => l.text));
+    (c2.sim.raceBots || []).forEach((bt, k) => {
+      const meets = bt.path && Array.isArray(bt.path.meets) ? bt.path.meets : [];
+      if (meets.some((m) => m.wrapped)) {
+        const sb = state.boats[k];
+        if (sb.mt && sb.mt.some((m) => m[5] !== 2 && m[6] === DANGER_ROW)) wrappedMt++;
+        if (labels.includes('danger zone · D2')) wrappedD2++;
+      }
+      // A far collision course (gap <= 0, beyond the activation range) is still drawn, faint.
+      if (meets.some((m) => m.t > 0.05 && m.gap <= 0 && m.far) && state.boats[k].mt) farReal++;
+    });
+  }
+  assert.ok(wrappedMt > 0, 'wrapped avoidance emits mt with D2');
+  assert.ok(wrappedD2 > 0, 'wrapped avoidance shows danger zone · D2');
+  assert.ok(farReal > 0, 'a far real collision course is still drawn');
+});

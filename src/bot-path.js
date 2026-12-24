@@ -567,7 +567,7 @@ export function meetings(pts, zones, speed = PATH_SPEED_MPS, dist0 = 0, used = n
       const raw = best.gap < 0 && best.t > 0.05;
       // conflict: the path still meets her inside the activation range
       // (the keep-clear layer acts); far: beyond it, drawn but ignored.
-      out.push({ x: best.x, y: best.y, r: best.r, gap: best.gap, t: best.t, ox: best.ox, oy: best.oy, other: z.other, d: best.d, danger: meetingDanger(z), conflict: raw && d0 !== null && d0 <= lim, far: !(used && used[key]) && best.d - dist0 > lim });
+      out.push({ x: best.x, y: best.y, r: best.r, gap: best.gap, t: best.t, ox: best.ox, oy: best.oy, other: z.other, d: best.d, danger: meetingDanger(z), wrapped: !!(used && used[key]), conflict: raw && d0 !== null && d0 <= lim, far: !(used && used[key]) && best.d - dist0 > lim });
     }
   }
   return out;
