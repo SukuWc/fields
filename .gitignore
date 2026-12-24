@@ -12,5 +12,6 @@ sim-core/target
 sim-core/pkg
 public/sim_core.wasm*
 
-# sim-core-native build output (Phase 6 native backend experiment)
+# sim-core-native build output (npm run build:native); the .node addon is platform-specific
 sim-core-native/target
+sim-core-native/pkg

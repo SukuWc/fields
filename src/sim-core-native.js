@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 // Loader for the native sim-core addon (sim-core-native/, the same sim-core
-// Rust crate compiled for the host, raw Node-API exports; Phase 6 experiment).
+// Rust crate compiled for the host, raw Node-API exports).
 // Generated from sim-core-wasm.js: same classes and call order, but views are
 // over sim-core's native memory instead of offsets into WASM linear memory.
 // GC safety: only the persistent RootLattice field views (v[0..21], barrier,

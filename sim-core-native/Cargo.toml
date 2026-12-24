@@ -3,7 +3,7 @@ name = "sim_core_native"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Phase 6 experiment: Node-API addon exposing the sim-core crate natively (SIM_BACKEND=native)"
+description = "Node-API addon exposing the sim-core crate natively (SIM_BACKEND=native)"
 
 [lib]
 crate-type = ["cdylib"]
