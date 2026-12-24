@@ -19,7 +19,7 @@ import { planPath, chooseBestPath } from '../src/bot-path.js';
 import { headingForTwa } from '../src/course-bot.js';
 import { SimCore } from '../src/host.js';
 import { botAimGuides } from '../src/scene-build.js';
-import { pendingPenaltyCount } from '../src/rules.js';
+import { pendingPenaltyCount, getIncidents } from '../src/rules.js';
 import { Boundary } from '../src/boundary.js';
 
 const DT = 1 / 30;
@@ -275,4 +275,38 @@ test('bot danger zones and planned paths are cleared while a bot takes a penalty
   assert.ok(state.boats[0].bz && state.boats[0].bz.length >= 1, 'bz emitted again after the penalty turn');
   assert.equal(bot.heldPaths, null, 'held paths restored');
   assert.equal(bot.stopped, false, 'bot still sailing');
+});
+
+test('Scenario 30: port bot ignores the far starboard boat (~50 m) and tacks only once she is close, with no fouls', () => {
+  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  core.command({ type: 'devMode', on: true });
+  core.command({ type: 'restart', scenario: 30 });
+  core.tick({ dt: DT, held: [], present: false });
+  const sim = core.sim;
+  const boats = sim.players.slice();
+  const [port, stbd] = boats.slice().sort((a, b) => b.twa - a.twa);
+  const pb = sim.raceBots[boats.indexOf(port)];
+  const tack0 = pb.tacks, sign0 = Math.sign(port.twa);
+  const gap = () => Math.hypot(port.x - stbd.x, port.y - stbd.y);
+  const prevP = boats.map((b) => pendingPenaltyCount(b));
+  let pens = 0, coll = 0, wasT = false, tackAt = null, gapAt3s = null;
+  for (let i = 0; i < 30 * 30; i++) {   // 30 s
+    core.tick({ dt: DT, held: [], present: false });
+    const t = (i + 1) * DT;
+    if (tackAt === null && (pb.tacks > tack0 || Math.sign(port.twa) !== sign0)) tackAt = { t, gap: gap() };
+    if (i === 3 * 30 - 1) gapAt3s = gap();
+    boats.forEach((b, k) => { const n = pendingPenaltyCount(b); if (n > prevP[k]) pens += n - prevP[k]; prevP[k] = n; });
+    let touching = false;
+    for (const b of boats) for (let e = b.physics_model.getContactList(); e; e = e.next) if (e.contact.isTouching() && boats.some((o) => o !== b && o.physics_model === e.other)) touching = true;
+    if (touching && !wasT) coll++;
+    wasT = touching;
+  }
+  // On main (40 m activation range) she tacked at 0.03 s, 51.8 m apart.
+  assert.ok(gapAt3s > 35, 'still well apart after 3 s: ' + gapAt3s);
+  assert.ok(tackAt, 'the port boat does tack for the starboard boat');
+  assert.ok(tackAt.t > 3, 'no early tack while far away: tacked at ' + tackAt.t.toFixed(2) + ' s');
+  assert.ok(tackAt.gap < 45, 'tacks once the starboard boat is closer: ' + tackAt.gap.toFixed(1) + ' m apart');
+  assert.equal(getIncidents().length, 0, 'no infringements');
+  assert.equal(pens, 0, 'no penalties');
+  assert.equal(coll, 0, 'no collisions');
 });
