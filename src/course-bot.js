@@ -460,6 +460,29 @@ export class CourseBot {
     this.pathTack = null;      // ... after tacking now (upwind), scene state: boats[i].ptk / ptl
   }
 
+  // Debug overlay while she is not planning (penalty turn, contact escape,
+  // stopped by the user, finished, no course plan): drop the no-go zones, so
+  // the overlay does not keep drawing the last planned zones frozen in place.
+  // The planned paths (path / pathTack, drawn as pth / ptk / mt) are hidden
+  // the same way, but kept aside: courseStep reads the previous step's paths
+  // for its upwind tack choice, so the first planning step after she resumes
+  // gets them back (restorePlanPaths) and decides exactly as before.
+  clearPlanOverlay({ hidePaths = false } = {}) {
+    this.zones = [];
+    if (hidePaths && !this.heldPaths) {
+      this.heldPaths = { path: this.path, pathTack: this.pathTack };
+      this.path = null;
+      this.pathTack = null;
+    }
+  }
+
+  restorePlanPaths() {
+    if (!this.heldPaths) return;
+    this.path = this.heldPaths.path;
+    this.pathTack = this.heldPaths.pathTack;
+    this.heldPaths = null;
+  }
+
   // The point the bot is steering for now, or null (parked after the
   // finish, stopped by the user, no course target).
   aimPoint() {
@@ -772,7 +795,7 @@ export class CourseBot {
   // and the other boats' observable position / velocity / turn rate. There
   // is no shared clock or plan between bots.
   step() {
-    if (this.stopped) return;
+    if (this.stopped) { this.clearPlanOverlay(); return; }
     const sim = this.driver.sim;
     const b = this.boat();
     if (!b) return;
@@ -782,7 +805,7 @@ export class CourseBot {
     // ESCAPE_NEAR_M of another racing boat for ESCAPE_AFTER_S, steer away
     // from her position until ESCAPE_CLEAR_M clear (or ESCAPE_MAX_S). Each
     // bot steers away from the other's position, so the two go apart.
-    if (this.rules && !finished && this.escapeStep(sim, b)) return;
+    if (this.rules && !finished && this.escapeStep(sim, b)) { this.clearPlanOverlay(); return; }
     // Penalty: the sim charged her (rules.js pending penalty): take the 360°
     // penalty turn with the same Q / E command a human uses, then sail on
     // from the heading the boat's autopilot resumes.
@@ -797,7 +820,7 @@ export class CourseBot {
           this.penaltyActive = false;
           this.penaltyAborts = (this.penaltyAborts || 0) + 1;
           this.target = null;
-        } else { this.leg = 'penalty'; return; }
+        } else { this.leg = 'penalty'; this.clearPlanOverlay({ hidePaths: true }); return; }
       } else {
         this.penaltyTurnSteps = 0;
         this.penaltyActive = false;
@@ -816,12 +839,14 @@ export class CourseBot {
       this.penaltyActive = true;
       this.penalties++;
       this.leg = 'penalty';
+      this.clearPlanOverlay({ hidePaths: true });
       return;
     }
-    if (this.checkUser()) return;
-    if (finished) { this.aim = null; this.releaseDepower(b); return this.parkStep(sim, b); }
+    if (this.checkUser()) { this.clearPlanOverlay(); return; }
+    if (finished) { this.clearPlanOverlay(); this.aim = null; this.releaseDepower(b); return this.parkStep(sim, b); }
     this.steps = (this.steps || 0) + 1;
     this._depower = false;
+    this.restorePlanPaths();
 
     // 4. Course / start (planned, not sent).
     this._planning = true;
@@ -834,7 +859,7 @@ export class CourseBot {
     let plan = this._plan;
     this.layer = 'course';
     this.avoiding = null;
-    if (plan === null) return;
+    if (plan === null) { this.clearPlanOverlay(); return; }
     const wind = this.windFrom(sim, b);
     const others = this.rules ? this.otherBoats(sim, b) : [];
     const me = snapshot(b);
