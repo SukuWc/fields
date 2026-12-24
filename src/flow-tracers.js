@@ -44,10 +44,10 @@ export const FLOW_GRID_EVERY = 3;
 // from per-frame DynamicDraw uploads of transparent LineSegments (including
 // alpha-0 padding). UI / URL: Tracers (?tracers=N, empty = this auto count),
 // Life (?tracerLife=s), Tail (?tracerTail=s).
-export const TRACER_COUNT = 250;
-export const TRACER_COUNT_MIN = 100;
-export const TRACER_COUNT_MAX = 500;
-export const TRACER_COUNT_TOUCH_MIN = 40;
+export const TRACER_COUNT = 3200;
+export const TRACER_COUNT_MIN = 1200;
+export const TRACER_COUNT_MAX = 5000;
+export const TRACER_COUNT_TOUCH_MIN = 1000;
 export const TRACER_COUNT_LIMIT = 20000;
 export const TRACER_LIFETIME_S = 6;
 // Fraction of the lifetime spent fading in (and again fading out).
@@ -76,9 +76,9 @@ export function tracerCountFor(mapW, mapH, { touch = false, override } = {}) {
   if (Number.isFinite(override) && override > 0) return Math.min(TRACER_COUNT_LIMIT, Math.round(override));
   let n = Math.round(TRACER_COUNT * (mapW * mapH) / (100 * 200));
   n = Math.max(TRACER_COUNT_MIN, Math.min(TRACER_COUNT_MAX, n));
-  // Touch: /5 keeps Firefox/mobile near 30 FPS with the colour field on;
-  // never below TOUCH_MIN so the field still reads.
-  return touch ? Math.max(TRACER_COUNT_TOUCH_MIN, Math.round(n / 5)) : n;
+  // Touch: ~40% of desktop pool keeps 60 FPS on Firefox mobile with the
+  // ping-pong trail FBO (1 step quad per particle instead of 20-seg lines).
+  return touch ? Math.max(TRACER_COUNT_TOUCH_MIN, Math.round(n * 0.4)) : n;
 }
 
 export function tracerSegmentsFor(quality = 'full') {
@@ -185,8 +185,13 @@ export class FlowTracers {
     this.count = count;
     this.x = new Float32Array(count);
     this.y = new Float32Array(count);
+    this.px = new Float32Array(count);
+    this.py = new Float32Array(count);
+    this.moved = new Uint8Array(count);
+    this.speed = new Float32Array(count);
     this.age = new Float32Array(count);
     this.life = new Float32Array(count);
+    this._occCell = new Int32Array(count).fill(-1);
     // History ring buffer: hx/hy[i * H + k], hHead[i] = slot of the newest,
     // hLen[i] = stored points, hAcc[i] = time since the last store.
     this.hx = new Float32Array(count * this.H);
@@ -214,8 +219,77 @@ export class FlowTracers {
     this.histDt = this.tail / this.H;
   }
 
+  _gridBounds() {
+    const g = this.grid;
+    if (g.kind === 'vec') {
+      const b = vectorFieldBounds(g);
+      return { x0: b.x0, y0: b.y0, W: b.x1 - b.x0, H: b.y1 - b.y0 };
+    }
+    return { x0: g.x0, y0: g.y0, W: (g.nx - 1) * g.cell, H: (g.ny - 1) * g.cell };
+  }
+
+  _initOccupancy(W, H) {
+    const aspect = W > 0 && H > 0 ? W / H : 0.5;
+    // Coarse occupancy grid (~16x32 on a 1:2 map, ~512 cells total) for O(1) anti-clumping.
+    const targetCells = 512;
+    const cols = Math.max(8, Math.min(48, Math.round(Math.sqrt(targetCells * aspect))));
+    const rows = Math.max(8, Math.min(64, Math.round(targetCells / cols)));
+    this._occCols = cols;
+    this._occRows = rows;
+    this._occ = new Uint16Array(cols * rows);
+    this._occCell.fill(-1);
+  }
+
+  _cellIndex(x, y, x0, y0, W, H) {
+    const cx = Math.max(0, Math.min(this._occCols - 1, Math.floor(((x - x0) / W) * this._occCols)));
+    const cy = Math.max(0, Math.min(this._occRows - 1, Math.floor(((y - y0) / H) * this._occRows)));
+    return cy * this._occCols + cx;
+  }
+
+  _setOcc(i, newCell) {
+    const oldCell = this._occCell[i];
+    if (oldCell === newCell) return;
+    if (oldCell >= 0 && this._occ[oldCell] > 0) this._occ[oldCell]--;
+    if (newCell >= 0) this._occ[newCell]++;
+    this._occCell[i] = newCell;
+  }
+
+  // Stratified jittered-grid initial seeding so particles start evenly distributed
+  // across the entire course with zero clumping.
   _fill() {
-    for (let i = 0; i < this.count; i++) { this.spawn(i); this.age[i] = this.rng() * this.life[i]; }
+    const { x0, y0, W, H } = this._gridBounds();
+    this._initOccupancy(W, H);
+    const n = this.count;
+    const rng = this.rng;
+    const aspect = W > 0 && H > 0 ? W / H : 0.5;
+    const cols = Math.max(1, Math.round(Math.sqrt(n * aspect)));
+    const rows = Math.max(1, Math.ceil(n / cols));
+    const total = cols * rows;
+    // Shuffle cell order (Fisher-Yates) so ages and cells aren't correlated.
+    const order = new Int32Array(total);
+    for (let k = 0; k < total; k++) order[k] = k;
+    for (let k = total - 1; k > 0; k--) {
+      const j = Math.floor(rng() * (k + 1));
+      const tmp = order[k]; order[k] = order[j]; order[j] = tmp;
+    }
+    const cw = W / cols, ch = H / rows;
+    for (let i = 0; i < n; i++) {
+      const cell = order[i];
+      const cx = cell % cols;
+      const cy = (cell / cols) | 0;
+      const x = x0 + (cx + 0.15 + 0.7 * rng()) * cw;
+      const y = y0 + (cy + 0.15 + 0.7 * rng()) * ch;
+      this.x[i] = x; this.y[i] = y;
+      this.px[i] = x; this.py[i] = y;
+      this.moved[i] = 0;
+      this.speed[i] = 0;
+      this.life[i] = this.lifetime;
+      this.age[i] = rng() * this.life[i];
+      this.hLen[i] = 0;
+      this.hAcc[i] = 0;
+      this.spawned++;
+      if (W > 0 && H > 0) this._setOcc(i, this._cellIndex(x, y, x0, y0, W, H));
+    }
   }
 
   setGrid(g) {
@@ -281,30 +355,50 @@ export class FlowTracers {
     return x >= g.x0 && y >= g.y0 && x <= g.x0 + (g.nx - 1) * g.cell && y <= g.y0 + (g.ny - 1) * g.cell;
   }
 
-  // Rejection sampling: uniform point, kept with probability |v| / max|v|.
-  // Clears the tracer's history.
+  // Anti-clumping respawn: sample K candidates from the coarse occupancy grid
+  // and pick the least-occupied cell (with a gentle wind-speed tiebreaker so
+  // fast flow stays rich while slow wind shadows remain evenly populated).
   spawn(i) {
-    const g = this.grid, rng = this.rng, v = this._v || (this._v = { x: 0, y: 0 });
-    let x0, y0, W, H;
-    if (g.kind === 'vec') {
-      const b = vectorFieldBounds(g);
-      x0 = b.x0; y0 = b.y0; W = b.x1 - b.x0; H = b.y1 - b.y0;
-    } else {
-      x0 = g.x0; y0 = g.y0; W = (g.nx - 1) * g.cell; H = (g.ny - 1) * g.cell;
+    const rng = this.rng, v = this._v || (this._v = { x: 0, y: 0 });
+    const { x0, y0, W, H } = this._gridBounds();
+    if (!this._occ) this._initOccupancy(W, H);
+    const cols = this._occCols, rows = this._occRows;
+    const cw = W / cols, ch = H / rows;
+    const invMax = this.maxSpeed > 1e-6 ? 1 / this.maxSpeed : 0;
+
+    let bestX = x0 + rng() * W, bestY = y0 + rng() * H;
+    let bestCell = W > 0 && H > 0 ? this._cellIndex(bestX, bestY, x0, y0, W, H) : -1;
+    let bestScore = Infinity;
+    const K = 12;
+    for (let k = 0; k < K; k++) {
+      const cx = Math.floor(rng() * cols);
+      const cy = Math.floor(rng() * rows);
+      const cell = cy * cols + cx;
+      const occ = this._occ[cell];
+      const tx = x0 + (cx + 0.1 + 0.8 * rng()) * cw;
+      const ty = y0 + (cy + 0.1 + 0.8 * rng()) * ch;
+      let speedBonus = 0;
+      if (invMax > 0) {
+        this.velocityAt(tx, ty, v);
+        speedBonus = 0.4 * Math.min(1, Math.hypot(v.x, v.y) * invMax);
+      }
+      const score = occ - speedBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        bestX = tx; bestY = ty; bestCell = cell;
+        if (occ === 0 && speedBonus > 0.3) break;
+      }
     }
-    let x = 0, y = 0;
-    for (let t = 0; t < TRACER_SPAWN_TRIES; t++) {
-      x = x0 + rng() * W; y = y0 + rng() * H;
-      if (!(this.maxSpeed > 0)) break;
-      this.velocityAt(x, y, v);
-      if (rng() * this.maxSpeed <= Math.hypot(v.x, v.y)) break;
-    }
-    this.x[i] = x; this.y[i] = y;
+    this.x[i] = bestX; this.y[i] = bestY;
+    this.px[i] = bestX; this.py[i] = bestY;
+    this.moved[i] = 0;
+    this.speed[i] = 0;
     this.age[i] = 0;
     this.life[i] = this.lifetime;
     this.hLen[i] = 0;
     this.hAcc[i] = 0;
     this.spawned++;
+    if (bestCell >= 0) this._setOcc(i, bestCell);
   }
 
   // k-th stored point back from the newest (0 = newest).
@@ -330,6 +424,8 @@ export class FlowTracers {
     dt = Math.min(dt, 0.1);
     const v = this._s || (this._s = { x: 0, y: 0 });
     const hd = this.histDt;
+    const { x0, y0, W, H } = this._gridBounds();
+    const trackOcc = !!(this._occ && W > 0 && H > 0);
     for (let i = 0; i < this.count; i++) {
       this.age[i] += dt;
       if (this.age[i] >= this.life[i]) { this.spawn(i); continue; }
@@ -344,7 +440,11 @@ export class FlowTracers {
       this.velocityAt(mx, my, v);
       const nx = x + v.x * dt, ny = y + v.y * dt;
       if (!this.inside(nx, ny)) { this.spawn(i); continue; }
+      this.px[i] = x; this.py[i] = y;
       this.x[i] = nx; this.y[i] = ny;
+      this.moved[i] = 1;
+      this.speed[i] = Math.hypot(v.x, v.y);
+      if (trackOcc) this._setOcc(i, this._cellIndex(nx, ny, x0, y0, W, H));
     }
   }
 
@@ -416,5 +516,62 @@ export class FlowTracers {
       }
     }
     return totalSegs;
+  }
+
+  // Pack 1 anti-aliased world-space quad (4 vertices, 2 triangles) per moved
+  // particle for stamping into the world-anchored ping-pong trail FBO.
+  // Returns the number of active quads written.
+  writeStepQuads(positions, uvs, colors, {
+    halfWidth = 0.14,
+    minAlpha = 0.22,
+    maxAlpha = 0.95,
+    slow = [0.72, 0.88, 1.0],
+    fast = [0.96, 0.99, 1.0],
+  } = {}) {
+    const span = this.maxSpeed - this.minSpeed;
+    const inv = span > 1e-6 ? 1 / span : 0;
+    let op = 0, ou = 0, oc = 0, quads = 0;
+    for (let i = 0; i < this.count; i++) {
+      if (!this.moved[i]) continue;
+      const x0 = this.px[i], y0 = this.py[i];
+      const x1 = this.x[i], y1 = this.y[i];
+      const dx = x1 - x0, dy = y1 - y0;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-4) continue;
+      const tx = dx / len, ty = dy / len;
+      const nx = -ty, ny = tx;
+      const u = inv ? Math.max(0, Math.min(1, (this.speed[i] - this.minSpeed) * inv)) : 0.7;
+      const hw = halfWidth * (0.78 + 0.36 * u);
+      const cap = hw * 0.65;
+      const sx0 = x0 - tx * cap, sy0 = y0 - ty * cap;
+      const sx1 = x1 + tx * cap, sy1 = y1 + ty * cap;
+      const ox = nx * hw, oy = ny * hw;
+
+      const a = this.alpha(i) * (minAlpha + (maxAlpha - minAlpha) * Math.pow(u, 0.75));
+      if (a < 0.01) continue;
+      const r = slow[0] + (fast[0] - slow[0]) * u;
+      const g = slow[1] + (fast[1] - slow[1]) * u;
+      const b = slow[2] + (fast[2] - slow[2]) * u;
+
+      // v0: start-left, v1: start-right, v2: end-right, v3: end-left
+      positions[op] = sx0 - ox; positions[op + 1] = sy0 - oy; positions[op + 2] = 0;
+      positions[op + 3] = sx0 + ox; positions[op + 4] = sy0 + oy; positions[op + 5] = 0;
+      positions[op + 6] = sx1 + ox; positions[op + 7] = sy1 + oy; positions[op + 8] = 0;
+      positions[op + 9] = sx1 - ox; positions[op + 10] = sy1 - oy; positions[op + 11] = 0;
+      op += 12;
+
+      uvs[ou] = -1; uvs[ou + 1] = 0;
+      uvs[ou + 2] = 1; uvs[ou + 3] = 0;
+      uvs[ou + 4] = 1; uvs[ou + 5] = 1;
+      uvs[ou + 6] = -1; uvs[ou + 7] = 1;
+      ou += 8;
+
+      for (let v = 0; v < 4; v++) {
+        colors[oc] = r; colors[oc + 1] = g; colors[oc + 2] = b; colors[oc + 3] = a;
+        oc += 4;
+      }
+      quads++;
+    }
+    return quads;
   }
 }
