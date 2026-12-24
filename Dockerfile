@@ -6,7 +6,9 @@
 # rust-toolchain.toml changes, so the Docker layer cache keeps repeat builds
 # short. rustup-init is pinned by version and sha256.
 FROM debian:bookworm-slim AS simcore
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+# gcc and libc6-dev: the native addon (sim-core-native) is a host cdylib and
+# needs a C linker; the wasm build alone would not.
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 ARG TARGETARCH
@@ -30,6 +32,15 @@ COPY sim-core ./sim-core
 RUN rm -rf sim-core/target sim-core/pkg && cd sim-core && cargo build --locked --release --target wasm32-unknown-unknown \
     && mkdir -p /out && cp target/wasm32-unknown-unknown/release/sim_core.wasm /out/ \
     && cd /out && sha256sum sim_core.wasm > sim_core.wasm.sha256
+# Native addon (SIM_BACKEND=native), same Debian bookworm as the Node stages,
+# so its glibc matches the runtime. Portable by default; NATIVE_RUSTFLAGS
+# (e.g. "-C target-cpu=native") only if the image is built on the CPU that runs it.
+COPY sim-core-native ./sim-core-native
+ARG NATIVE_RUSTFLAGS=""
+RUN rm -rf sim-core-native/target sim-core-native/pkg && cd sim-core-native \
+    && if [ -n "$NATIVE_RUSTFLAGS" ]; then export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$NATIVE_RUSTFLAGS"; fi \
+    && cargo build --locked --release \
+    && cp target/release/libsim_core_native.so /out/sim_core_native.node
 
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
@@ -47,8 +58,10 @@ ENV SOURCE_COMMIT=$SOURCE_COMMIT \
     GIT_COMMIT=$GIT_COMMIT
 # sim_core.wasm from the simcore stage: build:server copies it next to
 # server.mjs (SIM_BACKEND=wasm), vite copies public/ into the static app.
-COPY --from=simcore /out/ ./sim-core/pkg/
-COPY --from=simcore /out/ ./public/
+COPY --from=simcore /out/sim_core.wasm /out/sim_core.wasm.sha256 ./sim-core/pkg/
+COPY --from=simcore /out/sim_core.wasm /out/sim_core.wasm.sha256 ./public/
+# build:server copies sim_core_native.node next to server.mjs when it is here.
+COPY --from=simcore /out/sim_core_native.node ./sim-core-native/pkg/
 RUN npm run build:app && npm run build:server
 
 # Runtime: the bundle needs no node_modules.

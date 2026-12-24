@@ -12,3 +12,5 @@ Dockerfile
 sim-core/target
 sim-core/pkg
 public/sim_core.wasm*
+sim-core-native/target
+sim-core-native/pkg

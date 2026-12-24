@@ -33,9 +33,23 @@ impl Node {
     }
 }
 
+/// Amr pointer for a tree word: the pointer itself on wasm32, its 1-based
+/// handle's pointer on 64-bit hosts (see handles.rs).
+#[inline(always)]
+pub fn amr_from_word(w: u32) -> *const Amr {
+    #[cfg(target_pointer_width = "64")]
+    {
+        crate::handles::amr_ptr(w) as *const Amr
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        w as usize as *const Amr
+    }
+}
+
 /// Parse one subtree [ptr, nkids, kid subtrees...] at `pos`.
 pub fn parse(buf: &[u32], pos: &mut usize) -> Node {
-    let a = buf[*pos] as usize as *const Amr;
+    let a = amr_from_word(buf[*pos]);
     let n = buf[*pos + 1] as usize;
     *pos += 2;
     let mut kids = Vec::with_capacity(n);

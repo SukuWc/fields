@@ -62,10 +62,24 @@ impl DNode {
     }
 }
 
+/// Lattice pointer for a tree word: the pointer itself on wasm32, its
+/// 1-based handle's pointer on 64-bit hosts (see handles.rs).
+#[inline(always)]
+fn lat_from_word(w: u32) -> *mut Lattice {
+    #[cfg(target_pointer_width = "64")]
+    {
+        crate::handles::lat_ptr(w) as *mut Lattice
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        w as usize as *mut Lattice
+    }
+}
+
 /// Parse one subtree [amr ptr, lat ptr, nkids, kid subtrees...] at `pos`.
 pub fn parse(buf: &[u32], pos: &mut usize) -> DNode {
-    let a = buf[*pos] as usize as *const Amr;
-    let l = buf[*pos + 1] as usize as *mut Lattice;
+    let a = crate::tree::amr_from_word(buf[*pos]);
+    let l = lat_from_word(buf[*pos + 1]);
     let n = buf[*pos + 2] as usize;
     *pos += 3;
     let mut kids = Vec::with_capacity(n);

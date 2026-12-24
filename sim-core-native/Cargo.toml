@@ -1,0 +1,22 @@
+[package]
+name = "sim_core_native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Node-API addon exposing the sim-core crate natively (SIM_BACKEND=native)"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+sim_core = { path = "../sim-core" }
+
+# Same release profile as sim-core's wasm build.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+overflow-checks = false
+debug = false

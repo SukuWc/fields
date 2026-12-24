@@ -22,6 +22,8 @@ pub mod amr;
 pub mod deposit;
 pub mod dmath;
 pub mod force;
+#[cfg(target_pointer_width = "64")]
+pub mod handles;
 pub mod kernel;
 pub mod mask;
 pub mod sample;
@@ -38,7 +40,10 @@ pub use kernel::NFIELDS;
 
 #[no_mangle]
 pub extern "C" fn lat_new(w: u32, h: u32) -> *mut Lattice {
-    Box::into_raw(Box::new(Lattice::new(w as usize, h as usize)))
+    let p = Box::into_raw(Box::new(Lattice::new(w as usize, h as usize)));
+    #[cfg(target_pointer_width = "64")]
+    handles::lat_add(p as usize);
+    p
 }
 
 /// # Safety
@@ -46,6 +51,8 @@ pub extern "C" fn lat_new(w: u32, h: u32) -> *mut Lattice {
 #[no_mangle]
 pub unsafe extern "C" fn lat_free(p: *mut Lattice) {
     if !p.is_null() {
+        #[cfg(target_pointer_width = "64")]
+        handles::lat_remove(p as usize);
         drop(Box::from_raw(p));
     }
 }
@@ -108,7 +115,10 @@ pub extern "C" fn sim_core_abi() -> u32 {
 
 #[no_mangle]
 pub extern "C" fn amr_new() -> *mut Amr {
-    Box::into_raw(Box::new(Amr::new()))
+    let a = Box::into_raw(Box::new(Amr::new()));
+    #[cfg(target_pointer_width = "64")]
+    handles::amr_add(a as usize);
+    a
 }
 
 /// # Safety
@@ -116,6 +126,8 @@ pub extern "C" fn amr_new() -> *mut Amr {
 #[no_mangle]
 pub unsafe extern "C" fn amr_free(a: *mut Amr) {
     if !a.is_null() {
+        #[cfg(target_pointer_width = "64")]
+        handles::amr_remove(a as usize);
         drop(Box::from_raw(a));
     }
 }

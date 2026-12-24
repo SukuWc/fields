@@ -13,8 +13,10 @@ export { SIM_BACKENDS };
 export function simBackendFromQuery(search, envBackend) {
   const q = new URLSearchParams(search || '');
   const asked = q.get('simBackend');
-  if (asked && SIM_BACKENDS.includes(asked)) return asked;
-  if (envBackend && SIM_BACKENDS.includes(envBackend)) return envBackend;
+  // native* is the Node-only addon (SIM_BACKEND=native); the browser ignores it.
+  const known = (n) => SIM_BACKENDS.includes(n) && !n.startsWith('native');
+  if (asked && known(asked)) return asked;
+  if (envBackend && known(envBackend)) return envBackend;
   return 'js';
 }
 
@@ -37,6 +39,7 @@ export function defaultWasmUrl(baseUrl, originHref) {
 // Loads sim_core.wasm (from bytes or by fetching wasmUrl) and installs it as
 // the active root backend. Returns { name, url?, byteLength? }.
 export async function installBrowserBackend(name = 'js', { wasmUrl, bytes, fetchImpl = globalThis.fetch } = {}) {
+  if (name.startsWith('native')) throw new Error(`simBackend=${name}: the native addon is Node-only (use wasm in the browser)`);
   const kernel = kernelForBackend(name);
   if (!kernel) {
     setRootBackend(null);
