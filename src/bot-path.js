@@ -24,7 +24,7 @@
 // DOM free, DMath only (det-math-guard SIM_FILES).
 
 import { DMath } from './det-math.js';
-import { capsuleOutside, zoneCapsule, zoneDanger, ZONE_LOOK_S, BOUNDARY_ZONE_CLEAR_M } from './bot-rules.js';
+import { capsuleOutside, zoneCapsule, zoneDanger, meetingDanger, DEFAULT_MIN_DANGER, ZONE_LOOK_S, BOUNDARY_ZONE_CLEAR_M } from './bot-rules.js';
 
 const DEG = 180 / Math.PI;
 
@@ -198,7 +198,7 @@ function polylineExceedsDanger(pts, zones, maxAllowed, p0) {
 // Danger evaluation along a planned polyline: { maxDanger, dangerCost }.
 // Checks static higher-danger zones (boundary, wall) and time-aware dynamic
 // zones (room, row) within PATH_HIT_S and the activation range.
-export function pathDanger(pts, zones, { speed = PATH_SPEED_MPS, dist0 = 0, active = null, range = PATH_ACTIVE_M } = {}) {
+export function pathDanger(pts, zones, { speed = PATH_SPEED_MPS, dist0 = 0, active = null, range = PATH_ACTIVE_M, minDanger = DEFAULT_MIN_DANGER } = {}) {
   if (!pts || pts.length < 2 || !zones || !zones.length) return { maxDanger: 0, dangerCost: 0 };
   const p0 = pts[0];
   const statics = [];
@@ -207,15 +207,20 @@ export function pathDanger(pts, zones, { speed = PATH_SPEED_MPS, dist0 = 0, acti
     if (!z) continue;
     const d = zoneDanger(z);
     if (z.kind === 'boundary') {
+      if (d < minDanger) continue;
       const yMin = Number.isFinite(z.yMin) ? z.yMin : -Infinity;
       const yMax = Number.isFinite(z.yMax) ? z.yMax : Infinity;
       const out0 = p0.y >= yMin && p0.y <= yMax ? Math.abs(p0.x) - z.halfW : -Infinity;
       statics.push({ kind: 'boundary', z, d, yMin, yMax, out0 });
     } else if (z.kind === 'wall') {
+      if (d < minDanger) continue;
       const out0 = Math.max(Math.abs(p0.x) - z.halfW, Math.abs(p0.y) - z.halfH);
       statics.push({ kind: 'wall', z, d, out0 });
     } else if (Number.isFinite(z.x) && Number.isFinite(z.r)) {
-      dynamics.push({ z, d, key: zoneKey(z) });
+      // Time-matched meeting circle: level 2 for a right-of-way boat.
+      const md = meetingDanger(z);
+      if (md < minDanger) continue;
+      dynamics.push({ z, d: md, key: zoneKey(z) });
     }
   }
   let maxDanger = 0;
@@ -325,7 +330,7 @@ function zoneKey(z) { return z.other != null ? String(z.other) : 'mark'; }
 // boat is at z + v t with radius rA + (rB - rA) min(t, ZONE_LOOK_S) /
 // ZONE_LOOK_S; a meeting is within that radius plus PATH_CLEAR_M. Returns
 // { sd, zone, L, ux, uy, cx, cy, r }: where she will be then and her radius.
-function firstHit(a, b, caps, dist0, speed = PATH_SPEED_MPS, active = null, range = PATH_ACTIVE_M) {
+function firstHit(a, b, caps, dist0, speed = PATH_SPEED_MPS, active = null, range = PATH_ACTIVE_M, minDanger = DEFAULT_MIN_DANGER) {
   const L = DMath.hypot(b.x - a.x, b.y - a.y);
   if (!(L > 1e-6)) return null;
   const ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
@@ -338,6 +343,7 @@ function firstHit(a, b, caps, dist0, speed = PATH_SPEED_MPS, active = null, rang
     const px = a.x + ux * sd, py = a.y + uy * sd;
     for (const c of caps) {
       const z = c.z;
+      if (meetingDanger(z) < minDanger) continue;   // level-1 meeting circles are ignored by default
       if (z.kind === 'room' && t > PATH_HIT_ROOM_S) continue;
       // Only a meeting within the activation range along the path counts.
       if (dist0 + sd > range + (active && active[zoneKey(z)] ? PATH_ACTIVE_HYST_M : 0)) continue;
@@ -420,12 +426,12 @@ function countTacks(pts, f, s) {
 // Full plan: { pts, length, tacks, eff (length + tacks x cost), upwind,
 // detours, blocked, s }. p: her position, aim: strategic aim, s: first tack,
 // zones: noGoZones() output, map: { width, height } (walls).
-export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wallMarginM = 9, boundary = null, depth = 0, dist0 = 0, speed = PATH_SPEED_MPS, sides = null, active = null, range = PATH_ACTIVE_M } = {}) {
+export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wallMarginM = 9, boundary = null, depth = 0, dist0 = 0, speed = PATH_SPEED_MPS, sides = null, active = null, range = PATH_ACTIVE_M, minDanger = DEFAULT_MIN_DANGER } = {}) {
   const f = pathWindFrame(windFromDeg);
   const wallC = map ? map.width / 2 - 2 - wallMarginM : null;
   const bound = resolveBoundary(boundary, zones);
   const base = basePath(p, aim, f, s, { vmgDeg, wallC, bound });
-  const caps = zoneCaps(zones);
+  const caps = zoneCaps(zones).filter((c) => meetingDanger(c.z) >= minDanger);
   let pts = base.pts, detours = 0, blocked = false;
   const usedSides = {}, usedActive = {};
   if (caps.length) {
@@ -434,7 +440,7 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
     let done = false;
     for (let i = 1; i < pts.length && !done; i++) {
       const a = out[out.length - 1], b = pts[i];
-      const hit = firstHit(a, b, caps, dist, speed, active, range);
+      const hit = firstHit(a, b, caps, dist, speed, active, range, minDanger);
       if (!hit) { out.push(b); dist += DMath.hypot(b.x - a.x, b.y - a.y); continue; }
       // Where she will be when the path reaches her, not the whole capsule:
       // the wrap goes round that circle (her radius then plus the clearance).
@@ -479,7 +485,7 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
       // Commit: the side she wrapped this boat on last step stays first.
       const key = zoneKey(hit.zone.z);
       if (sides && (sides[key] === 1 || sides[key] === -1)) pref = [sides[key], -sides[key]];
-      const dZone = zoneDanger(hit.zone.z);
+      const dZone = meetingDanger(hit.zone.z);
       let chosen = 0;
       let wrap = null;
       for (const side of pref) {
@@ -502,7 +508,7 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
       for (let k = 1; k < wrap.pts.length; k++) dist += DMath.hypot(wrap.pts[k].x - wrap.pts[k - 1].x, wrap.pts[k].y - wrap.pts[k - 1].y);
       const E = wrap.exit;
       if (depth < 3) {
-        const rest = planPath(E, aim, windFromDeg, t || s, zones, map, { vmgDeg, wallMarginM, boundary, depth: depth + 1, dist0: dist, speed, sides, active, range });
+        const rest = planPath(E, aim, windFromDeg, t || s, zones, map, { vmgDeg, wallMarginM, boundary, depth: depth + 1, dist0: dist, speed, sides, active, range, minDanger });
         Object.assign(usedSides, rest.sides);
         Object.assign(usedActive, rest.active);
         for (let k = 1; k < rest.pts.length; k++) out.push(rest.pts[k]);
@@ -522,10 +528,10 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
   const tacks = base.upwind ? countTacks(pts, f, s) : 0;
   // Where she meets each boat with a zone (closest approach along this path,
   // same timing and radius as the planning check): the drawn meeting circle.
-  const meets = depth === 0 ? meetings(pts, zones, speed, dist0, usedActive, active, range) : [];
+  const meets = depth === 0 ? meetings(pts, zones, speed, dist0, usedActive, active, range, minDanger) : [];
   if (meets.some((m) => m.conflict)) blocked = true;
   const eff = length + tacks * PATH_TACK_COST_M;
-  const pd = depth === 0 ? pathDanger(pts, zones, { speed, dist0, active: usedActive, range }) : { maxDanger: 0, dangerCost: 0 };
+  const pd = depth === 0 ? pathDanger(pts, zones, { speed, dist0, active: usedActive, range, minDanger }) : { maxDanger: 0, dangerCost: 0 };
   if (pd.maxDanger > 0) blocked = true;
   return { pts, length, tacks, eff, maxDanger: pd.maxDanger, dangerEff: eff + pd.dangerCost, upwind: base.upwind, detours, blocked, s, sides: usedSides, active: usedActive, meets };
 }
@@ -534,10 +540,11 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
 // moving zone's boat (holding course and speed), within PATH_HIT_S: { x, y
 // (her position then), r (her radius then: rA -> rB over ZONE_LOOK_S), gap
 // (centre distance - r), t, ox, oy (our point then), other, conflict (gap < 0) }.
-export function meetings(pts, zones, speed = PATH_SPEED_MPS, dist0 = 0, used = null, prev = null, range = PATH_ACTIVE_M) {
+export function meetings(pts, zones, speed = PATH_SPEED_MPS, dist0 = 0, used = null, prev = null, range = PATH_ACTIVE_M, minDanger = DEFAULT_MIN_DANGER) {
   const out = [];
   for (const z of zones || []) {
     if (!z || z.kind !== 'row' || !Number.isFinite(z.x)) continue;
+    if (meetingDanger(z) < minDanger) continue;
     let best = null, along = dist0, d0 = null;
     for (let i = 1; i < pts.length && !(best && best.stop); i++) {
       const L = DMath.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
@@ -560,7 +567,7 @@ export function meetings(pts, zones, speed = PATH_SPEED_MPS, dist0 = 0, used = n
       const raw = best.gap < 0 && best.t > 0.05;
       // conflict: the path still meets her inside the activation range
       // (the keep-clear layer acts); far: beyond it, drawn but ignored.
-      out.push({ x: best.x, y: best.y, r: best.r, gap: best.gap, t: best.t, ox: best.ox, oy: best.oy, other: z.other, d: best.d, conflict: raw && d0 !== null && d0 <= lim, far: !(used && used[key]) && best.d - dist0 > lim });
+      out.push({ x: best.x, y: best.y, r: best.r, gap: best.gap, t: best.t, ox: best.ox, oy: best.oy, other: z.other, d: best.d, danger: meetingDanger(z), conflict: raw && d0 !== null && d0 <= lim, far: !(used && used[key]) && best.d - dist0 > lim });
     }
   }
   return out;

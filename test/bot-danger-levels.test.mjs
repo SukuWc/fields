@@ -13,9 +13,10 @@ import assert from 'node:assert/strict';
 import {
   DANGER_SOFT, DANGER_ROW, DANGER_MARK, DANGER_BOUNDARY,
   BOUNDARY_ZONE_CLEAR_M, ZONE_R_NOW_M, ZONE_R_AHEAD_M,
-  snapshot, noGoZones, zoneDanger, zoneHit, maxZoneDanger,
+  DEFAULT_MIN_DANGER,
+  snapshot, noGoZones, zoneDanger, meetingDanger, zoneHit, maxZoneDanger,
 } from '../src/bot-rules.js';
-import { planPath, chooseBestPath } from '../src/bot-path.js';
+import { planPath, chooseBestPath, meetings, pathDanger, PATH_SPEED_MPS } from '../src/bot-path.js';
 import { headingForTwa } from '../src/course-bot.js';
 import { SimCore } from '../src/host.js';
 import { botAimGuides } from '../src/scene-build.js';
@@ -46,7 +47,7 @@ test('danger level constants are strictly ordered 1 < 2 < 3 < 4', () => {
   assert.ok(DANGER_SOFT < DANGER_ROW && DANGER_ROW < DANGER_MARK && DANGER_MARK < DANGER_BOUNDARY);
 });
 
-test('noGoZones assigns danger 4 to boundary/wall, 3 to mark-room, 2 to row boats', () => {
+test('noGoZones assigns danger 4 to boundary/wall, 3 to mark-room, 1 to the row boat oval', () => {
   const me = boatSnap('me', 10, 0, 50);
   const stbd = boatSnap('stbd', 20, 10, -50);
   const roomBoat = boatSnap('inside', 5, 50, -50, 2.5, { room: true });
@@ -74,10 +75,10 @@ test('noGoZones assigns danger 4 to boundary/wall, 3 to mark-room, 2 to row boat
   assert.equal(zRoom.danger, DANGER_MARK);
 
   assert.ok(zRows.length >= 1, 'row zones emitted');
-  for (const z of zRows) assert.equal(z.danger, DANGER_ROW);
+  for (const z of zRows) { assert.equal(z.danger, DANGER_SOFT); assert.equal(meetingDanger(z), DANGER_ROW); }
   assert.equal(zoneDanger(zBoundary), 4);
   assert.equal(zoneDanger(zRoom), 3);
-  assert.equal(zoneDanger(zRows[0]), 2);
+  assert.equal(zoneDanger(zRows[0]), 1);
 });
 
 test('zoneHit and maxZoneDanger support boundary and prioritize highest danger', () => {
@@ -175,7 +176,7 @@ test('Scenario 37: port bot avoids east room boundary instead of ducking across 
   const sb0 = sampleState.boats[0];
   assert.ok(Array.isArray(sb0.zn) && sb0.zn.length >= 1, 'zn emitted for boat 0');
   assert.equal(sb0.zn[0].length, 7, 'zn tuple includes 7th danger element');
-  assert.equal(sb0.zn[0][6], DANGER_ROW, 'row zone danger is 2');
+  assert.equal(sb0.zn[0][6], DANGER_SOFT, 'row oval danger is 1');
   assert.ok(Array.isArray(sb0.bz) && sb0.bz.length === 2, 'bz emits both east/west boundary strips');
   assert.equal(sb0.bz[0][5], DANGER_BOUNDARY, 'boundary strip danger is 4');
 });
@@ -309,4 +310,77 @@ test('Scenario 30: port bot ignores the far starboard boat (~50 m) and tacks onl
   assert.equal(getIncidents().length, 0, 'no infringements');
   assert.equal(pens, 0, 'no penalties');
   assert.equal(coll, 0, 'no collisions');
+});
+
+
+// D1 / D2 split: the 8 s oval in front of a right-of-way boat is level 1 and
+// ignored by default; level 2 is only the time-matched proposed collision
+// point region (the meeting circle) along the planned path.
+test('D1/D2 split: zoneHit and maxZoneDanger ignore the level-1 row oval by default, hit it with minDanger 1', () => {
+  assert.equal(DEFAULT_MIN_DANGER, DANGER_ROW);
+  const me = boatSnap('me', 0, 0, 50);
+  const stbd = boatSnap('stbd', 12, 6, -50);
+  const zones = noGoZones(me, [stbd], 90, {});
+  const oval = zones.find((z) => z.kind === 'row');
+  assert.ok(oval, 'row oval emitted');
+  assert.equal(zoneDanger(oval), DANGER_SOFT, 'the 8 s oval is level 1');
+  assert.equal(meetingDanger(oval), DANGER_ROW, 'its meeting circle is level 2');
+  // Head straight at where the oval is.
+  const h = Math.atan2(oval.x + oval.vx * 2 - me.x, -(oval.y + oval.vy * 2 - me.y));
+  const soft = zoneHit(me, h, 2.6, zones, { minDanger: DANGER_SOFT });
+  assert.ok(soft && soft.zone.kind === 'row' && soft.danger === DANGER_SOFT, 'asked for level 1: the oval is hit: ' + JSON.stringify(soft));
+  assert.equal(maxZoneDanger(me, h, 2.6, zones, { minDanger: DANGER_SOFT }), DANGER_SOFT);
+  assert.equal(zoneHit(me, h, 2.6, zones), null, 'by default the level-1 oval is ignored');
+  assert.equal(maxZoneDanger(me, h, 2.6, zones), 0);
+  // Mark-room (3), boundary and walls (4) are still seen by default.
+  const wall = zones.concat([{ kind: 'wall', danger: DANGER_BOUNDARY, halfW: 2, halfH: 100 }]);
+  assert.ok(maxZoneDanger({ x: 0, y: 0 }, Math.PI / 2, 3, wall) === DANGER_BOUNDARY);
+});
+
+test('D1/D2 split: the proposed collision point of a row boat is level 2 and still avoided by the planner', () => {
+  const z = { kind: 'row', danger: DANGER_SOFT, meetDanger: DANGER_ROW, other: 's2', x: 12, y: -10, vx: -2.2, vy: 0, r: 4, r2: 6 };
+  const p = { x: -8, y: -19 }, aim = { x: 5, y: 55 };
+  const map = { width: 100, height: 200 };
+  const plain = planPath(p, aim, 90, 1, [], map, { vmgDeg: 50, wallMarginM: 9 });
+  const m0 = meetings(plain.pts, [z], PATH_SPEED_MPS)[0];
+  assert.ok(m0 && m0.conflict, JSON.stringify(m0));
+  assert.equal(m0.danger, DANGER_ROW, 'meeting circle carries level 2');
+  assert.equal(pathDanger(plain.pts, [z]).maxDanger, DANGER_ROW, 'the straight path through the collision point is level 2');
+  const r = planPath(p, aim, 90, 1, [z], map, { vmgDeg: 50, wallMarginM: 9 });
+  assert.ok(r.detours >= 1 && !r.blocked, 'the planner wraps the level-2 collision point');
+  assert.equal(r.meets[0].danger, DANGER_ROW);
+  assert.ok(r.maxDanger <= DANGER_ROW, 'maxDanger ' + r.maxDanger);
+  // A truly level-1 meeting circle would be ignored by default.
+  const l1 = { ...z, meetDanger: DANGER_SOFT };
+  assert.equal(planPath(p, aim, 90, 1, [l1], map, { vmgDeg: 50, wallMarginM: 9 }).detours, 0);
+  assert.equal(meetings(plain.pts, [l1], PATH_SPEED_MPS).length, 0);
+});
+
+test('D1/D2 split: scene emits the row oval as D1 and the meeting circle as D2; the overlay labels both', () => {
+  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  core.command({ type: 'devMode', on: true });
+  core.command({ type: 'restart', scenario: 31 });
+  let sawMt = null, sawZn = null, state = null;
+  for (let i = 0; i < 30 * 14 && !sawMt; i++) {
+    state = core.tick({ dt: DT, held: [], present: true }).state;
+    for (const b of state.boats) {
+      if (b.zn && b.zn.some((z) => z[6] === DANGER_SOFT)) sawZn = b;
+      if (b.mt && b.mt.some((m) => m[5] !== 2)) { sawMt = b; break; }
+    }
+  }
+  assert.ok(sawZn, 'a row oval emitted with danger 1');
+  for (const b of state.boats) for (const z of b.zn || []) assert.notEqual(z[6], DANGER_ROW, 'no oval is emitted as level 2');
+  assert.ok(sawMt, 'an active meeting circle emitted');
+  const m = sawMt.mt.find((q) => q[5] !== 2);
+  assert.equal(m.length, 7, 'mt tuple carries the danger as 7th element');
+  assert.equal(m[6], DANGER_ROW, 'meeting circle is level 2');
+  const guides = botAimGuides(state.boats, { bot_aim_point: true });
+  const labels = guides.filter((g) => g.type === 'label');
+  const texts = labels.flatMap((g) => g.lines.map((l) => l.text));
+  assert.ok(texts.includes('danger zone · D1'), 'oval labelled D1: ' + JSON.stringify(texts));
+  assert.ok(texts.includes('danger zone · D2'), 'meeting circle labelled D2: ' + JSON.stringify(texts));
+  assert.ok(labels.some((g) => g.lines.some((l) => l.text === 'danger zone · D2') && /^botmt\d+_\d+$/.test(g.lines[0].id)), 'D2 badge id botmt<i>_<n>');
+  // The D1 oval outline is drawn fainter than other zones.
+  const faint = guides.filter((g) => g.type === 'guide' && g.opacity === 0.35);
+  assert.ok(faint.length > 0, 'level-1 oval drawn fainter');
 });

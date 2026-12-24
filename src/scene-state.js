@@ -70,7 +70,7 @@
 //          { id, kind, stroke, r | v (local vertices), com? } (moving bodies);
 //          b: the boat id on a boat hull (finish ghost outlines)
 import { lineState, startGuideState } from './start.js';
-import { ZONE_LOOK_S, zoneDanger } from './bot-rules.js';
+import { ZONE_LOOK_S, zoneDanger, DANGER_ROW } from './bot-rules.js';
 import { pathForScene } from './bot-path.js';
 import { courseStatics, courseGuideState } from './course.js';
 import { finishLineState, finishGuideState, finishPlaceState } from './finish.js';
@@ -287,7 +287,7 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       const mts = bot.path && Array.isArray(bot.path.meets) ? bot.path.meets.filter((m) => m.t > 0.05 && m.gap < 8) : [];   // flag: 0 clear, 1 conflict, 2 beyond the activation range (drawn, ignored)
       if (mts.length) {
         const q = (v) => Math.round(v * 10) / 10;
-        s.boats[i].mt = mts.slice(0, 4).map((m) => [q(m.x), q(m.y), q(m.r), q(m.ox), q(m.oy), m.conflict ? 1 : m.far ? 2 : 0]);
+        s.boats[i].mt = mts.slice(0, 4).map((m) => [q(m.x), q(m.y), q(m.r), q(m.ox), q(m.oy), m.conflict ? 1 : m.far ? 2 : 0, Number.isFinite(m.danger) ? m.danger : DANGER_ROW]);
       }
       if (bot.leg) s.boats[i].bl = bot.leg;
     });
