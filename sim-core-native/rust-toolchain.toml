@@ -1,0 +1,6 @@
+# Pinned Rust for sim-core (native sim core plan). Bump deliberately and re-run
+# the golden and wasm parity tests: results must stay bit-identical.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+targets = ["wasm32-unknown-unknown"]

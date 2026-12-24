@@ -11,3 +11,6 @@ ab-bench-results
 sim-core/target
 sim-core/pkg
 public/sim_core.wasm*
+
+# sim-core-native build output (Phase 6 native backend experiment)
+sim-core-native/target

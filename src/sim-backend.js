@@ -4,14 +4,15 @@
 // and Web Workers); a Boltzmann captures the backend that is installed when
 // it is constructed. No DOM and no Node APIs, so the sim modules stay portable.
 
-export const SIM_BACKENDS = ['js', 'wasm', 'wasm-fused', 'wasm-ref'];
+export const SIM_BACKENDS = ['js', 'wasm', 'wasm-fused', 'wasm-ref', 'native', 'native-fused', 'native-ref'];
 
 export function kernelForBackend(name) {
   if (!SIM_BACKENDS.includes(name)) {
     throw new Error(`SIM_BACKEND=${name} is not a backend (known: ${SIM_BACKENDS.join(', ')})`);
   }
   if (name === 'js') return null;
-  return name === 'wasm' ? 'fused' : name.slice('wasm-'.length);
+  if (name === 'wasm' || name === 'native') return 'fused';
+  return name.startsWith('native-') ? name.slice('native-'.length) : name.slice('wasm-'.length);
 }
 
 let current = null;
