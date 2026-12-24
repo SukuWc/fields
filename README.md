@@ -8,7 +8,7 @@
 
 ## Roadmap
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 ### 1. Stabilize
 - [x] Fix scenario 1 crash (out-of-bounds read in `get_field_velocity`): [#2](https://github.com/SukuWc/fields/pull/2)
@@ -157,6 +157,7 @@ Last updated: 2026-12-23
 - [x] Fix: computer player rounding a leeward gate (looped back through the gate, un-passed it and touched a gate mark); src/course-bot.js now aims through a slot inside the chosen gate mark and rounds it before beating away. Scenario 36 reproduces it: [#299](https://github.com/SukuWc/fields/pull/299)
 - [ ] In-game text overlay cleanup: remove all world text overlays by default except boat names; add Preferences checkboxes for Boat names (on by default) and Bot debug overlays (off by default, moved out of Dev TOML), remove the Rule labels checkbox, and add `mark_names` (off by default) to the Dev TOML for course mark, gate, start and finish line labels.
 - [x] Computer player tiered danger zones & room boundaries: assign numeric danger levels to no-go zones (`DANGER_SOFT = 1`, `DANGER_ROW = 2`, `DANGER_MARK = 3`, `DANGER_BOUNDARY = 4`), treat virtual room boundaries (`sim.boundary`) and map walls as highest-danger zones in `bot-rules.js`, `bot-path.js`, and `course-bot.js` so bots refuse lower-danger Rule 10/11 maneuvers that would cross a boundary, display danger levels (`D2`/`D3`/`D4`) on the bot debug overlay, and add Scenario 37.: [#305](https://github.com/SukuWc/fields/pull/305)
+- [x] Fix: bot debug overlay danger zones (and planned paths) frozen in place while a computer player takes a penalty turn; `course-bot.js` now clears them on the steps that return without planning and plans them again once the turn ends.: [#309](https://github.com/SukuWc/fields/pull/309)
 
 ### 4. Core race loop
 - [ ] Course: start line, marks, finish, boundary (partial: [#27](https://github.com/SukuWc/fields/pull/27) adds anchored mark buoy physics and scenario 11; [#28](https://github.com/SukuWc/fields/pull/28) adds anticlockwise triangle course progress, mark rounding, and scenario 12; [#31](https://github.com/SukuWc/fields/pull/31) adds gate marks and windward-leeward scenario 13; [#33](https://github.com/SukuWc/fields/pull/33) adds start line, RRS 26 start sequence, and scenario 14; [#38](https://github.com/SukuWc/fields/pull/38) adds the finish line and scenario 16; [#45](https://github.com/SukuWc/fields/pull/45) adds SailGP-style virtual boundaries, boundary room, crossing penalty, and scenario 19; still open: wider course use of the boundary)
