@@ -529,11 +529,16 @@ export class FlowTracers {
   // the position along the tail (0 = tail end, 1 = head) and an RGBA colour
   // whose alpha is the life fade × speed brightness × longitudinal fade.
   // The renderer expands the ribbon to a constant pixel width in the vertex
-  // shader. Returns the number of tracers with a visible ribbon.
+  // shader. The ribbon quad keeps a constant pixel width (core + AA feather +
+  // halo); the taper towards the tail is in the visible core width
+  // (position.z: 1 at the head → tailCore at the end) and in alpha, so the
+  // quad never gets thinner than ~3.5 CSS px. aAlong.y is the side (-1 / +1)
+  // times the joint miter factor. Returns the number of tracers with a visible
+  // ribbon.
   writeRibbons(position, normal, along, color, {
     minAlpha = 0.35,
     maxAlpha = 0.95,
-    tailWidth = 0.45,
+    tailCore = 0.6,
     slow = [0.70, 0.86, 1.0],
     fast = [0.97, 0.99, 1.0],
   } = {}) {
@@ -604,13 +609,13 @@ export class FlowTracers {
         }
         nx *= miter; ny *= miter;
         const f = k < m ? 1 - rl[kk] / total : 0; // 1 at head → 0 at tail end
-        const w = tailWidth + (1 - tailWidth) * f;
+        const w = tailCore + (1 - tailCore) * f;
         const a = k < m ? a0 * Math.pow(f, 0.85) : 0;
         for (let side = 0; side < 2; side++) {
           const o = base * 2 + k * 2 + side;
           position[o * 3] = rx[kk]; position[o * 3 + 1] = ry[kk]; position[o * 3 + 2] = w;
           normal[o * 2] = nx; normal[o * 2 + 1] = ny;
-          along[o * 2] = f; along[o * 2 + 1] = side === 0 ? -1 : 1;
+          along[o * 2] = f; along[o * 2 + 1] = (side === 0 ? -1 : 1) * miter;
           color[o * 4] = r; color[o * 4 + 1] = g; color[o * 4 + 2] = b; color[o * 4 + 3] = a;
         }
       }

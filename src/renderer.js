@@ -703,9 +703,15 @@ let _ribbonCap = 0, _ribbonPts = 0;
 // Luminous cool-white / pale ice-blue palette over the dark navy-to-black field.
 const TRACER_SLOW_ON_FIELD = [0.70, 0.86, 1.0], TRACER_FAST_ON_FIELD = [0.97, 0.99, 1.0];
 const TRACER_SLOW_RGB = [0.35, 0.68, 1.0], TRACER_FAST_RGB = [0.98, 0.99, 1.0];
-// Ribbon half extent (CSS px) including the soft edge and halo; the bright core
-// is the inner ~45% → ~1.5 CSS px core width.
-const TRACER_RIBBON_HALF_PX = 1.7;
+// Ribbon widths in CSS pixels. The bright core is ~2.4 CSS px wide at the head
+// (tapering to ~60% at the tail end); the quad extends an AA feather (~1.1 px)
+// plus a soft halo (~0.6 px) beyond the core on each side, so the quad is
+// ~5.8 CSS px wide at the head and never thinner (the taper is in the core
+// and alpha, not the quad). The fragment shader anti-aliases in screen pixels.
+const TRACER_CORE_HALF_PX = 1.2;
+const TRACER_AA_PX = 1.1;
+const TRACER_HALO_PX = 0.6;
+const TRACER_RIBBON_HALF_PX = TRACER_CORE_HALF_PX + TRACER_AA_PX + TRACER_HALO_PX;
 // Live settings from the Tracers / Life / Tail inputs (setTracerParams).
 // count null = auto (tracerCountFor the map size and device).
 const _tracerParams = { count: null, lifetime: TRACER_LIFETIME_S, tail: TRACER_TAIL_S };
@@ -743,6 +749,8 @@ function ribbonBuffers(count) {
     uniforms: {
       uWorldPerPx: { value: 0.1 },
       uHalfPx: { value: TRACER_RIBBON_HALF_PX },
+      uCoreHalfPx: { value: TRACER_CORE_HALF_PX },
+      uAaPx: { value: TRACER_AA_PX },
       uHalo: { value: 0.35 },
     },
     vertexShader: `
@@ -752,25 +760,35 @@ function ribbonBuffers(count) {
       uniform float uWorldPerPx;
       uniform float uHalfPx;
       varying vec2 vAlong;
+      varying float vCoreScale;
       varying vec4 vColor;
       void main() {
         vAlong = aAlong;
         vColor = color;
-        // position.z carries the taper factor (1 at the head → tailWidth at the end).
-        float w = uHalfPx * position.z * uWorldPerPx;
-        vec2 p = position.xy + aNormal * aAlong.y * w;
+        // Constant quad width; position.z carries the core taper (1 → tailCore).
+        vCoreScale = position.z;
+        float w = uHalfPx * uWorldPerPx;
+        // aNormal is the unit normal; aAlong.y = side × miter.
+        vec2 n = normalize(aNormal + vec2(1e-6, 0.0));
+        vec2 p = position.xy + n * aAlong.y * w;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 0.005, 1.0);
       }
     `,
     fragmentShader: `
       uniform float uHalo;
+      uniform float uHalfPx;
+      uniform float uCoreHalfPx;
+      uniform float uAaPx;
       varying vec2 vAlong;
+      varying float vCoreScale;
       varying vec4 vColor;
       void main() {
-        float d = abs(vAlong.y);
-        // Crisp core with ~1 px soft edge, then a faint halo out to the ribbon edge.
-        float core = 1.0 - smoothstep(0.36, 0.60, d);
-        float halo = (1.0 - smoothstep(0.45, 1.0, d)) * uHalo;
+        // Distance from the centre line in CSS pixels (aAlong.y = side × miter).
+        float distPx = abs(vAlong.y) * uHalfPx;
+        float coreHalf = uCoreHalfPx * vCoreScale;
+        // Analytic AA: ~1 px feather outside the core edge, at every angle.
+        float core = 1.0 - smoothstep(coreHalf - 0.25, coreHalf + uAaPx, distPx);
+        float halo = (1.0 - smoothstep(coreHalf, uHalfPx, distPx)) * uHalo;
         float aCore = vColor.a * core;
         float aHalo = vColor.a * halo * (1.0 - core);
         vec3 haloCol = vec3(0.03, 0.07, 0.18);

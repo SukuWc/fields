@@ -184,3 +184,30 @@ test('renderer draws the tracers as screen-space-width ribbon geometry, no trail
   assert.doesNotMatch(src, /_trailRT/);
   assert.doesNotMatch(src, /new THREE\.LineSegments\(geo, mat\)/);
 });
+test('ribbons are anti-aliased in screen pixels with a ~2.4 CSS px core and a quad that never thins out', async () => {
+  const src = readFileSync(new URL('../src/renderer.js', import.meta.url), 'utf8');
+  const num = (name) => Number(src.match(new RegExp('const ' + name + ' = ([0-9.]+);'))[1]);
+  const core = num('TRACER_CORE_HALF_PX'), aa = num('TRACER_AA_PX'), halo = num('TRACER_HALO_PX');
+  assert.ok(core * 2 >= 2.2 && core * 2 <= 2.5, 'core width ' + core * 2);
+  assert.ok(aa >= 1, 'AA feather ' + aa);
+  assert.ok((core + aa + halo) * 2 >= 5, 'quad width at head');
+  // CSS pixels: world units per CSS pixel from the canvas CSS height.
+  assert.match(src, /renderer\.domElement\.clientHeight/);
+  // Distance across the ribbon in CSS pixels drives the edge smoothstep.
+  assert.match(src, /float distPx = abs\(vAlong\.y\) \* uHalfPx;/);
+  assert.match(src, /smoothstep\(coreHalf - 0\.25, coreHalf \+ uAaPx, distPx\)/);
+  // Quad width is constant; the taper lives in the core scale.
+  assert.match(src, /float w = uHalfPx \* uWorldPerPx;/);
+  const { FlowTracers, mulberry32 } = await import('../src/flow-tracers.js');
+  const nx = 51, ny = 101, v = [];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) v.push(0, -5);
+  const t = new FlowTracers({ count: 100, rng: mulberry32(2) });
+  t.setGrid({ x0: -50, y0: -100, cell: 2, nx, ny, v });
+  for (let k = 0; k < 60; k++) t.step(1 / 30);
+  const P = t.ribbonPointsMax(), V = t.count * P * 2;
+  const pos = new Float32Array(V * 3), nor = new Float32Array(V * 2), along = new Float32Array(V * 2), col = new Float32Array(V * 4);
+  t.writeRibbons(pos, nor, along, col);
+  let minScale = Infinity;
+  for (let o = 0; o < V; o++) if (col[o * 4 + 3] > 0) minScale = Math.min(minScale, pos[o * 3 + 2]);
+  assert.ok(minScale >= 0.5, 'core taper stays >= 0.5 (' + minScale + ')');
+});
