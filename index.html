@@ -1562,6 +1562,25 @@
       .bp-touch #instrument_panel #boat_name { min-height: var(--sz-tap); font-size: 16px; }
       .bp-phone #instrument_panel .pm-hint { display: none; }
       .bp-phone #instrument_panel #boat_name { max-width: none; }
+      /* Player menu on phones: the panel has the fixed readout height
+         (--ph-h, 162 px) and overflow: hidden. Joining adds the "Add second
+         player" row, which pushed the Bots / Add bot row below the panel
+         (off screen in portrait). While the Player menu is open the panel
+         grows with its content instead (instrument-panel.js publishes the
+         grown height as --ph-h so the touch controls stay above it); past
+         the max height the menu scrolls inside the panel. */
+      .bp-phone:not(.bp-phone-landscape) #instrument_panel[data-mode="player"] {
+        height: auto; min-height: calc(162px + env(safe-area-inset-bottom));
+        max-height: calc(100dvh - 64px - env(safe-area-inset-top));
+      }
+      .bp-phone-landscape body.touch-on.tc-overlay #instrument_panel[data-mode="player"],
+      .bp-phone-landscape #instrument_panel[data-mode="player"] {
+        height: auto; min-height: 162px;
+        max-height: calc(100dvh - 16px - env(safe-area-inset-bottom));
+      }
+      .bp-phone #instrument_panel[data-mode="player"] { display: flex; flex-direction: column; }
+      .bp-phone #instrument_panel[data-mode="player"] .instr-head { flex: none; }
+      .bp-phone #instrument_panel[data-mode="player"] .instr-player { flex: 0 1 auto; min-height: 0; max-height: none; overflow-y: auto; }
       .bp-phone #instrument_panel .instr-player .sz-btn { padding: 0 10px; }
       /* One row on a phone: the status line truncates beside the buttons. */
       .bp-phone #instrument_panel:not(.spectating) .pm-status { flex: 1 1 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1712,7 +1731,7 @@
 
     </style>
   
-    <script type="module" crossorigin src="/fields/assets/index-DefJm_zo.js"></script>
+    <script type="module" crossorigin src="/fields/assets/index-B79ExKm1.js"></script>
   </head>
   <body>
 
