@@ -226,3 +226,53 @@ test('rule13Filter never postpones a boundary-avoiding tack (danger 4) for a low
   const out = bot0.rule13Filter(b0, me, [blocker], 1, 90, -50);
   assert.equal(out, -50, 'boundary-avoiding tack onto starboard (-50) is not postponed');
 });
+
+// Bot debug overlay during a penalty turn: step() returns early while she takes
+// the 360° turn, so the last planned zones / paths must not stay frozen in
+// place; they come back on the first planning step after the turn.
+test('bot danger zones and planned paths are cleared while a bot takes a penalty turn, and return after it', async () => {
+  const { chargePendingPenalty } = await import('../src/rules.js');
+  const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
+  core.command({ type: 'devMode', on: true });
+  core.command({ type: 'restart', scenario: 32 });
+  const sim = core.sim;
+  let state = null;
+  const tick = () => { state = core.tick({ dt: DT, held: [], present: true }).state; };
+  for (let i = 0; i < 60; i++) tick();
+  const bot = sim.raceBots[0], b = sim.players[0];
+
+  // Before: zones planned, scene emits zn / bz and the planned path.
+  assert.ok(bot.zones.length > 0, 'zones planned before the penalty');
+  assert.ok(bot.path, 'path planned before the penalty');
+  assert.ok(state.boats[0].zn && state.boats[0].zn.length >= 1, 'zn emitted before the penalty');
+  assert.ok(state.boats[0].bz && state.boats[0].bz.length >= 1, 'bz emitted before the penalty');
+  assert.ok(state.boats[0].pth, 'pth emitted before the penalty');
+
+  chargePendingPenalty(b, { time: sim.rulesTime });
+  tick();
+  assert.equal(!!b.penalty_turn, true, 'bot entered the penalty turn');
+  let turnSteps = 0;
+  while (b.penalty_turn && turnSteps < 30 * 30) {
+    assert.deepEqual(bot.zones, [], `zones cleared during the penalty turn (step ${turnSteps})`);
+    assert.equal(bot.path, null, `path cleared during the penalty turn (step ${turnSteps})`);
+    assert.equal(bot.pathTack, null, `tack path cleared during the penalty turn (step ${turnSteps})`);
+    const sb = state.boats[0];
+    assert.equal(sb.zn, undefined, 'no frozen zn during the penalty turn');
+    assert.equal(sb.bz, undefined, 'no frozen bz during the penalty turn');
+    assert.equal(sb.pth, undefined, 'no frozen pth during the penalty turn');
+    assert.equal(sb.ptk, undefined, 'no frozen ptk during the penalty turn');
+    assert.equal(sb.mt, undefined, 'no frozen mt during the penalty turn');
+    tick();
+    turnSteps++;
+  }
+  assert.ok(turnSteps > 30, `penalty turn lasted ${turnSteps} steps`);
+  assert.equal(!!b.penalty_turn, false, 'penalty turn ended');
+
+  // After: the step that ends the turn plans again.
+  assert.ok(bot.zones.length > 0, 'zones populated again once the penalty turn ended');
+  assert.ok(bot.path, 'path planned again once the penalty turn ended');
+  assert.ok(state.boats[0].zn && state.boats[0].zn.length >= 1, 'zn emitted again after the penalty turn');
+  assert.ok(state.boats[0].bz && state.boats[0].bz.length >= 1, 'bz emitted again after the penalty turn');
+  assert.equal(bot.heldPaths, null, 'held paths restored');
+  assert.equal(bot.stopped, false, 'bot still sailing');
+});
