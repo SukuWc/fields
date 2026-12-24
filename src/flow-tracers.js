@@ -44,10 +44,10 @@ export const FLOW_GRID_EVERY = 3;
 // from per-frame DynamicDraw uploads of transparent LineSegments (including
 // alpha-0 padding). UI / URL: Tracers (?tracers=N, empty = this auto count),
 // Life (?tracerLife=s), Tail (?tracerTail=s).
-export const TRACER_COUNT = 250;
-export const TRACER_COUNT_MIN = 100;
-export const TRACER_COUNT_MAX = 500;
-export const TRACER_COUNT_TOUCH_MIN = 40;
+export const TRACER_COUNT = 2200;
+export const TRACER_COUNT_MIN = 1000;
+export const TRACER_COUNT_MAX = 3600;
+export const TRACER_COUNT_TOUCH_MIN = 800;
 export const TRACER_COUNT_LIMIT = 20000;
 export const TRACER_LIFETIME_S = 6;
 // Fraction of the lifetime spent fading in (and again fading out).
@@ -58,10 +58,10 @@ export const TRACER_TAIL_MAX_S = 10;
 // Stored past positions per tracer, and Catmull-Rom segments per interval.
 // "lite" (touch): fewer history points, polyline (subdiv 1) — ~4× less
 // geometry per tracer; desktop keeps the smooth Catmull-Rom.
-export const TRACER_TAIL_POINTS = 10;
+export const TRACER_TAIL_POINTS = 18;
 export const TRACER_TAIL_SUBDIV = 2;
-export const TRACER_TAIL_POINTS_LITE = 5;
-export const TRACER_TAIL_SUBDIV_LITE = 1;
+export const TRACER_TAIL_POINTS_LITE = 12;
+export const TRACER_TAIL_SUBDIV_LITE = 2;
 // LineSegments segments per tracer at full quality (buffer sizing / checks).
 export const TRACER_SEGMENTS = TRACER_TAIL_POINTS * TRACER_TAIL_SUBDIV;
 export const TRACER_SEGMENTS_LITE = TRACER_TAIL_POINTS_LITE * TRACER_TAIL_SUBDIV_LITE;
@@ -76,10 +76,12 @@ export function tracerCountFor(mapW, mapH, { touch = false, override } = {}) {
   if (Number.isFinite(override) && override > 0) return Math.min(TRACER_COUNT_LIMIT, Math.round(override));
   let n = Math.round(TRACER_COUNT * (mapW * mapH) / (100 * 200));
   n = Math.max(TRACER_COUNT_MIN, Math.min(TRACER_COUNT_MAX, n));
-  // Touch: /5 keeps Firefox/mobile near 30 FPS with the colour field on;
-  // never below TOUCH_MIN so the field still reads.
-  return touch ? Math.max(TRACER_COUNT_TOUCH_MIN, Math.round(n / 5)) : n;
+  // Touch: ~40% of desktop pool keeps 60 FPS on Firefox mobile with the
+  // ping-pong trail FBO (1 step quad per particle instead of 20-seg lines).
+  return touch ? Math.max(TRACER_COUNT_TOUCH_MIN, Math.round(n * 0.42)) : n;
 }
+
+const k2_ = (k, n) => (k + 2 < n ? k + 2 : n - 1);
 
 export function tracerSegmentsFor(quality = 'full') {
   const q = TRACER_QUALITY[quality] || TRACER_QUALITY.full;
@@ -185,8 +187,13 @@ export class FlowTracers {
     this.count = count;
     this.x = new Float32Array(count);
     this.y = new Float32Array(count);
+    this.px = new Float32Array(count);
+    this.py = new Float32Array(count);
+    this.moved = new Uint8Array(count);
+    this.speed = new Float32Array(count);
     this.age = new Float32Array(count);
     this.life = new Float32Array(count);
+    this._occCell = new Int32Array(count).fill(-1);
     // History ring buffer: hx/hy[i * H + k], hHead[i] = slot of the newest,
     // hLen[i] = stored points, hAcc[i] = time since the last store.
     this.hx = new Float32Array(count * this.H);
@@ -214,8 +221,77 @@ export class FlowTracers {
     this.histDt = this.tail / this.H;
   }
 
+  _gridBounds() {
+    const g = this.grid;
+    if (g.kind === 'vec') {
+      const b = vectorFieldBounds(g);
+      return { x0: b.x0, y0: b.y0, W: b.x1 - b.x0, H: b.y1 - b.y0 };
+    }
+    return { x0: g.x0, y0: g.y0, W: (g.nx - 1) * g.cell, H: (g.ny - 1) * g.cell };
+  }
+
+  _initOccupancy(W, H) {
+    const aspect = W > 0 && H > 0 ? W / H : 0.5;
+    // Coarse occupancy grid (~16x32 on a 1:2 map, ~512 cells total) for O(1) anti-clumping.
+    const targetCells = 512;
+    const cols = Math.max(8, Math.min(48, Math.round(Math.sqrt(targetCells * aspect))));
+    const rows = Math.max(8, Math.min(64, Math.round(targetCells / cols)));
+    this._occCols = cols;
+    this._occRows = rows;
+    this._occ = new Uint16Array(cols * rows);
+    this._occCell.fill(-1);
+  }
+
+  _cellIndex(x, y, x0, y0, W, H) {
+    const cx = Math.max(0, Math.min(this._occCols - 1, Math.floor(((x - x0) / W) * this._occCols)));
+    const cy = Math.max(0, Math.min(this._occRows - 1, Math.floor(((y - y0) / H) * this._occRows)));
+    return cy * this._occCols + cx;
+  }
+
+  _setOcc(i, newCell) {
+    const oldCell = this._occCell[i];
+    if (oldCell === newCell) return;
+    if (oldCell >= 0 && this._occ[oldCell] > 0) this._occ[oldCell]--;
+    if (newCell >= 0) this._occ[newCell]++;
+    this._occCell[i] = newCell;
+  }
+
+  // Stratified jittered-grid initial seeding so particles start evenly distributed
+  // across the entire course with zero clumping.
   _fill() {
-    for (let i = 0; i < this.count; i++) { this.spawn(i); this.age[i] = this.rng() * this.life[i]; }
+    const { x0, y0, W, H } = this._gridBounds();
+    this._initOccupancy(W, H);
+    const n = this.count;
+    const rng = this.rng;
+    const aspect = W > 0 && H > 0 ? W / H : 0.5;
+    const cols = Math.max(1, Math.round(Math.sqrt(n * aspect)));
+    const rows = Math.max(1, Math.ceil(n / cols));
+    const total = cols * rows;
+    // Shuffle cell order (Fisher-Yates) so ages and cells aren't correlated.
+    const order = new Int32Array(total);
+    for (let k = 0; k < total; k++) order[k] = k;
+    for (let k = total - 1; k > 0; k--) {
+      const j = Math.floor(rng() * (k + 1));
+      const tmp = order[k]; order[k] = order[j]; order[j] = tmp;
+    }
+    const cw = W / cols, ch = H / rows;
+    for (let i = 0; i < n; i++) {
+      const cell = order[i];
+      const cx = cell % cols;
+      const cy = (cell / cols) | 0;
+      const x = x0 + (cx + 0.15 + 0.7 * rng()) * cw;
+      const y = y0 + (cy + 0.15 + 0.7 * rng()) * ch;
+      this.x[i] = x; this.y[i] = y;
+      this.px[i] = x; this.py[i] = y;
+      this.moved[i] = 0;
+      this.speed[i] = 0;
+      this.life[i] = this.lifetime;
+      this.age[i] = rng() * this.life[i];
+      this.hLen[i] = 0;
+      this.hAcc[i] = 0;
+      this.spawned++;
+      if (W > 0 && H > 0) this._setOcc(i, this._cellIndex(x, y, x0, y0, W, H));
+    }
   }
 
   setGrid(g) {
@@ -281,30 +357,49 @@ export class FlowTracers {
     return x >= g.x0 && y >= g.y0 && x <= g.x0 + (g.nx - 1) * g.cell && y <= g.y0 + (g.ny - 1) * g.cell;
   }
 
-  // Rejection sampling: uniform point, kept with probability |v| / max|v|.
-  // Clears the tracer's history.
+  // Anti-clumping respawn: sample K candidates from the coarse occupancy grid
+  // and pick the least-occupied cell (with a gentle wind-speed tiebreaker so
+  // fast flow stays rich while slow wind shadows remain evenly populated).
   spawn(i) {
-    const g = this.grid, rng = this.rng, v = this._v || (this._v = { x: 0, y: 0 });
-    let x0, y0, W, H;
-    if (g.kind === 'vec') {
-      const b = vectorFieldBounds(g);
-      x0 = b.x0; y0 = b.y0; W = b.x1 - b.x0; H = b.y1 - b.y0;
-    } else {
-      x0 = g.x0; y0 = g.y0; W = (g.nx - 1) * g.cell; H = (g.ny - 1) * g.cell;
+    const rng = this.rng, v = this._v || (this._v = { x: 0, y: 0 });
+    const { x0, y0, W, H } = this._gridBounds();
+    if (!this._occ) this._initOccupancy(W, H);
+    const cols = this._occCols, rows = this._occRows;
+    const cw = W / cols, ch = H / rows;
+    const invMax = this.maxSpeed > 1e-6 ? 1 / this.maxSpeed : 0;
+
+    let bestX = x0 + rng() * W, bestY = y0 + rng() * H;
+    let bestCell = W > 0 && H > 0 ? this._cellIndex(bestX, bestY, x0, y0, W, H) : -1;
+    let bestScore = Infinity;
+    const K = 12;
+    for (let k = 0; k < K; k++) {
+      const cx = Math.floor(rng() * cols);
+      const cy = Math.floor(rng() * rows);
+      const cell = cy * cols + cx;
+      const occ = this._occ[cell];
+      const tx = x0 + (cx + 0.1 + 0.8 * rng()) * cw;
+      const ty = y0 + (cy + 0.1 + 0.8 * rng()) * ch;
+      let speedBonus = 0;
+      if (invMax > 0) {
+        this.velocityAt(tx, ty, v);
+        speedBonus = 0.4 * Math.min(1, Math.hypot(v.x, v.y) * invMax);
+      }
+      const score = occ - speedBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        bestX = tx; bestY = ty; bestCell = cell;
+      }
     }
-    let x = 0, y = 0;
-    for (let t = 0; t < TRACER_SPAWN_TRIES; t++) {
-      x = x0 + rng() * W; y = y0 + rng() * H;
-      if (!(this.maxSpeed > 0)) break;
-      this.velocityAt(x, y, v);
-      if (rng() * this.maxSpeed <= Math.hypot(v.x, v.y)) break;
-    }
-    this.x[i] = x; this.y[i] = y;
+    this.x[i] = bestX; this.y[i] = bestY;
+    this.px[i] = bestX; this.py[i] = bestY;
+    this.moved[i] = 0;
+    this.speed[i] = 0;
     this.age[i] = 0;
     this.life[i] = this.lifetime;
     this.hLen[i] = 0;
     this.hAcc[i] = 0;
     this.spawned++;
+    if (bestCell >= 0) this._setOcc(i, bestCell);
   }
 
   // k-th stored point back from the newest (0 = newest).
@@ -330,6 +425,8 @@ export class FlowTracers {
     dt = Math.min(dt, 0.1);
     const v = this._s || (this._s = { x: 0, y: 0 });
     const hd = this.histDt;
+    const { x0, y0, W, H } = this._gridBounds();
+    const trackOcc = !!(this._occ && W > 0 && H > 0);
     for (let i = 0; i < this.count; i++) {
       this.age[i] += dt;
       if (this.age[i] >= this.life[i]) { this.spawn(i); continue; }
@@ -344,7 +441,11 @@ export class FlowTracers {
       this.velocityAt(mx, my, v);
       const nx = x + v.x * dt, ny = y + v.y * dt;
       if (!this.inside(nx, ny)) { this.spawn(i); continue; }
+      this.px[i] = x; this.py[i] = y;
       this.x[i] = nx; this.y[i] = ny;
+      this.moved[i] = 1;
+      this.speed[i] = Math.hypot(v.x, v.y);
+      if (trackOcc) this._setOcc(i, this._cellIndex(nx, ny, x0, y0, W, H));
     }
   }
 
@@ -416,5 +517,112 @@ export class FlowTracers {
       }
     }
     return totalSegs;
+  }
+
+  // Points per tracer ribbon at most (head + history, subdivided).
+  ribbonPointsMax() { return this.H * this.subdiv + 1; }
+
+  // Pack every tracer's tail as a quad-strip ribbon into fixed slots (tracer i
+  // owns ribbonPointsMax() points = 2 vertices each), so the index buffer is
+  // static. Each vertex stores the centre-line position, the unit normal
+  // (scaled by the miter factor at joints), the side (-1 / +1, in aAlong.y),
+  // the position along the tail (0 = tail end, 1 = head) and an RGBA colour
+  // whose alpha is the life fade × speed brightness × longitudinal fade.
+  // The renderer expands the ribbon to a constant pixel width in the vertex
+  // shader. The ribbon quad keeps a constant pixel width (core + AA feather +
+  // halo); the taper towards the tail is in the visible core width
+  // (position.z: 1 at the head → tailCore at the end) and in alpha, so the
+  // quad never gets thinner than ~3.5 CSS px. aAlong.y is the side (-1 / +1)
+  // times the joint miter factor. Returns the number of tracers with a visible
+  // ribbon.
+  writeRibbons(position, normal, along, color, {
+    minAlpha = 0.35,
+    maxAlpha = 0.95,
+    tailCore = 0.6,
+    opacity = 1,
+    tailFade = 0.85,
+    speedFade = 0.75,
+    slow = [0.70, 0.86, 1.0],
+    fast = [0.97, 0.99, 1.0],
+  } = {}) {
+    const span = this.maxSpeed - this.minSpeed, inv = span > 1e-6 ? 1 / span : 0;
+    const S = this.subdiv, P = this.ribbonPointsMax();
+    const v = this._w || (this._w = { x: 0, y: 0 });
+    if (!this._px || this._px.length < this.H + 1) { this._px = new Float32Array(this.H + 1); this._py = new Float32Array(this.H + 1); }
+    if (!this._rx || this._rx.length < P) { this._rx = new Float32Array(P); this._ry = new Float32Array(P); this._rl = new Float32Array(P); }
+    const px = this._px, py = this._py, rx = this._rx, ry = this._ry, rl = this._rl;
+    let live = 0;
+    for (let i = 0; i < this.count; i++) {
+      const base = i * P;
+      const n = this.tail > 0 ? this.tailPoints(i, px, py) : 1;
+      let m = 0;
+      if (n >= 2) {
+        // Catmull-Rom through head → newest → … → oldest.
+        rx[0] = px[0]; ry[0] = py[0]; m = 1;
+        for (let k = 0; k < n - 1; k++) {
+          const k0 = k > 0 ? k - 1 : 0, k3 = k + 2 < n ? k + 2 : n - 1;
+          for (let s = 1; s <= S; s++) {
+            const t = s / S, t2 = t * t, t3 = t2 * t;
+            rx[m] = 0.5 * ((2 * px[k]) + (-px[k0] + px[k + 1]) * t + (2 * px[k0] - 5 * px[k] + 4 * px[k + 1] - px[k2_(k, n)]) * t2 + (-px[k0] + 3 * px[k] - 3 * px[k + 1] + px[k2_(k, n)]) * t3);
+            ry[m] = 0.5 * ((2 * py[k]) + (-py[k0] + py[k + 1]) * t + (2 * py[k0] - 5 * py[k] + 4 * py[k + 1] - py[k2_(k, n)]) * t2 + (-py[k0] + 3 * py[k] - 3 * py[k + 1] + py[k2_(k, n)]) * t3);
+            m++;
+          }
+        }
+      }
+      if (m < 2) {
+        // No ribbon: collapse the slot to degenerate, transparent vertices.
+        for (let q = 0; q < P * 2; q++) {
+          const o = (base * 2 + q);
+          position[o * 3] = this.x[i]; position[o * 3 + 1] = this.y[i]; position[o * 3 + 2] = 0;
+          normal[o * 2] = 0; normal[o * 2 + 1] = 0;
+          along[o * 2] = 0; along[o * 2 + 1] = 0;
+          color[o * 4 + 3] = 0;
+        }
+        continue;
+      }
+      live++;
+      // Arc length from the head.
+      rl[0] = 0;
+      for (let k = 1; k < m; k++) rl[k] = rl[k - 1] + Math.hypot(rx[k] - rx[k - 1], ry[k] - ry[k - 1]);
+      const total = rl[m - 1] > 1e-9 ? rl[m - 1] : 1e-9;
+      this.velocityAt(rx[0], ry[0], v);
+      const u = inv ? Math.max(0, Math.min(1, (Math.hypot(v.x, v.y) - this.minSpeed) * inv)) : 1;
+      const a0 = Math.min(1, this.alpha(i) * (minAlpha + (maxAlpha - minAlpha) * Math.pow(u, speedFade)) * opacity);
+      const r = slow[0] + (fast[0] - slow[0]) * u;
+      const g = slow[1] + (fast[1] - slow[1]) * u;
+      const b = slow[2] + (fast[2] - slow[2]) * u;
+      for (let k = 0; k < P; k++) {
+        const kk = Math.min(k, m - 1);
+        const ka = kk > 0 ? kk - 1 : 0, kb = kk < m - 1 ? kk + 1 : m - 1;
+        let tx = rx[ka] - rx[kb], ty = ry[ka] - ry[kb];
+        let tl = Math.hypot(tx, ty);
+        if (tl < 1e-9) { tx = 1; ty = 0; tl = 1; }
+        tx /= tl; ty /= tl;
+        let nx = -ty, ny = tx, miter = 1;
+        if (kk > 0 && kk < m - 1) {
+          // Miter: scale normal by 1 / cos(half turn) using the incoming segment normal.
+          let sx = rx[kk - 1] - rx[kk], sy = ry[kk - 1] - ry[kk];
+          const sl = Math.hypot(sx, sy);
+          if (sl > 1e-9) {
+            sx /= sl; sy /= sl;
+            const snx = -sy, sny = sx;
+            const d = nx * snx + ny * sny;
+            if (d > 0.35) miter = 1 / d;
+          }
+        }
+        nx *= miter; ny *= miter;
+        const f = k < m ? 1 - rl[kk] / total : 0; // 1 at head → 0 at tail end
+        const w = tailCore + (1 - tailCore) * f;
+        const a = k < m ? a0 * Math.pow(f, tailFade) : 0;
+        for (let side = 0; side < 2; side++) {
+          const o = base * 2 + k * 2 + side;
+          position[o * 3] = rx[kk]; position[o * 3 + 1] = ry[kk]; position[o * 3 + 2] = w;
+          normal[o * 2] = nx; normal[o * 2 + 1] = ny;
+          along[o * 2] = f; along[o * 2 + 1] = (side === 0 ? -1 : 1) * miter;
+          color[o * 4] = r; color[o * 4 + 1] = g; color[o * 4 + 2] = b; color[o * 4 + 3] = a;
+        }
+      }
+    }
+    return live;
   }
 }

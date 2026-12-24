@@ -232,7 +232,7 @@ export function installDevPrefs(doc, { host, applyLocal, storage, replay = false
 export function applyDevEffects(effects, { view, host, setTracerParams, setBoatTrailsOn, setTrailParams, setGhostParams, setPerfOverlayOn, setPanelLayout } = {}) {
   if (!effects) return;
   if (setPanelLayout && effects.panelLayout) setPanelLayout(effects.panelLayout);
-  if (setTracerParams) setTracerParams({ count: effects.tracerCount, lifetime: effects.tracerLife, tail: effects.tracerTail });
+  if (setTracerParams) setTracerParams({ count: effects.tracerCount, lifetime: effects.tracerLife, tail: effects.tracerTail, style: effects });
   if (setBoatTrailsOn) setBoatTrailsOn(effects.boatTrails);
   if (setTrailParams) setTrailParams({ interval: effects.trailInterval, duration: effects.trailDuration, size: effects.trailSize });
   if (setGhostParams) setGhostParams({ on: effects.ghost, ahead: effects.ghostAhead });
