@@ -252,6 +252,7 @@ function labelSignature(lines) {
     if (i) sig += '|';
     sig += (line.role || '') + ':' + (line.id || '') + ':' + line.text;
     if (line.place !== undefined) sig += ':p' + line.place;
+    if (line.pen !== undefined) sig += ':n' + line.pen;
   }
   return sig;
 }
@@ -334,6 +335,30 @@ function paintPlaceChip(ctx, place, x, y) {
   return w;
 }
 
+// Pending penalty count inside a name badge (scene-build.js line.pen): a red
+// disc with the count, after the name. Same shape as the finish place chip.
+function penChipText(pen) { return String(pen); }
+function penChipWidth(ctx, pen) {
+  ctx.font = '800 11px "Albert Sans", system-ui, sans-serif';
+  return Math.max(14, Math.ceil(ctx.measureText(penChipText(pen)).width + 7));
+}
+function paintPenChip(ctx, pen, x, y) {
+  const w = penChipWidth(ctx, pen), h = 14, r = 7;
+  roundedRect(ctx, x, y - h / 2, w, h, r);
+  ctx.fillStyle = 'rgba(214, 32, 32, 0.98)';
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#ffd0cc';
+  ctx.stroke();
+  ctx.font = '800 11px "Albert Sans", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(penChipText(pen), x + w / 2, y + 0.5);
+  ctx.textAlign = 'left';
+  return w;
+}
+
 function paintLabelTexture(lines) {
   const role0 = lines.length === 1 ? lines[0].role : '';
   if (MEDAL_COLORS[role0]) return paintMedalTexture(lines[0]);
@@ -359,7 +384,8 @@ function paintLabelTexture(lines) {
   measure.font = font;
   // A finish place (name badge, line.place) sits before the text.
   const PLACE_GAP = 4;
-  const chipW = (line) => (line.place !== undefined ? placeChipWidth(measure, line.place) + PLACE_GAP : 0);
+  const chipW = (line) => (line.place !== undefined ? placeChipWidth(measure, line.place) + PLACE_GAP : 0)
+    + (line.pen !== undefined ? penChipWidth(measure, line.pen) + PLACE_GAP : 0);
   let maxW = 0;
   for (let i = 0; i < lines.length; i++) {
     const cw = chipW(lines[i]);
@@ -443,6 +469,13 @@ function paintLabelTexture(lines) {
       ctx.fillStyle = style;
     }
     ctx.fillText(line.text, tx, y);
+    if (line.pen !== undefined) {
+      const style = ctx.fillStyle;
+      ctx.font = font;
+      const endX = tx + ctx.measureText(line.text).width + PLACE_GAP;
+      paintPenChip(ctx, line.pen, endX, y);
+      ctx.fillStyle = style;
+    }
     if (inhibited) {
       const textW = ctx.measureText(line.text).width;
       ctx.strokeStyle = '#f2f4f8';
