@@ -28,9 +28,9 @@ import { capsuleOutside, zoneCapsule, zoneDanger, meetingDanger, DEFAULT_MIN_DAN
 
 const DEG = 180 / Math.PI;
 
-export const PATH_TACK_COST_M = 15;      // a tack costs about this much distance (≈ 5 s at 2.7 m/s)
-export const PATH_TACK_HYST_M = 5;       // tack only if the tacked path is this much shorter once she follows a wrap (a duck)
-export const PATH_TACK_HYST0_M = 1;      // ... and this much otherwise (a decision between a duck and a tack is near a tie)
+export const PATH_TACK_COST_M = 10;      // a tack costs this much distance (overlay: "200m + 2*10m")
+export const PATH_TACK_HYST_M = 8;       // tack only if the tacked path is this much shorter once she follows a wrap (a duck; 8 m since the tack cost dropped to 10 m, so the ducks in situations 31/34 hold)
+export const PATH_TACK_HYST0_M = 5;      // ... and this much otherwise (solo beat: no flip on a tiny wind / aim wiggle)
 export const PATH_CLEAR_M = 0.5;         // the wrap hugs a zone at this clearance
 export const PATH_ACTIVE_M = 22;         // a meeting bends the path only within this far along it (further ones are drawn, ignored)
 export const PATH_ACTIVE_HYST_M = 3;     // ... and stays active up to this much further (no flicker at the threshold)

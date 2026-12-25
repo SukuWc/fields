@@ -1,3 +1,4 @@
+import { PATH_TACK_COST_M } from './bot-path.js';
 // Client side of the scene: builds everything the renderer draws (guide
 // segments, labels, body outlines) from the compact state and statics the
 // host sends (scene-state.js). The same code runs in every host mode
@@ -183,6 +184,15 @@ function dashedPolyline(out, pts, color, opacity, dashM, gapM) {
   }
 }
 
+// Path length label: "200m", or "200m + 2*10m" when the path needs tacks
+// (raw sailed length + tacks x PATH_TACK_COST_M). Older states without the
+// raw length keep the effective length, "212 m".
+function pathLabel(prefix, len, tacks, raw) {
+  if (!raw) return prefix + Math.round(len) + ' m';
+  const n = Number.isFinite(tacks) ? tacks : 0;
+  return prefix + Math.round(len) + 'm' + (n > 0 ? ` + ${n}*${PATH_TACK_COST_M}m` : '');
+}
+
 export function botAimGuides(boats, view) {
   const out = [];
   if (!view || !view.bot_aim_point) return out;
@@ -277,7 +287,7 @@ export function botAimGuides(boats, view) {
     // Planned paths: the one she follows solid, the one after tacking now
     // fainter and dashed, each with its effective length above its first leg.
     // (No line from the boat to the aim: the path is the line.)
-    const drawPath = (pts, len, tack) => {
+    const drawPath = (pts, len, tack, raw, tacks) => {
       if (!Array.isArray(pts) || pts.length < 2) return;
       const ok = pts.every((q) => Array.isArray(q) && Number.isFinite(q[0]) && Number.isFinite(q[1]));
       if (!ok) return;
@@ -288,13 +298,13 @@ export function botAimGuides(boats, view) {
         let k = 0;
         while (k + 2 < pts.length && Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]) < 6) k++;
         const mx = (pts[k][0] + pts[k + 1][0]) / 2, my = (pts[k][1] + pts[k + 1][1]) / 2;
-        out.push({ type: 'label', badge: true, x: mx, y: my + (tack ? 4.2 : 2.4), lines: [{ text: (tack ? 'tack: ' : '') + Math.round(len) + ' m', role: tack ? 'turn' : 'markno', id: (tack ? 'botptk' : 'botpth') + i }] });
+        out.push({ type: 'label', badge: true, x: mx, y: my + (tack ? 4.2 : 2.4), lines: [{ text: pathLabel(tack ? 'tack: ' : '', Number.isFinite(raw) ? raw : len, tacks, Number.isFinite(raw)), role: tack ? 'turn' : 'markno', id: (tack ? 'botptk' : 'botpth') + i }] });
       }
     };
-    drawPath(b.pth, b.pl, false);
+    drawPath(b.pth, b.pl, false, b.plr, b.pt);
     // The path after tacking now only while it is within 20% of the current one (less clutter).
-    if (Number.isFinite(b.pl) && Number.isFinite(b.ptl) && b.ptl <= b.pl * 1.2) drawPath(b.ptk, b.ptl, true);
-    else if (!Number.isFinite(b.pl)) drawPath(b.ptk, b.ptl, true);
+    if (Number.isFinite(b.pl) && Number.isFinite(b.ptl) && b.ptl <= b.pl * 1.2) drawPath(b.ptk, b.ptl, true, b.ptlr, b.ptt);
+    else if (!Number.isFinite(b.pl)) drawPath(b.ptk, b.ptl, true, b.ptlr, b.ptt);
   });
   return out;
 }

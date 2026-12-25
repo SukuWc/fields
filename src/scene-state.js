@@ -275,9 +275,15 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       if (bot.path && bot.path.pts && bot.path.pts.length > 1) {
         s.boats[i].pth = pathForScene(bot.path.pts);
         s.boats[i].pl = Math.round(bot.path.eff);
+        // plr / pt the sailed length and tack count (label "200m + 2*10m");
+        // ptlr / ptt the same for the post-tack path.
+        s.boats[i].plr = Math.round(bot.path.length);
+        s.boats[i].pt = bot.path.tacks || 0;
         if (bot.pathTack && bot.pathTack.pts && bot.pathTack.pts.length > 1) {
           s.boats[i].ptk = pathForScene(bot.pathTack.pts);
           s.boats[i].ptl = Math.round(bot.pathTack.eff);
+          s.boats[i].ptlr = Math.round(bot.pathTack.length);
+          s.boats[i].ptt = bot.pathTack.tacks || 0;
         }
       }
       // Meeting circles (bot-path.js meetings, the planner's own check): mt
