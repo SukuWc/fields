@@ -7,7 +7,8 @@
 // seriesRange). chartHoverAt: the sample under the pointer for the hover
 // crosshair and tooltip (instrument-panel.js).
 //
-// Room wind (state.rw, instrument-readout.js roomWindValues) has two strips
+// Room wind (state.rw: measured, the vector average of the wind at every
+// mark, room-wind.js; instrument-readout.js roomWindValues) has two strips
 // of its own, one line each: ROOM WD and ROOM WS (charted without a boat too).
 // TWD and ROOM WD are circular strips: values are unwrapped around the
 // circular mean of the shown window (each to mean ± 180°), the range fits them

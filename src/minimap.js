@@ -6,9 +6,10 @@
 //     (state.course.c), the next mark (state.course.view.index), the shown
 //     boat's twd_deg (laylines when Ladder lines is off), the main view's
 //     laylines (state.layline, when Ladder lines is on; minimapLaylines),
-//     the room wind (state.rw: the boundary / forcing wind, which follows
-//     the wind schedule) for the wind indicator (.mm-wind: arrow, direction
-//     and speed; always shown)
+//     the room wind (state.rw: the measured room wind, the vector average of
+//     the field wind at every mark, room-wind.js; the boundary / forcing
+//     wind when the room has no marks, state.rwn 0) for the wind indicator
+//     (.mm-wind: arrow, direction and speed; always shown)
 //   view (this client): the camera rectangle.
 // Click (or drag) pans the camera there and turns Camera Follow off; the
 // "Follow" button turns it back on. Redrawn at 5 Hz. No sim state is read.
@@ -77,7 +78,9 @@ export function minimapLaylines(state, statics, { ownId = null, twdDeg = NaN, ma
 // scene-state.js): the arrow points where the wind blows to (from + 180°,
 // north up like the map), the direction as a signed angle (359° → −1°,
 // instrument-readout.js signedDeg), the speed in m/s like the HUD's TWS (one
-// decimal). null when the frame has no room wind.
+// decimal). measured: true when it is the mark average (state.rwn > 0;
+// marks: how many), false for the boundary-wind fallback. null when the
+// frame has no room wind.
 export function roomWindReadout(state) {
   const rw = state && state.rw;
   if (!Array.isArray(rw) || !Number.isFinite(rw[0]) || !Number.isFinite(rw[1])) return null;
@@ -85,13 +88,18 @@ export function roomWindReadout(state) {
   // signed like the ROOM WD tile and chart: 359° reads −1°
   const bearing = signedDeg(from) + '°';
   const speed = rw[1].toFixed(1);
+  const marks = Number.isFinite(state.rwn) ? state.rwn : 0;
+  const measured = marks > 0;
+  const what = measured ? 'Measured room wind (average of ' + marks + (marks === 1 ? ' mark' : ' marks') + ')' : 'Room wind (boundary, no marks)';
   return {
+    measured,
+    marks,
     fromDeg: from,
     towardDeg: (from + 180) % 360,
     bearing,
     speed,
     unit: 'm/s',
-    label: 'Room wind from ' + bearing + ' at ' + speed + ' m/s',
+    label: what + ' from ' + bearing + ' at ' + speed + ' m/s',
   };
 }
 
@@ -122,6 +130,7 @@ export function setupMinimap({ view, getMapSize, remote = false, lockstep = () =
       windEl.title = 'Room wind: waiting';
       return;
     }
+    windEl.dataset.src = w.measured ? 'marks' : 'boundary';
     if (windArrow) windArrow.style.transform = 'rotate(' + w.towardDeg.toFixed(1) + 'deg)';
     if (windDir) windDir.textContent = w.bearing;
     if (windSpd) windSpd.textContent = w.speed + '\u00a0' + w.unit;

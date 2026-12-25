@@ -429,6 +429,7 @@ function paintLabelTexture(lines) {
     else if (line.role === 'rounded') ctx.fillStyle = '#c9d1da';
     else if (line.role === 'markno') ctx.fillStyle = '#ffd9a8';
     else if (line.role === 'turn') ctx.fillStyle = '#ffe7a3';
+    else if (line.role === 'wind') ctx.fillStyle = '#ff9de2';
     else if (inhibited) ctx.fillStyle = 'rgba(210, 214, 220, 0.72)';
     else if (line.id === '15') ctx.fillStyle = '#ffe7a3';
     else if (line.role === 'final' && String(line.text).indexOf('both') !== -1) ctx.fillStyle = '#ffd0d0';

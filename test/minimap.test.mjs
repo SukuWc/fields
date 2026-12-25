@@ -79,7 +79,9 @@ check('xy accepts arrays and objects', xy([1, 2])[1] === 2 && xy({ x: 3, y: 4 })
 {
   const w = roomWindReadout({ rw: [5.4, 4.46] });
   check('room wind: bearing 5° (signed), arrow toward 185.4° (downwind), speed 4.5 m/s like the HUD TWS', w.bearing === '5°' && near(w.towardDeg, 185.4)
-    && w.speed === '4.5' && w.unit === 'm/s' && w.label === 'Room wind from 5° at 4.5 m/s');
+    && w.speed === '4.5' && w.unit === 'm/s' && w.label === 'Room wind (boundary, no marks) from 5° at 4.5 m/s' && w.measured === false);
+  const m = roomWindReadout({ rw: [5.4, 4.46], rwn: 3 });
+  check('room wind: measured at the marks says so', m.measured === true && m.marks === 3 && m.label === 'Measured room wind (average of 3 marks) from 5° at 4.5 m/s', m.label);
   check('room wind: 359.7° rounds to 0°, wraps toward 179.7°', roomWindReadout({ rw: [359.7, 3] }).bearing === '0°' && near(roomWindReadout({ rw: [359.7, 3] }).towardDeg, 179.7));
   check('room wind: signed bearing, 359° reads -1°, 181° reads -179°, 180° stays 180°', roomWindReadout({ rw: [359, 3] }).bearing === '-1°' && roomWindReadout({ rw: [181, 3] }).bearing === '-179°' && roomWindReadout({ rw: [180, 3] }).bearing === '180°');
   check('room wind: from west (270°) points east (90°)', near(roomWindReadout({ rw: [270, 6] }).towardDeg, 90));

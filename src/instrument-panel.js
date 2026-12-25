@@ -10,7 +10,7 @@
 // The chart window (30 / 60 / 120 s) is remembered too ('fields.instrumentChartWindow').
 // Values: instrument-readout.js (frame state only, own boat by id); chart
 // buffers: instrument-chart.js, sampled at 5 Hz of sim time (state.ts).
-// Room wind (state.rw): ROOM WD / ROOM WS tiles beside TWD / TWS, and dashed
+// Room wind (state.rw, measured at the marks, room-wind.js): ROOM WD / ROOM WS tiles beside TWD / TWS, and dashed
 // lines on the TWD and TWS / AWS strips; shown while spectating too.
 // Chart hover (mouse; touch press and hold): instrument-chart-hover.js.
 // Layout (Dev TOML readout_tiles / readout_columns / chart_strips /
@@ -46,8 +46,8 @@ export function setupInstrumentPanel({ remote = false, lockstep = () => false } 
     if (t.key === 'next') el.title = 'Distance to the next mark as the leaderboard counts it (beats as sailed distance)';
     if (t.key === 'fin') el.title = 'Distance to the finish (dash on a looping course)';
     if (t.key === 'twd' || t.key === 'tws') el.title = 'True wind at your boat: includes gusts, field effects and other boats\' shadows';
-    if (t.key === 'rwd') el.title = 'Room wind direction (from): the room\'s base wind and its scheduled shifts, the same for every boat; not the wind at your boat (TWD)';
-    if (t.key === 'rws') el.title = 'Room wind speed: the room\'s base wind and its scheduled changes, the same for every boat; not the wind at your boat (TWS)';
+    if (t.key === 'rwd') el.title = 'Room wind direction (from), measured: the vector average of the wind at every mark (the boundary wind when there are no marks), the same for every boat; not the wind at your boat (TWD)';
+    if (t.key === 'rws') el.title = 'Room wind speed, measured: the vector average of the wind at every mark (the boundary wind when there are no marks), the same for every boat; not the wind at your boat (TWS)';
     if (t.room) el.classList.add('instr-room');
     grid.appendChild(el);
     tiles.set(t.key, { el, value: el.querySelector('.instr-value'), unit: el.querySelector('.instr-unit') });

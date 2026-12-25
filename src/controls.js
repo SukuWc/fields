@@ -646,6 +646,8 @@ export function setupControls(host, view, getCamera) {
   view.input_show_row_lines(settingDefault("show_row_lines"));
   document.getElementById("show_boat_names").checked = settingDefault("show_boat_names");
   view.input_show_boat_names(settingDefault("show_boat_names"));
+  document.getElementById("show_mark_wind").checked = settingDefault("show_mark_wind");
+  view.input_show_mark_wind(settingDefault("show_mark_wind"));
   document.getElementById("bot_aim_point").checked = settingDefault("bot_aim_point");
   view.input_bot_aim_point(settingDefault("bot_aim_point"));
 
@@ -660,6 +662,9 @@ export function setupControls(host, view, getCamera) {
   });
   document.getElementById("show_boat_names").addEventListener("change", () => {
     view.input_show_boat_names(document.getElementById("show_boat_names").checked);
+  });
+  document.getElementById("show_mark_wind").addEventListener("change", () => {
+    view.input_show_mark_wind(document.getElementById("show_mark_wind").checked);
   });
   document.getElementById("bot_aim_point").addEventListener("change", () => {
     view.input_bot_aim_point(document.getElementById("bot_aim_point").checked);

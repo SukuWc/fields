@@ -22,10 +22,11 @@
 //   HIKE  the boat's hike_pct, 0–100 (crew from centreline to full hike)
 //   SAIL  the boat's sail_eff_pct, 0–100 (cos²(heel) force remaining)
 //   RUD   the boat's rudder_deg, signed degrees (positive = clockwise yaw)
-//   ROOM WD / ROOM WS  the room wind (roomWindValues): state.rw, the applied
-//         boundary / forcing wind of the whole room (base wind_angle_deg /
-//         wind_speed_mps plus the wind schedule's oscillation), the same for
-//         every boat and every client. TWD / TWS above are the wind at the
+//   ROOM WD / ROOM WS  the room wind (roomWindValues): state.rw, the MEASURED
+//         room wind: the vector average of the field wind sampled at every
+//         mark (room-wind.js; the boundary / forcing wind of the base
+//         wind_angle_deg / wind_speed_mps plus the wind schedule only when
+//         the room has no marks), the same for every boat and every client. TWD / TWS above are the wind at the
 //         boat (gusts, field effects, other boats' shadows). Shown with or
 //         without a boat (a spectator sees it too). ROOM WD is a signed
 //         angle in (−180, 180] (signedDeg: 359° reads −1°) with its compass

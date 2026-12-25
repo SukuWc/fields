@@ -10,9 +10,11 @@
 //      its first frame, again only when they change (restart, a new boat),
 //      and to a late joiner before its first frame; frames never carry them.
 //   4. buildScene is pure: the same state and statics build the same scene.
-//   6. Room wind (state.rw): the applied boundary wind as [from compass °,
-//      m/s] reaches a client through a Room, follows a `wind` command and the
-//      wind schedule, and is not the local field sample.
+//   6. Room wind (state.rw) in a room with no marks (scenario 0): the
+//      boundary-wind fallback (room-wind.js) as [from compass °, m/s] reaches
+//      a client through a Room, follows a `wind` command and the wind
+//      schedule, and is not the local field sample. The measured mark
+//      average: test/measured-room-wind.test.mjs.
 //   5. The readout / HUD panels the client writes from the server JSON read
 //      exactly as the local ones (HUD values travel unrounded), and no state
 //      carries prebuilt HTML or guide records.
