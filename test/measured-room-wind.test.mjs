@@ -15,7 +15,8 @@ import { ConstantWind, windSample } from '../src/wind.js';
 import { SimCore } from '../src/host.js';
 import { Room, roundJson } from '../apps/server/room.js';
 import { parseServerMessage } from '../src/wire-codec.js';
-import { buildGuides, markWindGuides, markWindLabel, MARK_WIND_ARROW_M } from '../src/scene-build.js';
+import { buildGuides, markWindGuides, markWindLabel, MARK_WIND_BADGE_DY } from '../src/scene-build.js';
+import { WIND_ARROW_FILL, WIND_ARROW_PATH, WIND_ARROW_PX, WIND_ARROW_VIEW, windTowardDeg } from '../src/wind-arrow.js';
 import { View } from '../src/view.js';
 import { setting, settingDefault, isReplayDisplaySetting } from '../src/settings-registry.js';
 import { playerPrefIds } from '../src/player-prefs.js';
@@ -146,21 +147,41 @@ test('server room: measured wind and per-mark samples reach a client without the
   room.stop();
 });
 
-test('overlay: per-mark arrow (downwind, centred) and speed / direction badge', () => {
+test('overlay: per-mark badge with the minimap arrow, direction and speed', () => {
   const g = markWindGuides([[10, 20], [0, 0], [5, 5]], [[270, 4.26], null, [359, 3]]);
-  const segs = g.filter((x) => x.type === 'guide');
-  const labels = g.filter((x) => x.type === 'label');
-  assert.equal(segs.length, 18, 'three strokes of three segments per mark with a sample');
-  assert.deepEqual(labels.map((l) => l.lines[0].text), ['4.3 m/s · -90°', '3.0 m/s · -1°']);
-  // Wind from west (270°) blows east (+X): shaft centred on the mark.
-  const shaft = segs[0];
-  assert.ok(near(shaft.x1, 10 - MARK_WIND_ARROW_M / 2, 1e-9) && near(shaft.x2, 10 + MARK_WIND_ARROW_M / 2, 1e-9));
-  assert.ok(near(shaft.y1, 20, 1e-9) && near(shaft.y2, 20, 1e-9));
-  // Wind from north (0°) blows south (−Y).
-  const n = markWindGuides([[0, 0]], [[0, 5]]).find((x) => x.type === 'guide');
-  assert.ok(n.y2 < n.y1 && near(n.x1, n.x2, 1e-9));
-  assert.equal(markWindLabel([180, 5]), '5.0 m/s · 180°');
+  assert.equal(g.length, 2, 'one badge per mark with a sample');
+  assert.ok(g.every((x) => x.type === 'label' && x.badge), 'no line segments: the arrow is on the badge');
+  assert.deepEqual(g.map((l) => l.lines[0].text), ['-90° 4.3 m/s', '-1° 3.0 m/s']);
+  assert.deepEqual(g.map((l) => l.lines[0].role), ['wind', 'wind']);
+  // Just below the buoy.
+  assert.deepEqual([g[0].x, g[0].y], [10, 20 - MARK_WIND_BADGE_DY]);
+  // Arrow turned to where the wind blows to, like the minimap (from + 180°):
+  // from west (270°) → 90° (east), from 359° → 179°.
+  assert.deepEqual(g.map((l) => l.lines[0].arrow), [90, 179]);
+  for (const from of [0, 5.4, 90, 181, 270, 359.7]) {
+    const lbl = markWindGuides([[0, 0]], [[from, 4]])[0].lines[0];
+    assert.equal(lbl.arrow, Math.round(roomWindReadout({ rw: [from, 4] }).towardDeg) % 360, `from ${from}`);
+  }
+  assert.equal(markWindLabel([180, 5]), '180° 5.0 m/s');
   assert.deepEqual(markWindGuides(null, null), []);
+});
+
+test('overlay arrow is the minimap arrow: same path, fill, size and rotation', () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const svg = /<svg class="mm-wind-arrow" viewBox="([^"]+)"[^>]*><path d="([^"]+)"/.exec(html);
+  assert.ok(svg, 'minimap arrow svg');
+  assert.equal(svg[1], '-8 -8 16 16');
+  assert.equal(svg[2], WIND_ARROW_PATH);
+  assert.equal(WIND_ARROW_VIEW, 16);
+  const css = /#minimap \.mm-wind-arrow \{([^}]*)\}/.exec(html)[1];
+  assert.match(css, new RegExp('width: ' + WIND_ARROW_PX + 'px'));
+  assert.match(css, new RegExp('fill: ' + WIND_ARROW_FILL));
+  assert.equal(WIND_ARROW_FILL, '#7fd3ff');
+  assert.equal(windTowardDeg(270), 90);
+  assert.equal(windTowardDeg(-10), 170);
+  const renderer = fs.readFileSync(new URL('../src/renderer.js', import.meta.url), 'utf8');
+  assert.match(renderer, /new Path2D\(WIND_ARROW_PATH\)/);
+  assert.match(renderer, /ctx\.fillStyle = WIND_ARROW_FILL/);
 });
 
 test('overlay: drawn only with show_mark_wind on (off by default)', () => {

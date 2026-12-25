@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WIND_ARROW_FILL, WIND_ARROW_PATH, WIND_ARROW_PX, WIND_ARROW_VIEW } from './wind-arrow.js';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
@@ -252,6 +253,7 @@ function labelSignature(lines) {
     if (i) sig += '|';
     sig += (line.role || '') + ':' + (line.id || '') + ':' + line.text;
     if (line.place !== undefined) sig += ':p' + line.place;
+    if (line.arrow !== undefined) sig += ':a' + line.arrow;
   }
   return sig;
 }
@@ -334,6 +336,23 @@ function paintPlaceChip(ctx, place, x, y) {
   return w;
 }
 
+// The minimap's wind arrow (index.html .mm-wind-arrow; wind-arrow.js), centred
+// on (cx, cy), WIND_ARROW_PX wide, turned clockwise by towardDeg (north up).
+let windArrowPath = null;
+function paintWindArrow(ctx, cx, cy, towardDeg) {
+  if (!windArrowPath) windArrowPath = new Path2D(WIND_ARROW_PATH);
+  const style = ctx.fillStyle;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(towardDeg * Math.PI / 180);
+  const k = WIND_ARROW_PX / WIND_ARROW_VIEW;
+  ctx.scale(k, k);
+  ctx.fillStyle = WIND_ARROW_FILL;
+  ctx.fill(windArrowPath);
+  ctx.restore();
+  ctx.fillStyle = style;
+}
+
 function paintLabelTexture(lines) {
   const role0 = lines.length === 1 ? lines[0].role : '';
   if (MEDAL_COLORS[role0]) return paintMedalTexture(lines[0]);
@@ -346,7 +365,9 @@ function paintLabelTexture(lines) {
   const next = role0 === 'next';
   const rounded = role0 === 'rounded';
   const markno = role0 === 'markno';
-  const compact = badge || place || turn || cleared || next || rounded || markno;
+  // Mark wind (scene-build.js markWindGuides): the minimap's wind pill.
+  const wind = role0 === 'wind';
+  const compact = badge || place || turn || cleared || next || rounded || markno || wind;
   const rule15 = lines.some((line) => line.id === '15' && line.role === 'final');
   const fontPx = compact ? 12 : 14;
   const font = '700 ' + fontPx + 'px "Albert Sans", system-ui, sans-serif';
@@ -359,7 +380,10 @@ function paintLabelTexture(lines) {
   measure.font = font;
   // A finish place (name badge, line.place) sits before the text.
   const PLACE_GAP = 4;
-  const chipW = (line) => (line.place !== undefined ? placeChipWidth(measure, line.place) + PLACE_GAP : 0);
+  // A wind arrow (line.arrow, wind-arrow.js) sits before the text too.
+  const ARROW_GAP = 4;
+  const chipW = (line) => (line.place !== undefined ? placeChipWidth(measure, line.place) + PLACE_GAP : 0)
+    + (line.arrow !== undefined ? WIND_ARROW_PX + ARROW_GAP : 0);
   let maxW = 0;
   for (let i = 0; i < lines.length; i++) {
     const cw = chipW(lines[i]);
@@ -403,6 +427,10 @@ function paintLabelTexture(lines) {
     ctx.fillStyle = 'rgba(50, 56, 64, 0.85)';
     ctx.fill();
     ctx.strokeStyle = '#8a96a3';
+  } else if (wind) {
+    ctx.fillStyle = 'rgba(11, 23, 71, 0.85)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
   } else if (markno) {
     ctx.fillStyle = 'rgba(70, 36, 0, 0.9)';
     ctx.fill();
@@ -429,7 +457,6 @@ function paintLabelTexture(lines) {
     else if (line.role === 'rounded') ctx.fillStyle = '#c9d1da';
     else if (line.role === 'markno') ctx.fillStyle = '#ffd9a8';
     else if (line.role === 'turn') ctx.fillStyle = '#ffe7a3';
-    else if (line.role === 'wind') ctx.fillStyle = '#ff9de2';
     else if (inhibited) ctx.fillStyle = 'rgba(210, 214, 220, 0.72)';
     else if (line.id === '15') ctx.fillStyle = '#ffe7a3';
     else if (line.role === 'final' && String(line.text).indexOf('both') !== -1) ctx.fillStyle = '#ffd0d0';
@@ -442,6 +469,10 @@ function paintLabelTexture(lines) {
       tx += paintPlaceChip(ctx, line.place, padX, y) + PLACE_GAP;
       ctx.font = inhibited ? dimFont : font;
       ctx.fillStyle = style;
+    }
+    if (line.arrow !== undefined) {
+      paintWindArrow(ctx, tx + WIND_ARROW_PX / 2, y, line.arrow);
+      tx += WIND_ARROW_PX + ARROW_GAP;
     }
     ctx.fillText(line.text, tx, y);
     if (inhibited) {

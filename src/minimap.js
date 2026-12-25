@@ -15,6 +15,7 @@
 // "Follow" button turns it back on. Redrawn at 5 Hz. No sim state is read.
 import { boatColorCss, boatColorIndex } from './boat-colors.js';
 import { instrumentBoat, signedDeg } from './instrument-readout.js';
+import { windTowardDeg } from './wind-arrow.js';
 
 import { PHONE_QUERY } from './layout.js';
 import { ladderAnchorsFromState, ladderDrawable, laylineGeometry, mapBoundsFromLat } from './ladder-lines.js';
@@ -95,7 +96,7 @@ export function roomWindReadout(state) {
     measured,
     marks,
     fromDeg: from,
-    towardDeg: (from + 180) % 360,
+    towardDeg: windTowardDeg(from),
     bearing,
     speed,
     unit: 'm/s',

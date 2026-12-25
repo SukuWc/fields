@@ -11,6 +11,7 @@ import { PATH_TACK_COST_M } from './bot-path.js';
 import { unionMaskBorderLines, RefinementDomain } from './boltzmann.js';
 import { windArrowSegments } from './wind.js';
 import { signedDeg } from './instrument-readout.js';
+import { windTowardDeg } from './wind-arrow.js';
 import { boatGuides } from './boat-draw.js';
 import { boatColor } from './boat-colors.js';
 import { ghostGuide, ghostDrawn } from './finish-ghost.js';
@@ -311,15 +312,15 @@ export function botAimGuides(boats, view) {
 }
 
 // Mark wind overlay: per mark with a finite sample (state.mk positions,
-// state.mw [from compass °, m/s]) an arrow centred on the buoy pointing
-// downwind (MARK_WIND_ARROW_M long) and a badge below it with the speed
-// (m/s, one decimal) and the direction the wind comes from (signed degrees
-// like the ROOM WD readout and the minimap: 359° reads −1°).
-export const MARK_WIND_ARROW_M = 10;
-export const MARK_WIND_STROKE_M = 0.18;
-export const MARK_WIND_COLOR = 0xff9de2; // the ROOM WD / WS pink
+// state.mw [from compass °, m/s]) a badge just below the buoy like the
+// minimap's room wind indicator: the same arrow (wind-arrow.js: shape, fill
+// #7fd3ff, 16 px, turned to where the wind blows to, north up), then the
+// direction the wind comes from (signed degrees like ROOM WD and the
+// minimap: 359° reads −1°) and the speed (m/s, one decimal). Badges are a
+// fixed screen size, so the arrow stays crisp and visible at any zoom.
+export const MARK_WIND_BADGE_DY = 3.4;
 export function markWindLabel(w) {
-  return w[1].toFixed(1) + ' m/s · ' + signedDeg(w[0]) + '°';
+  return signedDeg(w[0]) + '° ' + w[1].toFixed(1) + ' m/s';
 }
 export function markWindGuides(mk, mw) {
   const out = [];
@@ -327,18 +328,7 @@ export function markWindGuides(mk, mw) {
   for (let i = 0; i < mk.length && i < mw.length; i++) {
     const p = mk[i], w = mw[i];
     if (!p || !w || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(w[0]) || !Number.isFinite(w[1])) continue;
-    // Compass "from" → math heading of the flow (0 = +X, 90 = +Y), downwind.
-    const toward = 270 - w[0];
-    const a = toward * Math.PI / 180;
-    const L = MARK_WIND_ARROW_M;
-    const x0 = p[0] - Math.cos(a) * L / 2, y0 = p[1] - Math.sin(a) * L / 2;
-    // Three strokes side by side (lines are a fixed pixel width): a bolder
-    // arrow that stays visible over the flow tracers.
-    const nx = -Math.sin(a) * MARK_WIND_STROKE_M, ny = Math.cos(a) * MARK_WIND_STROKE_M;
-    for (const k of [0, -1, 1]) {
-      for (const seg of windArrowSegments(x0 + nx * k, y0 + ny * k, toward, L)) out.push({ color: MARK_WIND_COLOR, type: 'guide', x1: seg.x1, y1: seg.y1, x2: seg.x2, y2: seg.y2 });
-    }
-    out.push({ type: 'label', badge: true, x: p[0], y: p[1] - MARK_WIND_ARROW_M / 2 - 2.6, lines: [{ text: markWindLabel(w), role: 'wind', id: 'mw' + i }] });
+    out.push({ type: 'label', badge: true, x: p[0], y: p[1] - MARK_WIND_BADGE_DY, lines: [{ text: markWindLabel(w), role: 'wind', id: 'mw' + i, arrow: Math.round(windTowardDeg(w[0])) % 360 }] });
   }
   return out;
 }
