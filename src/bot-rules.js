@@ -215,12 +215,12 @@ export const ZONE_LOOK_S = 8;
 export const ZONE_STEP_S = 0.5;
 export const WALL_ZONE_M = 4;
 export const BOUNDARY_ZONE_CLEAR_M = 4;
-// Right-of-way ('row') zones: a tapered capsule, radius ZONE_R_NOW_M at the
-// boat's position now, ZONE_R_AHEAD_M at her position ZONE_LOOK_S ahead,
-// linear in between. Fixed (not speed dependent). The mark-room zone keeps
-// BOAT_LENGTH_M + MARK_ROOM_EXTRA_M at both ends.
-export const ZONE_R_NOW_M = 4;
-export const ZONE_R_AHEAD_M = 6;
+// Right-of-way ('row') zones: a capsule of constant radius ZONE_R_NOW_M =
+// ZONE_R_AHEAD_M (3 m, 6 m diameter) from the boat's position now to her
+// position ZONE_LOOK_S ahead. Fixed (not speed dependent). The mark-room
+// zone keeps BOAT_LENGTH_M + MARK_ROOM_EXTRA_M at both ends.
+export const ZONE_R_NOW_M = 3;
+export const ZONE_R_AHEAD_M = 3;
 
 export function zoneDanger(z) {
   if (!z) return 0;
