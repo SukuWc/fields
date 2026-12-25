@@ -335,12 +335,19 @@ export function buildGuides(state, statics, view) {
   // a finished boat without a name gets the badge with 'Boat N'.
   if (!view || view.show_boat_names !== false) {
     const places = finishPlaceMap(state.fp);
+    // state.pen.boats[]: { i boat id, c pending count } (rules.js penaltyGuideState)
+    const pending = new Map();
+    for (const e of (state.pen && state.pen.boats) || []) if (e && e.c > 0) pending.set(e.i, e.c);
     for (let i = 0; i < boats.length; i++) {
       const place = boats[i].id != null ? places.get(boats[i].id) : undefined;
       const name = (defs[i] && defs[i].name) || (place !== undefined ? 'Boat ' + i : null);
       if (!name) continue;
       const line = { text: name, role: 'markno', id: 'name' };
       if (place !== undefined) line.place = place;
+      // Pending (unserved) penalties ride in the name badge as a red count
+      // chip after the name (renderer.js line.pen); none at 0.
+      const pen = boats[i].id != null ? pending.get(boats[i].id) : undefined;
+      if (pen > 0) line.pen = pen;
       guides.push({ type: 'label', badge: true, x: boats[i].x, y: boats[i].y + 4, lines: [line] });
     }
   }
