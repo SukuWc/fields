@@ -102,7 +102,9 @@ test('zone the path never meets in time: no wrap (the zone boat is elsewhere by 
 
 test('avoidance downwind: round the mark-room zone', () => {
   const room = { kind: 'room', x: 0, y: 0, vx: 0, vy: 0, r: 11, r2: 11 };
-  const r = planPath({ x: 0, y: 30 }, { x: 0, y: -30 }, WIND, 1, [room], map);
+  // Start 20 m from the mark: the zone edge is ~9 m ahead, inside the 10 m activation range
+  // (from y = 30 it is ~19 m ahead and ignored until she gets closer).
+  const r = planPath({ x: 0, y: 20 }, { x: 0, y: -30 }, WIND, 1, [room], map);
   assert.equal(r.detours, 1);
   for (const q of r.pts) assert.ok(Math.hypot(q.x, q.y) >= 11 + PATH_CLEAR_M - 0.1, JSON.stringify(q));
 });
@@ -139,8 +141,10 @@ test('scene payload capped; labels drawn above the paths', () => {
 });
 
 test('meeting circle: the straight path conflicts, the planned one clears it; the circle slides with our speed but stays on her track', () => {
-  const z = { kind: 'row', other: 's2', x: 12, y: -10, vx: -2.2, vy: 0, r: 4, r2: 6 };
-  const p = { x: -8, y: -19 }, aim = { x: 5, y: 55 };
+  const z = { kind: 'row', other: 's2', x: 12, y: -10, vx: -2.2, vy: 0, r: 3, r2: 3 };
+  // Start (-4, -15): the meeting is ~10 m along the straight path, inside the 10 m activation range
+  // (from (-8, -19) it was ~13 m along and is now ignored as far).
+  const p = { x: -4, y: -15 }, aim = { x: 5, y: 55 };
   const plain = planPath(p, aim, WIND, 1, [], map, { vmgDeg: 50, wallMarginM: 9 });
   const m0 = meetings(plain.pts, [z], PATH_SPEED_MPS)[0];
   assert.ok(m0 && m0.conflict, JSON.stringify(m0));
@@ -171,7 +175,7 @@ test('far meeting: a port/starboard ROW meeting ~10 boat lengths (40 m) along th
     return null;
   };
   // Starboard boat placed so that she crosses our path s metres along it.
-  const crossing = (s) => { const q = at(s), t = s / PATH_SPEED_MPS; return { kind: 'row', rule: 'Rule 10', other: 'o', x: q.x - v.vx * t, y: q.y - v.vy * t, ...v, r: 4, r2: 6 }; };
+  const crossing = (s) => { const q = at(s), t = s / PATH_SPEED_MPS; return { kind: 'row', rule: 'Rule 10', other: 'o', x: q.x - v.vx * t, y: q.y - v.vy * t, ...v, r: 3, r2: 3 }; };
   const far = planPath(p, aim, WIND, 1, [crossing(40)], map, { vmgDeg: 50, wallMarginM: 9 });
   assert.equal(far.detours, 0, 'no wrap around a meeting ~40 m along the path');
   assert.equal(far.maxDanger, 0, 'a far meeting adds no danger');
@@ -179,8 +183,8 @@ test('far meeting: a port/starboard ROW meeting ~10 boat lengths (40 m) along th
   assert.ok(Math.abs(far.meets[0].d - 40) < 3, 'meeting ~40 m along the path: ' + far.meets[0].d);
   assert.equal(far.meets[0].far, true, 'the far meeting is marked far (drawn, ignored)');
   assert.equal(far.meets[0].conflict, false);
-  // Nearer, inside the activation range: still wrapped.
-  const near = planPath(p, aim, WIND, 1, [crossing(15)], map, { vmgDeg: 50, wallMarginM: 9 });
+  // Nearer, inside the activation range (< 10 m along the path): still wrapped.
+  const near = planPath(p, aim, WIND, 1, [crossing(8)], map, { vmgDeg: 50, wallMarginM: 9 });
   assert.equal(near.detours, 1, 'a meeting inside the activation range is still wrapped');
   assert.equal(near.meets[0].far, false);
 });
