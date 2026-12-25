@@ -338,8 +338,9 @@ test('D1/D2 split: zoneHit and maxZoneDanger ignore the level-1 row oval by defa
 });
 
 test('D1/D2 split: the proposed collision point of a row boat is level 2 and still avoided by the planner', () => {
-  const z = { kind: 'row', danger: DANGER_SOFT, meetDanger: DANGER_ROW, other: 's2', x: 12, y: -10, vx: -2.2, vy: 0, r: 4, r2: 6 };
-  const p = { x: -8, y: -19 }, aim = { x: 5, y: 55 };
+  const z = { kind: 'row', danger: DANGER_SOFT, meetDanger: DANGER_ROW, other: 's2', x: 12, y: -10, vx: -2.2, vy: 0, r: 3, r2: 3 };
+  // Start (-4, -15): the meeting is ~10 m along the straight path, inside the 10 m activation range.
+  const p = { x: -4, y: -15 }, aim = { x: 5, y: 55 };
   const map = { width: 100, height: 200 };
   const plain = planPath(p, aim, 90, 1, [], map, { vmgDeg: 50, wallMarginM: 9 });
   const m0 = meetings(plain.pts, [z], PATH_SPEED_MPS)[0];

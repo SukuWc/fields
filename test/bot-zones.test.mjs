@@ -75,21 +75,17 @@ test('no aim lines: neither boat to aim nor a second line, no diamond', () => {
   assert.ok(g.every((q) => Math.hypot(q.x1 - 10, q.y1) <= 2.7 && Math.hypot(q.x2 - 10, q.y2) <= 2.7));
 });
 
-test('tapered row zone: 4 m at the boat, 6 m ahead, not speed dependent', () => {
-  assert.equal(ZONE_R_NOW_M, 4);
-  assert.equal(ZONE_R_AHEAD_M, 6);
+test('row zone: constant 3 m radius (6 m diameter), not speed dependent', () => {
+  assert.equal(ZONE_R_NOW_M, 3);
+  assert.equal(ZONE_R_AHEAD_M, 3);
   // Heading (sin h, -cos h): north = PI.
   // Zone at (0, 0) moving north at 2.5 m/s: segment (0, 0) -> (0, 20).
   const zones = [{ kind: 'row', other: 'o', x: 0, y: 0, vx: 0, vy: 2.5, r: ZONE_R_NOW_M, r2: ZONE_R_AHEAD_M }];
-  // 5 m to the east of the far end, heading west: inside (radius 6 there).
-  assert.ok(capsuleOutside({ x: 5, y: 19 }, zoneCapsule(zones[0])) < 0);
-
-  // 5 m to the east of the boat end, heading west: outside (radius 4 there).
-  assert.ok(capsuleOutside({ x: 5, y: 1 }, zoneCapsule(zones[0])) > 0);
-
-  // Linear in between: 4.9 m east at the middle (radius 5) is inside, 5.1 m outside.
-  assert.ok(capsuleOutside({ x: 4.9, y: 10 }, zoneCapsule(zones[0])) < 0);
-  assert.ok(capsuleOutside({ x: 5.1, y: 10 }, zoneCapsule(zones[0])) > 0);
+  // 2.9 m to the east is inside, 3.1 m outside, at the far end, the boat end and the middle.
+  for (const y of [19, 1, 10]) {
+    assert.ok(capsuleOutside({ x: 2.9, y }, zoneCapsule(zones[0])) < 0, 'inside at y ' + y);
+    assert.ok(capsuleOutside({ x: 3.1, y }, zoneCapsule(zones[0])) > 0, 'outside at y ' + y);
+  }
 });
 
 test('mark-room zone keeps one radius at both ends', () => {
