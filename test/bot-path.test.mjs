@@ -2,9 +2,11 @@
 // post-tack comparison and determinism; debug draw labels.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { planPath, meetings, basePath, pathWindFrame, offWindDeg, closeHauledDir, PATH_TACK_COST_M, PATH_CLEAR_M, PATH_SPEED_MPS, pathForScene, PATH_MAX_POINTS, PATH_ACTIVE_M } from '../src/bot-path.js';
+import { planPath, meetings, basePath, pathWindFrame, offWindDeg, closeHauledDir, PATH_TACK_COST_M, PATH_TACK_HYST_M, PATH_TACK_HYST0_M, PATH_CLEAR_M, PATH_SPEED_MPS, pathForScene, PATH_MAX_POINTS, PATH_ACTIVE_M } from '../src/bot-path.js';
 import { capsuleOutside, zoneCapsule } from '../src/bot-rules.js';
 import { botAimGuides } from '../src/scene-build.js';
+import './dom-stub.mjs';
+import { CourseBot } from '../src/course-bot.js';
 
 const WIND = 90;                       // from +y: upwind is +y, port tack heads +x
 const map = { width: 100, height: 200 };
@@ -181,4 +183,57 @@ test('far meeting: a port/starboard ROW meeting ~10 boat lengths (40 m) along th
   const near = planPath(p, aim, WIND, 1, [crossing(15)], map, { vmgDeg: 50, wallMarginM: 9 });
   assert.equal(near.detours, 1, 'a meeting inside the activation range is still wrapped');
   assert.equal(near.meets[0].far, false);
+});
+
+test('tack cost: 10 m per tack, effective length = sailed length + tacks x 10', () => {
+  assert.equal(PATH_TACK_COST_M, 10);
+  const aim = { x: 0, y: 40 };
+  // Reach: no tacks.
+  const reach = planPath({ x: 0, y: 0 }, { x: 60, y: 0 }, WIND, 1, [], map);
+  assert.equal(reach.tacks, 0);
+  assert.ok(Math.abs(reach.eff - reach.length) < 1e-9);
+  // Open-water beat: one tack.
+  const one = planPath({ x: 0, y: -40 }, aim, WIND, 1, [], { width: 400, height: 400 });
+  assert.equal(one.tacks, 1);
+  assert.ok(Math.abs(one.eff - (one.length + 10)) < 1e-9, `${one.eff} vs ${one.length}`);
+  // Near the right side wall on port: the wall forces an extra tack.
+  const two = planPath({ x: 36, y: -40 }, aim, WIND, 1, [], map, { vmgDeg: 50, wallMarginM: 9 });
+  assert.ok(two.tacks >= 2, `tacks ${two.tacks}`);
+  assert.ok(Math.abs(two.eff - (two.length + two.tacks * 10)) < 1e-9);
+});
+
+test('post-tack path counts the tack now (+1 tack, +10 m); solo beat needs a 5 m gain to tack', () => {
+  const b = { boatId: 'b1', autopilot_heading_target: 0, twa: 50, x: 0, y: -40 };
+  const sim = { players: [b], map: { width: 100, height: 200, wind_direction: WIND } };
+  const bot = new CourseBot(b, { sim });
+  bot.strategicAim = { x: 0, y: 40 };
+  bot.zones = [];
+  bot.planPaths(sim, b, { x: 0, y: -40, vx: 0, vy: 2.5 }, 1, WIND, []);
+  assert.ok(bot.path && bot.pathTack);
+  const raw = planPath({ x: 0, y: -40 }, { x: 0, y: 40 }, WIND, -1, [], sim.map, { vmgDeg: 50, wallMarginM: 9, speed: bot.pathSpeed });
+  assert.equal(bot.pathTack.tacks, raw.tacks + 1);
+  assert.ok(Math.abs(bot.pathTack.eff - (bot.pathTack.length + bot.pathTack.tacks * 10)) < 1e-9);
+  // Open water, dead upwind aim: same sailed length, the tack now costs one tack more.
+  assert.ok(Math.abs(bot.pathTack.length - bot.path.length) < 1e-6);
+  assert.equal(bot.pathTack.tacks, bot.path.tacks + 1);
+  assert.ok(Math.abs((bot.pathTack.eff - bot.path.eff) - 10) < 1e-6);
+  assert.equal(bot.path.detours, 0);
+  assert.equal(bot.pathHyst, PATH_TACK_HYST0_M);
+  assert.equal(PATH_TACK_HYST0_M, 5);
+  assert.equal(PATH_TACK_HYST_M, 8);
+  // The shorter-path rule: tack only if shorter by more than the hysteresis.
+  const flips = (tackEff, curEff, hyst) => tackEff < curEff - hyst;
+  assert.equal(flips(200, 203, bot.pathHyst), false);   // 3 m gain: stay
+  assert.equal(flips(200, 200.5, bot.pathHyst), false); // tiny wiggle: stay
+  assert.equal(flips(200, 206, bot.pathHyst), true);    // 6 m gain: tack
+});
+
+test('overlay label: sailed length plus tacks x 10 m', () => {
+  const base = { id: 'a', x: 0, y: 0, aim: [10, 0], pth: [[0, 0], [20, 20], [0, 40]], ptk: [[0, 0], [-20, 20], [0, 40]] };
+  const labels = (extra) => botAimGuides([{ ...base, ...extra }], { bot_aim_point: true }).filter((q) => q.type === 'label').map((q) => q.lines[0].text);
+  assert.deepEqual(labels({ pl: 200, plr: 200, pt: 0 }), ['200m']);
+  assert.deepEqual(labels({ pl: 210, plr: 200, pt: 1 }), ['200m + 1*10m']);
+  assert.deepEqual(labels({ pl: 220, plr: 200, pt: 2 }), ['200m + 2*10m']);
+  assert.deepEqual(labels({ pl: 220, plr: 200, pt: 2, ptl: 210, ptlr: 200, ptt: 1 }), ['200m + 2*10m', 'tack: 200m + 1*10m']);
+  assert.deepEqual(labels({ pl: 200, plr: 200, pt: 0, ptl: 210, ptlr: 200, ptt: 1 }), ['200m', 'tack: 200m + 1*10m']);
 });
