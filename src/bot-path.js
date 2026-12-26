@@ -32,6 +32,7 @@ export const PATH_TACK_COST_M = 10;      // a tack costs this much distance (ove
 export const PATH_TACK_HYST_M = 8;       // tack only if the tacked path is this much shorter once she follows a wrap (a duck; 8 m since the tack cost dropped to 10 m, so the ducks in situations 31/34 hold)
 export const PATH_TACK_HYST0_M = 5;      // ... and this much otherwise (solo beat: no flip on a tiny wind / aim wiggle)
 export const PATH_CLEAR_M = 0.5;         // the wrap hugs a zone at this clearance
+export const PATH_BOUNDARY_TURN_M = 0.5; // boundary turning points sit this far inside the boundary danger-zone edge (±halfW)
 export const PATH_ACTIVE_M = 10;         // a meeting bends the path only within this far along it (further ones are drawn, ignored)
 export const PATH_ACTIVE_HYST_M = 3;     // ... and stays active up to this much further (no flicker at the threshold)
 export const PATH_HIT_S = 16;            // row zones are met up to this far ahead along the path
@@ -79,7 +80,10 @@ function resolveBoundary(boundary, zones) {
   const halfW = Number.isFinite(b.halfW) ? b.halfW : Math.max(0, b.x - BOUNDARY_ZONE_CLEAR_M);
   return {
     x: b.x,
-    limitX: halfW,
+    // Turn PATH_BOUNDARY_TURN_M inside the danger-zone edge, never on it: a
+    // turning point exactly on ±halfW can round a few ulps outside and make
+    // pathDanger read a phantom boundary hit (danger 4).
+    limitX: Math.max(0, halfW - PATH_BOUNDARY_TURN_M),
     yMin: Number.isFinite(b.yMin) ? b.yMin : -Infinity,
     yMax: Number.isFinite(b.yMax) ? b.yMax : Infinity,
   };
