@@ -15,7 +15,7 @@ import { windTowardDeg } from './wind-arrow.js';
 import { boatGuides } from './boat-draw.js';
 import { boatColor } from './boat-colors.js';
 import { ghostGuide, ghostDrawn } from './finish-ghost.js';
-import { markGuides } from './mark.js';
+import { markGuides, MARK_RADIUS } from './mark.js';
 import { startGuidesFromState } from './start.js';
 import { courseGuidesFromState } from './course.js';
 import { finishGuidesFromState, finishPlaceMap } from './finish.js';
@@ -312,15 +312,22 @@ export function botAimGuides(boats, view) {
 }
 
 // Mark wind overlay: per mark with a finite sample (state.mk positions,
-// state.mw [from compass °, m/s]) a badge just below the buoy like the
-// minimap's room wind indicator: the same arrow (wind-arrow.js: shape, fill
-// #7fd3ff, 16 px, turned to where the wind blows to, north up), then the
-// direction the wind comes from (signed degrees like ROOM WD and the
-// minimap: 359° reads −1°) and the speed (m/s, one decimal). Badges are a
-// fixed screen size, so the arrow stays crisp and visible at any zoom.
-export const MARK_WIND_BADGE_DY = 3.4;
-export function markWindLabel(w) {
-  return signedDeg(w[0]) + '° ' + w[1].toFixed(1) + ' m/s';
+// state.mw [from compass °, m/s]) a comic-book speech bubble above the buoy
+// (speech-bubble.js, painted by renderer.js), two lines centred:
+//   1. the minimap's wind arrow (wind-arrow.js: shape, fill #7fd3ff, 16 px,
+//      turned to where the wind blows to, north up) and the direction the
+//      wind comes from (signed degrees like ROOM WD and the minimap: 359°
+//      reads −1°)
+//   2. the speed (m/s, one decimal)
+// The label is anchored at the buoy centre with anchorR = the buoy radius:
+// the bubble keeps a fixed screen size and its tail tip stays just above
+// the buoy at every zoom (speech-bubble.js tipOffsetPx).
+export function markWindLines(w, i) {
+  const id = 'mw' + i;
+  return [
+    { text: signedDeg(w[0]) + '°', role: 'wind', id, arrow: Math.round(windTowardDeg(w[0])) % 360 },
+    { text: w[1].toFixed(1) + ' m/s', role: 'wind', id },
+  ];
 }
 export function markWindGuides(mk, mw) {
   const out = [];
@@ -328,7 +335,7 @@ export function markWindGuides(mk, mw) {
   for (let i = 0; i < mk.length && i < mw.length; i++) {
     const p = mk[i], w = mw[i];
     if (!p || !w || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(w[0]) || !Number.isFinite(w[1])) continue;
-    out.push({ type: 'label', badge: true, x: p[0], y: p[1] - MARK_WIND_BADGE_DY, lines: [{ text: markWindLabel(w), role: 'wind', id: 'mw' + i, arrow: Math.round(windTowardDeg(w[0])) % 360 }] });
+    out.push({ type: 'label', badge: true, bubble: true, anchorR: MARK_RADIUS, x: p[0], y: p[1], lines: markWindLines(w, i) });
   }
   return out;
 }

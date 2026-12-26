@@ -8,7 +8,7 @@
 
 ## Roadmap
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 ### 1. Stabilize
 - [x] Fix scenario 1 crash (out-of-bounds read in `get_field_velocity`): [#2](https://github.com/SukuWc/fields/pull/2)
@@ -208,3 +208,4 @@ Last updated: 2026-12-25
 - [ ] Right-of-way lines setting (on by default): player setting to hide the red/green rule ribbon between boats: [#192](https://github.com/SukuWc/fields/pull/192)
 - [ ] Rule labels setting (on by default): player setting to hide the rule number text between boats: [#194](https://github.com/SukuWc/fields/pull/194)
 - [ ] Measured room wind: the room wind on the ROOM WD / ROOM WS tiles, their chart strips and the minimap indicator is now measured, not the theoretical boundary wind: the vector average (vx and vy averaged, never angles) of the field wind sampled at every mark buoy, start and finish line ends included (`src/room-wind.js`). A room with no marks falls back to the boundary / forcing wind (base wind plus wind schedule) as before, and the minimap tooltip says which one it shows. The host computes it read-only (no physics or state-hash change) and frames carry it (`state.rw`, `state.rwn` marks averaged, `state.mw` per mark), so local, worker and server-room clients show the same value. New Preferences checkbox Mark wind (off by default, saved in `fields.playerPrefs`): at every mark an arrow pointing downwind and a badge with the speed (m/s) and the direction it comes from (degrees)
+- [ ] Mark wind speech bubbles: the Mark wind overlay is a comic-book speech bubble above each mark in two centred lines, first the minimap wind arrow with the direction in degrees, then the speed in m/s. Body and downward tail are one outline (`src/speech-bubble.js`), and the bubble keeps a fixed screen size with its tail tip pinned just above the buoy at every zoom (the buoy radius in screen px plus a 2 px gap)

@@ -15,7 +15,9 @@ import { ConstantWind, windSample } from '../src/wind.js';
 import { SimCore } from '../src/host.js';
 import { Room, roundJson } from '../apps/server/room.js';
 import { parseServerMessage } from '../src/wire-codec.js';
-import { buildGuides, markWindGuides, markWindLabel, MARK_WIND_BADGE_DY } from '../src/scene-build.js';
+import { buildGuides, markWindGuides, markWindLines } from '../src/scene-build.js';
+import { MARK_RADIUS } from '../src/mark.js';
+import { SPEECH_LINE_H, SPEECH_PAD_X, SPEECH_PAD_Y, SPEECH_RADIUS, SPEECH_TAIL_H, SPEECH_TAIL_W, SPEECH_TIP_GAP_PX, speechBubblePath, speechBubbleSize, tipOffsetPx, traceSpeechBubble } from '../src/speech-bubble.js';
 import { WIND_ARROW_FILL, WIND_ARROW_PATH, WIND_ARROW_PX, WIND_ARROW_VIEW, windTowardDeg } from '../src/wind-arrow.js';
 import { View } from '../src/view.js';
 import { setting, settingDefault, isReplayDisplaySetting } from '../src/settings-registry.js';
@@ -147,23 +149,72 @@ test('server room: measured wind and per-mark samples reach a client without the
   room.stop();
 });
 
-test('overlay: per-mark badge with the minimap arrow, direction and speed', () => {
+test('overlay: per-mark speech bubble anchored on the buoy, two lines (arrow + direction, speed)', () => {
   const g = markWindGuides([[10, 20], [0, 0], [5, 5]], [[270, 4.26], null, [359, 3]]);
-  assert.equal(g.length, 2, 'one badge per mark with a sample');
-  assert.ok(g.every((x) => x.type === 'label' && x.badge), 'no line segments: the arrow is on the badge');
-  assert.deepEqual(g.map((l) => l.lines[0].text), ['-90° 4.3 m/s', '-1° 3.0 m/s']);
-  assert.deepEqual(g.map((l) => l.lines[0].role), ['wind', 'wind']);
-  // Just below the buoy.
-  assert.deepEqual([g[0].x, g[0].y], [10, 20 - MARK_WIND_BADGE_DY]);
-  // Arrow turned to where the wind blows to, like the minimap (from + 180°):
-  // from west (270°) → 90° (east), from 359° → 179°.
+  assert.equal(g.length, 2, 'one bubble per mark with a sample');
+  assert.ok(g.every((x) => x.type === 'label' && x.badge && x.bubble), 'no line segments: the arrow is in the bubble');
+  // Anchored at the buoy centre (not offset in world m) with the buoy radius.
+  assert.deepEqual(g.map((l) => [l.x, l.y, l.anchorR]), [[10, 20, MARK_RADIUS], [5, 5, MARK_RADIUS]]);
+  // Line 1: arrow + direction; line 2: speed.
+  assert.deepEqual(g.map((l) => l.lines.map((x) => x.text)), [['-90°', '4.3 m/s'], ['-1°', '3.0 m/s']]);
+  assert.deepEqual(g[0].lines.map((x) => x.role), ['wind', 'wind']);
+  assert.equal(g[0].lines[1].arrow, undefined, 'the arrow is on line 1 only');
+  // Arrow turned to where the wind blows to, like the minimap (from + 180°).
   assert.deepEqual(g.map((l) => l.lines[0].arrow), [90, 179]);
   for (const from of [0, 5.4, 90, 181, 270, 359.7]) {
     const lbl = markWindGuides([[0, 0]], [[from, 4]])[0].lines[0];
     assert.equal(lbl.arrow, Math.round(roomWindReadout({ rw: [from, 4] }).towardDeg) % 360, `from ${from}`);
   }
-  assert.equal(markWindLabel([180, 5]), '180° 5.0 m/s');
+  assert.deepEqual(markWindLines([180, 5], 3).map((l) => [l.text, l.id]), [['180°', 'mw3'], ['5.0 m/s', 'mw3']]);
   assert.deepEqual(markWindGuides(null, null), []);
+});
+
+test('speech bubble: body sized for two lines, tail below, one closed outline (no seam)', () => {
+  const { w, h, bodyH } = speechBubbleSize(60, 2);
+  assert.equal(w, 60 + 2 * SPEECH_PAD_X);
+  assert.equal(bodyH, 2 * SPEECH_LINE_H + 2 * SPEECH_PAD_Y);
+  assert.equal(h, bodyH + SPEECH_TAIL_H);
+  const ops = speechBubblePath(w, bodyH, h);
+  // One subpath: a single move at the start, closed at the end, no other M.
+  assert.equal(ops[0][0], 'M');
+  assert.equal(ops.filter((o) => o[0] === 'M').length, 1);
+  assert.equal(ops[ops.length - 1][0], 'Z');
+  // The tail is part of the same outline: base corners on the body's bottom
+  // edge, tip at the bottom centre of the texture, pointing down.
+  const lines = ops.filter((o) => o[0] === 'L');
+  assert.equal(lines.length, 3);
+  const [b1, tip, b2] = lines;
+  assert.ok(Math.abs(tip[1] - w / 2) < 1e-9 && Math.abs(tip[2] - (h - 0.5)) < 1e-9, JSON.stringify(tip));
+  assert.ok(b1[2] === bodyH - 0.5 && b2[2] === bodyH - 0.5, 'tail base on the bottom edge');
+  assert.ok(Math.abs(b1[1] - b2[1] - SPEECH_TAIL_W) < 1e-9 && b1[1] > tip[1] && b2[1] < tip[1], 'centred, symmetric');
+  assert.ok(tip[2] > b1[2], 'tip below the body: points down to the mark');
+  // Tracing draws exactly one path with the tail vertices.
+  const calls = [];
+  const ctx = { beginPath: () => calls.push('b'), moveTo: () => calls.push('m'), lineTo: () => calls.push('l'), arcTo: () => calls.push('a'), closePath: () => calls.push('z') };
+  traceSpeechBubble(ctx, ops);
+  assert.equal(calls.join(''), 'bmaalllaaz');
+  // Narrow content still leaves room for the tail between the corners.
+  assert.ok(speechBubbleSize(0, 2).w >= SPEECH_TAIL_W + 2 * SPEECH_RADIUS);
+});
+
+test('speech bubble: tail tip pinned above the buoy at every zoom', () => {
+  // worldPerPx: m per screen px. The tip is the buoy's screen radius plus a
+  // fixed gap above the buoy centre: in world terms always MARK_RADIUS plus
+  // SPEECH_TIP_GAP_PX px, so it never floats off or covers the buoy.
+  for (const wpp of [1 / 70, 1 / 30, 1 / 10, 0.5, 2]) {
+    const px = tipOffsetPx(MARK_RADIUS, wpp);
+    assert.ok(Math.abs(px - (MARK_RADIUS / wpp + SPEECH_TIP_GAP_PX)) < 1e-9);
+    const worldAboveCentre = px * wpp;
+    assert.ok(worldAboveCentre >= MARK_RADIUS, 'tip outside the buoy');
+    assert.ok(Math.abs((worldAboveCentre - MARK_RADIUS) / wpp - SPEECH_TIP_GAP_PX) < 1e-9, 'same pixel gap at every zoom');
+  }
+  assert.equal(tipOffsetPx(undefined, 0.1), SPEECH_TIP_GAP_PX);
+  assert.equal(tipOffsetPx(MARK_RADIUS, 0), SPEECH_TIP_GAP_PX);
+  // The renderer uses it for bubbles (label.anchorR) and paints bubbles for wind lines.
+  const renderer = fs.readFileSync(new URL('../src/renderer.js', import.meta.url), 'utf8');
+  assert.match(renderer, /label\.anchorR !== undefined \? tipOffsetPx\(label\.anchorR, s\)/);
+  assert.match(renderer, /lines\.every\(\(l\) => l\.role === 'wind'\)\) return paintWindBubbleTexture/);
+  assert.match(renderer, /traceSpeechBubble\(ctx, speechBubblePath\(width, bodyH, height\)\)/);
 });
 
 test('overlay arrow is the minimap arrow: same path, fill, size and rotation', () => {
