@@ -1,7 +1,9 @@
 // No-go zones (bot-rules.js noGoZones / zoneHit) and their debug draw.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { noGoZones, zoneHit, WALL_ZONE_M, segmentDistance, capsuleOutside, zoneCapsule, ZONE_R_NOW_M, ZONE_R_AHEAD_M } from '../src/bot-rules.js';
+import './dom-stub.mjs';
+import { snapshot, noGoZones, zoneHit, WALL_ZONE_M, segmentDistance, capsuleOutside, zoneCapsule, ZONE_R_NOW_M, ZONE_R_AHEAD_M, DANGER_SOFT, DANGER_ROW } from '../src/bot-rules.js';
+import { headingForTwa } from '../src/course-bot.js';
 import { botAimGuides } from '../src/scene-build.js';
 
 // Right-of-way ovals are level 1 and ignored by zoneHit unless asked for.
@@ -100,4 +102,96 @@ test('debug draw: tapered outline reaches 4 m at the boat end and 6 m ahead', ()
   assert.ok(near.some((q) => Math.abs(Math.abs(q.y1) - 4) < 0.05), JSON.stringify(near));
   const far = g.filter((q) => Math.abs(q.x1 - 40) < 0.3 && Math.abs(q.y1) > 3);
   assert.ok(far.some((q) => Math.abs(Math.abs(q.y1) - 6) < 0.05), JSON.stringify(far));
+});
+
+// Rule 11 / 12: a simple stationary level-2 circle around the right-of-way
+// boat's position now, instead of the 8 s D1 oval.
+const ZWIND = 90; // from +Y
+function zboat(id, x, y, twa, speed = 2) {
+  const h = headingForTwa(twa, ZWIND);
+  const fx = Math.sin(h), fy = -Math.cos(h);
+  const rx = fy, ry = -fx;
+  const pts = [[2, 0], [0.6, 0.7], [-2, 0.7], [-2, -0.7], [0.6, -0.7]].map(([a, b]) => ({ x: x + fx * a + rx * b, y: y + fy * a + ry * b }));
+  return snapshot({ boatId: id, x, y, hull_angle: h, twa, vx: fx * speed, vy: fy * speed, _ruleHull: pts, tacking: false });
+}
+
+function assertStationaryD2(z, rule, o) {
+  assert.equal(z.kind, 'row');
+  assert.equal(z.rule, rule);
+  assert.equal(z.stationary, true);
+  assert.equal(z.danger, DANGER_ROW);
+  assert.equal(z.meetDanger, DANGER_ROW);
+  assert.equal(z.vx, 0);
+  assert.equal(z.vy, 0);
+  assert.equal(z.x, o.x);
+  assert.equal(z.y, o.y);
+  assert.equal(z.r, 3);
+  assert.equal(z.r, ZONE_R_NOW_M);
+  assert.equal(z.r2, ZONE_R_NOW_M);
+  const cap = zoneCapsule(z);
+  assert.deepEqual(cap.a, cap.b, 'zero-length capsule: a circle');
+}
+
+test('Rule 11: windward keep-clear boat gets a stationary D2 circle around the leeward boat', () => {
+  const lee = zboat('l', 0, 0, -50, 2);
+  const win = zboat('w', 2.4, 4.4, -45, 2.4);
+  const zones = noGoZones(win, [lee], ZWIND);
+  assert.equal(zones.length, 1);
+  assertStationaryD2(zones[0], 'Rule 11', lee);
+  assert.equal(noGoZones(lee, [win], ZWIND).length, 0, 'the leeward right-of-way boat gets no zone');
+});
+
+test('Rule 12: clear-astern keep-clear boat gets a stationary D2 circle around the boat ahead', () => {
+  const ahead = zboat('a', 0, 0, -50, 1);
+  const h = headingForTwa(-50, ZWIND);
+  const astern = zboat('b', -Math.sin(h) * 7, Math.cos(h) * 7, -50, 2.5);
+  const zones = noGoZones(astern, [ahead], ZWIND);
+  assert.equal(zones.length, 1);
+  assertStationaryD2(zones[0], 'Rule 12', ahead);
+});
+
+test('Rule 10 keeps the D1 velocity oval (danger 1, moving with her velocity)', () => {
+  const port = zboat('p', -8, -19, 50);
+  const stbd = zboat('s', 12, -19, -50, 2.7);
+  const zones = noGoZones(port, [stbd], ZWIND);
+  assert.equal(zones.length, 1);
+  const z = zones[0];
+  assert.equal(z.rule, 'Rule 10');
+  assert.equal(z.stationary, undefined);
+  assert.equal(z.danger, DANGER_SOFT);
+  assert.equal(z.meetDanger, DANGER_ROW);
+  assert.equal(z.vx, stbd.vx);
+  assert.equal(z.vy, stbd.vy);
+  assert.ok(Math.hypot(z.vx, z.vy) > 1);
+});
+
+test('Rule 18 mark-room keeps the moving row zone of the boat entitled to room', () => {
+  const me = zboat('m', 0, 0, -50, 2);
+  const inside = { ...zboat('i', 3, 5, -50, 2), room: true };
+  const zones = noGoZones(me, [inside], ZWIND, { mark: { x: 2, y: 8 } });
+  const row = zones.find((z) => z.kind === 'row');
+  assert.ok(row, 'row zone for the boat entitled to mark-room');
+  assert.equal(row.rule, 'Rule 18');
+  assert.equal(row.stationary, undefined);
+  assert.equal(row.danger, DANGER_SOFT);
+  assert.equal(row.vx, inside.vx);
+  assert.equal(row.vy, inside.vy);
+  assert.ok(zones.some((z) => z.kind === 'room'), 'mark-room circle around the mark');
+});
+
+test('debug draw: a zero-length D2 capsule is a clean dashed circle with one D2 badge', () => {
+  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [40, 0], zn: [[5, 5, 3, 5, 5, 3, DANGER_ROW]] }], { bot_aim_point: true });
+  const ring = g.filter((q) => q.type === 'guide' && [q.x1, q.y1, q.x2, q.y2].every(Number.isFinite)
+    && Math.hypot((q.x1 + q.x2) / 2 - 5, (q.y1 + q.y2) / 2 - 5) < 3.2);
+  assert.ok(ring.length >= 12, 'circle outline drawn: ' + ring.length);
+  for (const q of ring) {
+    assert.equal(q.opacity, 0.6, 'D2 drawn at opacity 0.6');
+    for (const [x, y] of [[q.x1, q.y1], [q.x2, q.y2]]) assert.ok(Math.abs(Math.hypot(x - 5, y - 5) - 3) < 0.1, 'on the 3 m circle');
+  }
+  // Covers all directions around the centre.
+  const quads = new Set(ring.map((q) => (q.x1 >= 5 ? 1 : 0) + (q.y1 >= 5 ? 2 : 0)));
+  assert.equal(quads.size, 4, 'outline all round the circle');
+  assert.equal(g.some((q) => [q.x1, q.y1, q.x2, q.y2, q.x, q.y].some((v) => v !== undefined && !Number.isFinite(v))), false, 'no NaN');
+  const labels = g.filter((q) => q.type === 'label').map((q) => q.lines[0].text);
+  assert.deepEqual(labels, ['danger zone · D2']);
 });

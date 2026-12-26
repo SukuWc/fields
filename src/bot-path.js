@@ -544,6 +544,7 @@ export function meetings(pts, zones, speed = PATH_SPEED_MPS, dist0 = 0, used = n
   const out = [];
   for (const z of zones || []) {
     if (!z || z.kind !== 'row' || !Number.isFinite(z.x)) continue;
+    if (z.stationary) continue;   // Rule 11 / 12: the stationary D2 circle itself, no meeting circle
     if (meetingDanger(z) < minDanger) continue;
     let best = null, along = dist0, d0 = null;
     for (let i = 1; i < pts.length && !(best && best.stop); i++) {
