@@ -143,6 +143,8 @@ export function tomlFromBody(raw, contentType) {
 export function startServer({ port = 8787, host = '0.0.0.0', lockstep = false, fieldHz = FIELD_HZ, fieldTol = FIELD_TOL, graceMs = GRACE_MS, fixedRooms = [], staticDir = null, adminSecret = process.env.ADMIN_SECRET, adminGate = true, deflate = false, wtPort = 0, wtNames = null, rtcPortRange = null, rtcAnnounceIp = null, tls = null, telemetry = null } = {}) {
   // Room telemetry to Mixpanel EU (apps/server/telemetry.js): no-op unless MIXPANEL_TOKEN is set.
   const telem = telemetry || telemetryFromEnv();
+  // Every telemetry event carries the sim backend this process runs (sim_backend).
+  if (telem.enabled) telem.simBackend = simBackend.name || 'js';
   const secret = normalizeAdminSecret(adminSecret);
   const adminEnabled = !!secret;
   const rooms = new Map();
