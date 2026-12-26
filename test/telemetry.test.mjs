@@ -171,7 +171,48 @@ const fakeRoom = (name = 'europe-1') => ({
   await srv.close();
 }
 
-// 8. Telemetry off: room runs unchanged, nothing queued.
+// 8. sim_backend on every event, including each race start (room_restart).
+{
+  const f = fakeFetch();
+  const t = new Telemetry({ token: 'tok', fetchImpl: f, timers: false });
+  const room = fakeRoom();
+  t.serverStart({ rooms: ['europe-1'] });
+  t.restart(room, 'vote', { kind: 'new_core' });
+  t.roomCreated(room);
+  t.emitPerf();
+  await t.flush();
+  const evs = f.calls.flatMap((c) => c.body);
+  check('default sim_backend is js on every event', evs.length === 4 && evs.every((e) => e.properties.sim_backend === 'js'), JSON.stringify(evs.map((e) => [e.event, e.properties.sim_backend])));
+
+  const g = fakeFetch();
+  const u = new Telemetry({ token: 'tok', fetchImpl: g, timers: false, simBackend: 'native' });
+  u.serverStart({ rooms: ['europe-1'] });
+  u.restart(room, 'finished', { kind: 'scenario' });
+  u.restart(room, 'restart', { kind: 'scenario' });
+  await u.flush();
+  const ue = g.calls.flatMap((c) => c.body);
+  const restarts = ue.filter((e) => e.event === 'room_restart');
+  check('overridden sim_backend native on each room_restart', restarts.length === 2 && restarts.every((e) => e.properties.sim_backend === 'native'), JSON.stringify(restarts.map((e) => e.properties.sim_backend)));
+  check('overridden sim_backend native on server_start', ue.some((e) => e.event === 'server_start' && e.properties.sim_backend === 'native'));
+
+  // Through a real server: startServer stamps the installed backend.
+  const h = fakeFetch();
+  const v = new Telemetry({ token: 'tok', fetchImpl: h, timers: false });
+  const srv = await startServer({ port: 0, fixedRooms: ['europe-1'], telemetry: v, adminGate: false });
+  const r2 = srv.rooms.get('europe-1');
+  r2.newRace('vote');
+  await sleep(20);
+  v.emitPerf();
+  await v.shutdown('test', 2000);
+  const he = h.calls.flatMap((c) => c.body);
+  const want = process.env.SIM_BACKEND || 'js';
+  check('server stamps the installed sim backend on every event', he.length > 0 && he.every((e) => e.properties.sim_backend === want), JSON.stringify([...new Set(he.map((e) => e.event + ':' + e.properties.sim_backend))]));
+  check('server room_restart (race start) carries sim_backend', he.some((e) => e.event === 'room_restart' && e.properties.sim_backend === want));
+  check('server room_perf and server_start carry sim_backend', he.some((e) => e.event === 'room_perf' && e.properties.sim_backend === want) && he.some((e) => e.event === 'server_start' && e.properties.sim_backend === want));
+  await srv.close();
+}
+
+// 9. Telemetry off: room runs unchanged, nothing queued.
 {
   const r = new Room('x', {});
   check('Room default telemetry is the no-op', r.telemetry instanceof NoopTelemetry);

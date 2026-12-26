@@ -120,7 +120,7 @@ export class NoopTelemetry {
 
 export class Telemetry {
   constructor({
-    token, host = MIXPANEL_EU_HOST, env = 'production', build = null,
+    token, host = MIXPANEL_EU_HOST, env = 'production', build = null, simBackend = 'js',
     perfIntervalS = DEFAULT_PERF_INTERVAL_S, flushS = DEFAULT_FLUSH_S, queueMax = DEFAULT_QUEUE_MAX,
     fetchImpl = globalThis.fetch, now = () => Date.now(), log = console, retryBaseMs = 2000, retryMaxMs = 60000, maxAttempts = 8,
     timers = true,
@@ -130,6 +130,8 @@ export class Telemetry {
     this.host = String(host || MIXPANEL_EU_HOST).replace(/\/+$/, '');
     this.env = env;
     this.build = build;
+    // Sim backend the server runs (SIM_BACKEND: js, wasm, native, ...), on every event.
+    this.simBackend = simBackend || 'js';
     this.perfIntervalS = perfIntervalS;
     this.windowCap = Math.ceil(perfIntervalS * TICK_HZ * 1.1) + 64;
     this.flushS = flushS;
@@ -181,6 +183,7 @@ export class Telemetry {
         env: this.env,
         server_id: this.serverId,
         ...(this.build ? { build: this.build } : {}),
+        sim_backend: this.simBackend,
         ...props,
       },
     };

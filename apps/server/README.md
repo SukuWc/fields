@@ -178,6 +178,8 @@ Telemetry values the readout floors travel floored (whole units or tenths, as in
 | `MIXPANEL_FLUSH_S` | `30` | how often queued events are sent |
 | `MIXPANEL_ENV` | `NODE_ENV` or `production` | `env` property on every event (use `dev-test` for tests) |
 
+Every event carries `env`, `server_id`, `build` (when known) and `sim_backend`: the sim backend the server runs (`SIM_BACKEND`, `js` by default; `wasm`, `wasm-fused`, `wasm-ref`, `native`, `native-fused`, `native-ref`). This lets `room_restart` (each race start) and `room_perf` be split by backend in Mixpanel.
+
 Events (all `distinct_id` = `room:<room name>`, except `server_start` / `server_stop` = `server`):
 
 - `room_perf`, one per room per interval: `window_s`, `ticks`, `tick_hz`, `sim_time_ratio` (sim seconds per wall second; < 1 = behind real time), `tick_ms_*` (physics + field encode: min, mean, p50, p95, p99, max), `physics_ms_*`, `publish_ms_*` (encode + send to clients), `interval_ms_*` (broadcast to broadcast), `timer_lag_ms_*` (slot timer fired late), `overrun_count` / `overrun_pct` (tick work > 33.3 ms), `busy_pct`, `clients`, `clients_max`, `boats`, `boats_max`, `field_subscribers`, `field_ticks`, `out_bytes`, `out_frame_bytes`, `out_field_bytes`, `out_bytes_per_s`, `out_messages`, `out_messages_per_s`, `send_skips`, `loop_lag_*_ms` (process event-loop delay), `telemetry_queue`, `telemetry_dropped`.
