@@ -10,6 +10,8 @@ import { PATH_TACK_COST_M } from './bot-path.js';
 // buildScene(state, statics, view) → { guides, bodies, hud, rowCircles? }
 import { unionMaskBorderLines, RefinementDomain } from './boltzmann.js';
 import { windArrowSegments } from './wind.js';
+import { signedDeg } from './instrument-readout.js';
+import { windTowardDeg } from './wind-arrow.js';
 import { boatGuides } from './boat-draw.js';
 import { boatColor } from './boat-colors.js';
 import { ghostGuide, ghostDrawn } from './finish-ghost.js';
@@ -309,6 +311,28 @@ export function botAimGuides(boats, view) {
   return out;
 }
 
+// Mark wind overlay: per mark with a finite sample (state.mk positions,
+// state.mw [from compass °, m/s]) a badge just below the buoy like the
+// minimap's room wind indicator: the same arrow (wind-arrow.js: shape, fill
+// #7fd3ff, 16 px, turned to where the wind blows to, north up), then the
+// direction the wind comes from (signed degrees like ROOM WD and the
+// minimap: 359° reads −1°) and the speed (m/s, one decimal). Badges are a
+// fixed screen size, so the arrow stays crisp and visible at any zoom.
+export const MARK_WIND_BADGE_DY = 3.4;
+export function markWindLabel(w) {
+  return signedDeg(w[0]) + '° ' + w[1].toFixed(1) + ' m/s';
+}
+export function markWindGuides(mk, mw) {
+  const out = [];
+  if (!Array.isArray(mk) || !Array.isArray(mw)) return out;
+  for (let i = 0; i < mk.length && i < mw.length; i++) {
+    const p = mk[i], w = mw[i];
+    if (!p || !w || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(w[0]) || !Number.isFinite(w[1])) continue;
+    out.push({ type: 'label', badge: true, x: p[0], y: p[1] - MARK_WIND_BADGE_DY, lines: [{ text: markWindLabel(w), role: 'wind', id: 'mw' + i, arrow: Math.round(windTowardDeg(w[0])) % 360 }] });
+  }
+  return out;
+}
+
 // Guides in the order the old present.js presentStep drew them. view: the
 // client's View (dev-mode wind arrow position).
 export function buildGuides(state, statics, view) {
@@ -395,6 +419,9 @@ export function buildGuides(state, statics, view) {
   if (state.ladder) guides.push(...ladderGuidesFromState(state.ladder));
   if (state.layline) guides.push(...laylineGuidesFromState(state.layline));
   if (state.gust) guides.push(...gustGuidesFromState(state.gust));
+  // Preferences "Mark wind" (view.show_mark_wind, off by default): the wind
+  // measured at each mark (state.mw, room-wind.js) as an arrow and a badge.
+  if (view && view.show_mark_wind && state.mw) guides.push(...markWindGuides(state.mk, state.mw));
   if (state.wind !== undefined && view) {
     // The arrow points downwind, along the flow.
     const ox = view.camera_position_x - 14;

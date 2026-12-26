@@ -19,6 +19,8 @@ export class View {
     this.show_row_outline = false;
     this.show_row_lines = true;
     this.show_boat_names = true;
+    // Preferences "Mark wind": per-mark measured wind overlay (scene-build.js markWindGuides).
+    this.show_mark_wind = false;
     this.mark_names = false;
     this.show_fields = false;
     this.show_ladder = true;
@@ -75,6 +77,7 @@ export class View {
   input_show_row_outline(e) { this.show_row_outline = !!e; }
   input_show_row_lines(e) { this.show_row_lines = !!e; }
   input_show_boat_names(e) { this.show_boat_names = !!e; }
+  input_show_mark_wind(e) { this.show_mark_wind = !!e; }
   input_mark_names(e) { this.mark_names = !!e; }
   input_camera_follow(e) { this.camera_follow = e; }
 

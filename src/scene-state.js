@@ -42,9 +42,15 @@
 //          c: [children] }; absent in dev mode
 //   wind   dev mode: flow direction (deg) for the wind arrow
 //   rw     room wind: [from (compass °, 0 = from north), speed (m/s)], the
-//          applied boundary / forcing wind (map.wind_direction / wind_speed:
-//          the base wind, or the wind schedule when it is on), not a local
-//          field sample; the minimap's wind indicator (minimap.js)
+//          MEASURED room wind (room-wind.js measuredRoomWind): the vector
+//          average of the field wind sampled at every mark buoy (mk); with
+//          no marks the applied boundary / forcing wind (map.wind_direction /
+//          wind_speed: the base wind, or the wind schedule when it is on).
+//          The ROOM WD / WS tiles and chart strips and the minimap's wind
+//          indicator (instrument-readout.js, minimap.js). Exact (markExact)
+//   rwn    marks averaged into rw; 0 when rw is the boundary-wind fallback
+//   mw     per-mark wind, aligned with mk: [[from compass ° (0.1), m/s
+//          (0.01)] | null, ...]; the Mark wind overlay (scene-build.js)
 //   ladder ladder lines (ladder-lines.js): square to the wind at the next
 //          course target (gate/finish mid or a mark), 10 m apart on the
 //          approach side, each between the laylines and inside the map,
@@ -83,6 +89,7 @@ import {
 import { markTouchState } from './mark-touch.js';
 import { hudState } from './hud.js';
 import { markExact } from './host-protocol.js';
+import { boundaryRoomWind, measuredRoomWind } from './room-wind.js';
 import {
   ladderAnchorsForSim,
   ladderDrawable,
@@ -379,9 +386,18 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
     const wind = map.get_wind(0, 0);
     s.wind = Math.atan2(wind.vy, wind.vx) * 180 / Math.PI;
   }
-  if (Number.isFinite(map.wind_direction) && Number.isFinite(map.wind_speed)) {
-    s.rw = [(((90 - map.wind_direction) % 360) + 360) % 360, map.wind_speed];
+  // Room wind (room-wind.js): the vector average of the field wind sampled
+  // at every mark buoy (state.mk positions), the boundary wind when there
+  // are no marks (rwn 0). Read-only sampling: no sim state changes.
+  const room = measuredRoomWind(s.mk || [], (x, y) => map.get_wind(x, y), boundaryRoomWind(map));
+  if (room.rw) {
+    // Exact: the tiles, chart and minimap print it.
+    s.rw = markExact(room.rw);
+    s.rwn = room.n;
   }
+  // Per-mark samples (aligned with state.mk) for the Preferences "Mark wind"
+  // overlay: [from compass ° (0.1), m/s (0.01)] or null.
+  if (room.marks.length) s.mw = room.marks.map((w) => (w ? [Math.round(w[0] * 10) / 10 % 360, Math.round(w[1] * 100) / 100] : null));
   s.bt = bodies.bt;
   return s;
 }

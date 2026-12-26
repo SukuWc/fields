@@ -82,6 +82,8 @@ export const SETTINGS = [
   { id: 'show_row_outline', scope: 'player', panel: 'player', type: 'bool', default: false },
   { id: 'show_row_lines', scope: 'player', panel: 'player', type: 'bool', default: true },
   { id: 'show_boat_names', scope: 'player', panel: 'player', type: 'bool', default: true },
+  // Mark wind overlay: the wind measured at each mark (speed, direction, arrow).
+  { id: 'show_mark_wind', scope: 'player', panel: 'player', type: 'bool', default: false },
   // Computer-player debug overlay (scene-build.js botAimGuides): aim point, planned paths, meeting circles and danger zones.
   { id: 'bot_aim_point', scope: 'player', panel: 'player', type: 'bool', default: false },
   { id: 'camera_follow', scope: 'player', panel: 'player', type: 'bool', default: false },
@@ -308,6 +310,7 @@ export const REPLAY_DISPLAY_SETTING_IDS = new Set([
   'show_row_outline',
   'show_row_lines',
   'show_boat_names',
+  'show_mark_wind',
   'bot_aim_point',
   'mark_names',
   'camera_follow',

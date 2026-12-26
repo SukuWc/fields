@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WIND_ARROW_FILL, WIND_ARROW_PATH, WIND_ARROW_PX, WIND_ARROW_VIEW } from './wind-arrow.js';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
@@ -252,6 +253,7 @@ function labelSignature(lines) {
     if (i) sig += '|';
     sig += (line.role || '') + ':' + (line.id || '') + ':' + line.text;
     if (line.place !== undefined) sig += ':p' + line.place;
+    if (line.arrow !== undefined) sig += ':a' + line.arrow;
     if (line.pen !== undefined) sig += ':n' + line.pen;
   }
   return sig;
@@ -335,6 +337,23 @@ function paintPlaceChip(ctx, place, x, y) {
   return w;
 }
 
+// The minimap's wind arrow (index.html .mm-wind-arrow; wind-arrow.js), centred
+// on (cx, cy), WIND_ARROW_PX wide, turned clockwise by towardDeg (north up).
+let windArrowPath = null;
+function paintWindArrow(ctx, cx, cy, towardDeg) {
+  if (!windArrowPath) windArrowPath = new Path2D(WIND_ARROW_PATH);
+  const style = ctx.fillStyle;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(towardDeg * Math.PI / 180);
+  const k = WIND_ARROW_PX / WIND_ARROW_VIEW;
+  ctx.scale(k, k);
+  ctx.fillStyle = WIND_ARROW_FILL;
+  ctx.fill(windArrowPath);
+  ctx.restore();
+  ctx.fillStyle = style;
+}
+
 // Pending penalty count inside a name badge (scene-build.js line.pen): a red
 // disc with the count, after the name. Same shape as the finish place chip.
 function penChipText(pen) { return String(pen); }
@@ -371,7 +390,9 @@ function paintLabelTexture(lines) {
   const next = role0 === 'next';
   const rounded = role0 === 'rounded';
   const markno = role0 === 'markno';
-  const compact = badge || place || turn || cleared || next || rounded || markno;
+  // Mark wind (scene-build.js markWindGuides): the minimap's wind pill.
+  const wind = role0 === 'wind';
+  const compact = badge || place || turn || cleared || next || rounded || markno || wind;
   const rule15 = lines.some((line) => line.id === '15' && line.role === 'final');
   const fontPx = compact ? 12 : 14;
   const font = '700 ' + fontPx + 'px "Albert Sans", system-ui, sans-serif';
@@ -384,7 +405,11 @@ function paintLabelTexture(lines) {
   measure.font = font;
   // A finish place (name badge, line.place) sits before the text.
   const PLACE_GAP = 4;
+  // A wind arrow (line.arrow, wind-arrow.js) sits before the text too; a
+  // pending penalty count (line.pen) after it.
+  const ARROW_GAP = 4;
   const chipW = (line) => (line.place !== undefined ? placeChipWidth(measure, line.place) + PLACE_GAP : 0)
+    + (line.arrow !== undefined ? WIND_ARROW_PX + ARROW_GAP : 0)
     + (line.pen !== undefined ? penChipWidth(measure, line.pen) + PLACE_GAP : 0);
   let maxW = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -429,6 +454,10 @@ function paintLabelTexture(lines) {
     ctx.fillStyle = 'rgba(50, 56, 64, 0.85)';
     ctx.fill();
     ctx.strokeStyle = '#8a96a3';
+  } else if (wind) {
+    ctx.fillStyle = 'rgba(11, 23, 71, 0.85)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
   } else if (markno) {
     ctx.fillStyle = 'rgba(70, 36, 0, 0.9)';
     ctx.fill();
@@ -467,6 +496,10 @@ function paintLabelTexture(lines) {
       tx += paintPlaceChip(ctx, line.place, padX, y) + PLACE_GAP;
       ctx.font = inhibited ? dimFont : font;
       ctx.fillStyle = style;
+    }
+    if (line.arrow !== undefined) {
+      paintWindArrow(ctx, tx + WIND_ARROW_PX / 2, y, line.arrow);
+      tx += WIND_ARROW_PX + ARROW_GAP;
     }
     ctx.fillText(line.text, tx, y);
     if (line.pen !== undefined) {
