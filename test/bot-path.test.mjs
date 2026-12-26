@@ -313,3 +313,48 @@ test('Rule 10: planPath still computes the D2 meeting circle ahead of the starbo
   // The meeting circle is where she will be, ahead of her position now.
   assert.ok(Math.hypot(r.meets[0].x - stbd.x, r.meets[0].y - stbd.y) > 1, JSON.stringify(r.meets[0]));
 });
+
+// Replay europe-1-my4gbez1-1: after the start Bot 1 beat up the right side of
+// the 100 x 200 m map (virtual room boundary x = ±40, danger-zone edge
+// ±36). The zig-zag put its boundary turning points exactly on ±36, and
+// floating-point rounding sometimes landed them a few ulps outside, so
+// pathDanger read a phantom boundary hit (danger 4) and the bot tacked back
+// and forth ("lower danger") along the right boundary. Boundary turning
+// points now sit PATH_BOUNDARY_TURN_M inside the edge.
+test('boundary turning points stay inside the boundary danger zone (replay europe-1-my4gbez1-1)', async () => {
+  const { PATH_BOUNDARY_TURN_M, pathDanger } = await import('../src/bot-path.js');
+  const boundary = { x: 40, yMin: -90, yMax: 90 };
+  const zones = [
+    { kind: 'boundary', danger: 4, x: 40, halfW: 36, yMin: -90, yMax: 90 },
+    { kind: 'wall', danger: 4, halfW: 46, halfH: 96 },
+  ];
+  const edge = boundary.x - 4;   // 36
+  // [x, y, wind math deg, aim x, aim y] recorded from the replay, +20..+52 s.
+  const fixtures = [
+    [21.97419172303007, -64.0706543225419, 88.43264158435689, 5, 65],
+    [28.647431626322366, -59.625887550931786, 86.36965251140252, 5, 65],
+    [30.8164059106877, -53.21775140167933, 85.46089895728483, 5, 65],
+    [31.904321788865865, -36.43631643652152, 85.1529961318748, 5, 65],
+    [30.814814993898697, -35.412426584578704, 87.23343752105522, 5, 65],
+    [30.74429109095842, -28.50266163893041, 86.84748377383085, 5, 65],
+  ];
+  let bouncedLeft = 0, bouncedRight = 0;
+  for (const [x, y, wind, ax, ay] of fixtures) {
+    for (const s of [1, -1]) {
+      const P = planPath({ x, y }, { x: ax, y: ay }, wind, s, zones, map, { vmgDeg: 50, wallMarginM: 9, boundary });
+      const turns = P.pts.slice(1, -1);
+      for (const q of turns) {
+        assert.ok(Math.abs(q.x) < edge, `turning point inside ±36: ${JSON.stringify(q)} (s=${s}, from ${x},${y})`);
+        assert.ok(Math.abs(q.x) <= edge - PATH_BOUNDARY_TURN_M + 1e-9, `turning point at least ${PATH_BOUNDARY_TURN_M} m inside ±36: ${JSON.stringify(q)}`);
+        if (q.x < -(edge - PATH_BOUNDARY_TURN_M) + 1e-6) bouncedLeft++;
+        if (q.x > edge - PATH_BOUNDARY_TURN_M - 1e-6) bouncedRight++;
+      }
+      assert.equal(P.maxDanger, 0, `maxDanger 0 on tack ${s} from ${x},${y}: ${JSON.stringify(P.pts)}`);
+    }
+  }
+  assert.ok(bouncedLeft > 0 && bouncedRight > 0, `paths bounce off both boundaries (left ${bouncedLeft}, right ${bouncedRight})`);
+
+  // pathDanger itself is not weakened: a leg that really enters |x| > 36 is danger 4.
+  const real = pathDanger([{ x: 30, y: -30 }, { x: 36.5, y: -25 }, { x: 30, y: -20 }], zones);
+  assert.equal(real.maxDanger, 4);
+});
