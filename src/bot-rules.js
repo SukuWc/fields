@@ -258,6 +258,13 @@ export function noGoZones(me, others, windFromDeg, { mark = null, map = null, bo
     if (!k && me.twa > 0 && o.twa < 0) k = { rule: 'Rule 10', giveWay: 'me' };
     if (!k || k.giveWay === 'other') continue;
     if (roomFor) room = true;
+    // Rules 11 (windward) / 12 (clear astern), not mark-room: a simple
+    // stationary level-2 circle around her position now (no 8 s D1 oval, no
+    // time-matched collision-prediction circle).
+    if (!roomFor && (k.rule === 'Rule 11' || k.rule === 'Rule 12')) {
+      zones.push({ kind: 'row', stationary: true, danger: DANGER_ROW, meetDanger: DANGER_ROW, rule: k.rule, other: o.id, x: o.x, y: o.y, vx: 0, vy: 0, r: ZONE_R_NOW_M, r2: ZONE_R_NOW_M });
+      continue;
+    }
     zones.push({ kind: 'row', danger: DANGER_SOFT, meetDanger: DANGER_ROW, rule: k.rule || null, other: o.id, x: o.x, y: o.y, vx: o.vx, vy: o.vy, r: ZONE_R_NOW_M, r2: ZONE_R_AHEAD_M });
   }
   if (room && mark) zones.push({ kind: 'room', danger: DANGER_MARK, other: null, x: mark.x, y: mark.y, vx: 0, vy: 0, r: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M, r2: BOAT_LENGTH_M + MARK_ROOM_EXTRA_M });

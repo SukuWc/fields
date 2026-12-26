@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { planPath, meetings, basePath, pathWindFrame, offWindDeg, closeHauledDir, PATH_TACK_COST_M, PATH_TACK_HYST_M, PATH_TACK_HYST0_M, PATH_CLEAR_M, PATH_SPEED_MPS, pathForScene, PATH_MAX_POINTS, PATH_ACTIVE_M } from '../src/bot-path.js';
-import { capsuleOutside, zoneCapsule } from '../src/bot-rules.js';
+import { snapshot, noGoZones, capsuleOutside, zoneCapsule, DANGER_ROW } from '../src/bot-rules.js';
+import { headingForTwa } from '../src/course-bot.js';
 import { botAimGuides } from '../src/scene-build.js';
 import './dom-stub.mjs';
 import { CourseBot } from '../src/course-bot.js';
@@ -240,4 +241,75 @@ test('overlay label: sailed length plus tacks x 10 m', () => {
   assert.deepEqual(labels({ pl: 220, plr: 200, pt: 2 }), ['200m + 2*10m']);
   assert.deepEqual(labels({ pl: 220, plr: 200, pt: 2, ptl: 210, ptlr: 200, ptt: 1 }), ['200m + 2*10m', 'tack: 200m + 1*10m']);
   assert.deepEqual(labels({ pl: 200, plr: 200, pt: 0, ptl: 210, ptlr: 200, ptt: 1 }), ['200m', 'tack: 200m + 1*10m']);
+});
+
+// Rule 11 / 12: the planner avoids the stationary D2 circle at the
+// right-of-way boat's position now; no collision-prediction meeting circle.
+function pboat(id, x, y, twa, speed = 2) {
+  const h = headingForTwa(twa, WIND);
+  const fx = Math.sin(h), fy = -Math.cos(h);
+  const rx = fy, ry = -fx;
+  const pts = [[2, 0], [0.6, 0.7], [-2, 0.7], [-2, -0.7], [0.6, -0.7]].map(([a, b]) => ({ x: x + fx * a + rx * b, y: y + fy * a + ry * b }));
+  return snapshot({ boatId: id, x, y, hull_angle: h, twa, vx: fx * speed, vy: fy * speed, _ruleHull: pts, tacking: false });
+}
+function minDistTo(pts, c) {
+  let mn = Infinity;
+  for (let i = 1; i < pts.length; i++) for (let k = 0; k <= 40; k++) {
+    const x = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * k / 40, y = pts[i - 1].y + (pts[i].y - pts[i - 1].y) * k / 40;
+    mn = Math.min(mn, Math.hypot(x - c.x, y - c.y));
+  }
+  return mn;
+}
+
+test('Rule 11: planPath wraps the stationary D2 circle at the leeward boat, no meeting circle', () => {
+  const lee = pboat('l', 0, 0, -50, 2);
+  const win = pboat('w', 2.4, 4.4, -45, 2.4);
+  const zones = noGoZones(win, [lee], WIND);
+  assert.equal(zones[0].rule, 'Rule 11');
+  const plain = planPath({ x: win.x, y: win.y }, { x: -6, y: -12 }, WIND, -1, [], map);
+  assert.ok(minDistTo(plain.pts, lee) < 3 + PATH_CLEAR_M, 'without the zone the path crosses her circle');
+  const r = planPath({ x: win.x, y: win.y }, { x: -6, y: -12 }, WIND, -1, zones, map);
+  assert.equal(r.detours, 1);
+  assert.equal(r.blocked, false);
+  assert.ok(minDistTo(r.pts, lee) >= 3 + PATH_CLEAR_M - 0.05, 'stays outside the 3 m circle + clearance: ' + minDistTo(r.pts, lee));
+  assert.deepEqual(r.meets, [], 'no meeting circle computed');
+  assert.deepEqual(meetings(r.pts, zones), []);
+  assert.deepEqual(meetings(plain.pts, zones), [], 'no meeting circle even on a path through her');
+});
+
+test('Rule 12: planPath wraps the stationary D2 circle at the boat ahead, no meeting circle', () => {
+  const ahead = pboat('a', 0, 0, -50, 1);
+  const h = headingForTwa(-50, WIND);
+  const astern = pboat('b', -Math.sin(h) * 7, Math.cos(h) * 7, -50, 2.5);
+  const zones = noGoZones(astern, [ahead], WIND);
+  assert.equal(zones[0].rule, 'Rule 12');
+  const r = planPath({ x: astern.x, y: astern.y }, { x: 0, y: 60 }, WIND, -1, zones, map);
+  assert.equal(r.detours, 1);
+  assert.equal(r.blocked, false);
+  assert.ok(minDistTo(r.pts, ahead) >= 3 + PATH_CLEAR_M - 0.05, 'stays outside the 3 m circle + clearance: ' + minDistTo(r.pts, ahead));
+  assert.deepEqual(r.meets, []);
+});
+
+test('Rule 12: a stationary circle beyond the 10 m activation range is ignored', () => {
+  const ahead = pboat('a', 0, 0, -50, 1);
+  const h = headingForTwa(-50, WIND);
+  const astern = pboat('b', -Math.sin(h) * 14, Math.cos(h) * 14, -50, 2.5);
+  const zones = noGoZones(astern, [ahead], WIND);
+  assert.equal(zones[0].rule, 'Rule 12');
+  const r = planPath({ x: astern.x, y: astern.y }, { x: astern.x + Math.sin(h) * 80, y: astern.y - Math.cos(h) * 80 }, WIND, -1, zones, map);
+  assert.equal(r.detours, 0);
+  assert.deepEqual(r.meets, []);
+});
+
+test('Rule 10: planPath still computes the D2 meeting circle ahead of the starboard boat', () => {
+  const port = pboat('p', -8, -19, 50);
+  const stbd = pboat('s', 12, -19, -50, 2.7);
+  const zones = noGoZones(port, [stbd], WIND);
+  assert.equal(zones[0].rule, 'Rule 10');
+  assert.equal(zones[0].danger, 1);
+  const r = planPath({ x: port.x, y: port.y }, { x: 5, y: 55 }, WIND, 1, zones, map);
+  assert.equal(r.meets.length, 1);
+  assert.equal(r.meets[0].danger, DANGER_ROW);
+  // The meeting circle is where she will be, ahead of her position now.
+  assert.ok(Math.hypot(r.meets[0].x - stbd.x, r.meets[0].y - stbd.y) > 1, JSON.stringify(r.meets[0]));
 });
