@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WIND_ARROW_FILL, WIND_ARROW_PATH, WIND_ARROW_PX, WIND_ARROW_VIEW } from './wind-arrow.js';
+import { SPEECH_LINE_H, SPEECH_PAD_Y, speechBubblePath, speechBubbleSize, tipOffsetPx, traceSpeechBubble } from './speech-bubble.js';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
@@ -378,7 +379,56 @@ function paintPenChip(ctx, pen, x, y) {
   return w;
 }
 
+// Mark wind speech bubble (scene-build.js markWindGuides; speech-bubble.js):
+// navy like the minimap's wind pill, one outline for body and tail, lines
+// centred (line 1: wind arrow + direction, line 2: speed). The tail tip is
+// the texture's bottom centre (renderRuleLabels puts it above the buoy).
+function paintWindBubbleTexture(lines) {
+  const font = '700 12px "Albert Sans", system-ui, sans-serif';
+  const ARROW_GAP = 4;
+  const measure = document.createElement('canvas').getContext('2d');
+  measure.font = font;
+  const lineW = lines.map((l) => measure.measureText(l.text).width + (l.arrow !== undefined ? WIND_ARROW_PX + ARROW_GAP : 0));
+  const { w: width, h: height, bodyH } = speechBubbleSize(Math.max(0, ...lineW), lines.length);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(width * dpr);
+  canvas.height = Math.ceil(height * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, width, height);
+  traceSpeechBubble(ctx, speechBubblePath(width, bodyH, height));
+  ctx.fillStyle = 'rgba(11, 23, 71, 0.9)';
+  ctx.fill();
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.stroke();
+  ctx.font = font;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const y = SPEECH_PAD_Y + SPEECH_LINE_H * i + SPEECH_LINE_H / 2;
+    let tx = (width - lineW[i]) / 2;
+    if (line.arrow !== undefined) {
+      paintWindArrow(ctx, tx + WIND_ARROW_PX / 2, y, line.arrow);
+      tx += WIND_ARROW_PX + ARROW_GAP;
+    }
+    ctx.fillText(line.text, tx, y);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  if (THREE.SRGBColorSpace) texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  return { texture, width, height };
+}
+
 function paintLabelTexture(lines) {
+  if (lines.length && lines.every((l) => l.role === 'wind')) return paintWindBubbleTexture(lines);
   const role0 = lines.length === 1 ? lines[0].role : '';
   if (MEDAL_COLORS[role0]) return paintMedalTexture(lines[0]);
   const badge = role0 === 'badge';
@@ -390,9 +440,7 @@ function paintLabelTexture(lines) {
   const next = role0 === 'next';
   const rounded = role0 === 'rounded';
   const markno = role0 === 'markno';
-  // Mark wind (scene-build.js markWindGuides): the minimap's wind pill.
-  const wind = role0 === 'wind';
-  const compact = badge || place || turn || cleared || next || rounded || markno || wind;
+  const compact = badge || place || turn || cleared || next || rounded || markno;
   const rule15 = lines.some((line) => line.id === '15' && line.role === 'final');
   const fontPx = compact ? 12 : 14;
   const font = '700 ' + fontPx + 'px "Albert Sans", system-ui, sans-serif';
@@ -454,10 +502,6 @@ function paintLabelTexture(lines) {
     ctx.fillStyle = 'rgba(50, 56, 64, 0.85)';
     ctx.fill();
     ctx.strokeStyle = '#8a96a3';
-  } else if (wind) {
-    ctx.fillStyle = 'rgba(11, 23, 71, 0.85)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
   } else if (markno) {
     ctx.fillStyle = 'rgba(70, 36, 0, 0.9)';
     ctx.fill();
@@ -612,7 +656,9 @@ function renderRuleLabels(labels) {
 
     const showBar = !!label.rule15;
     const barH = showBar ? 7 : 0;
-    const gap = label.badge ? 4 : 8;
+    // A speech bubble (anchorR: the buoy radius, world m) puts its tail tip
+    // just above the buoy at this zoom; other labels keep a fixed gap.
+    const gap = label.anchorR !== undefined ? tipOffsetPx(label.anchorR, s) : (label.badge ? 4 : 8);
     entry.text.scale.set(texW, texH, 1);
     entry.text.position.set(0, gap + barH + texH / 2, 0);
 
