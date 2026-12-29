@@ -18,6 +18,11 @@
 //     for mark-room; a side counts only if every step of the wrap is
 //     sailable (never inside the no-go angle, on a beat never on the other
 //     tack). Neither: path.blocked (the keep-clear layer handles it).
+// Target: a point { x, y }, or a line target { kind: 'line', a, b, mid, from }
+// (lineTarget; the windward mark for now, windwardLineTarget): the zig-zag
+// still aims at mid, but the path ends where a leg first crosses segment
+// a-b (from the 'from' side), so the leg she is on already crossing it is
+// a path with 0 tacks.
 // Effective length = sailed length + PATH_TACK_COST_M per tack, so the path
 // after tacking now (planPath with the other tack) compares with the path on
 // her tack: tack only if it is shorter by PATH_TACK_HYST_M (course-bot.js).
@@ -44,6 +49,125 @@ export const PATH_SAMPLE_M = 1;          // zone test / detour sampling step alo
 export const PATH_MAX_POINTS = 48;       // scene state cap
 export const PATH_MAX_TACKS = 12;
 export const PATH_NOGO_TOL_DEG = 1;      // a detour heading within this of close-hauled counts as sailable
+
+// Windward-mark line target (course-bot.js courseStep): from LINE_TARGET_LO_M
+// to LINE_TARGET_HI_M straight upwind of the mark (it turns with the wind).
+// Low end 2 m, not 1 m: a hull crossing d upwind of the mark close-hauled
+// (50° off the wind) passes its centreline d·sin 50° from the mark centre,
+// so the gap to the 0.5 m mark is 0.77 d − 0.75 m half-beam − 0.5 m: −0.48 m
+// at 1 m (a Rule 31 touch), +0.28 m at 2 m (the zig-zag aims at the 4.5 m
+// middle; the low end only bounds what still counts as laying it).
+export const LINE_TARGET_LO_M = 2;
+export const LINE_TARGET_HI_M = 7;
+// Below the line's low end its axis is a barrier (the mark) for this far
+// further down: a leg that would cross the axis there does not lay the line
+// and tacks (a hitch) LINE_HITCH_M before it instead (basePath; course-bot.js
+// sailTo 'line hitch').
+export const LINE_BARRIER_BELOW_M = 5;
+export const LINE_HITCH_M = 8;
+
+// Line target a-b. from: unit normal of the side she must cross it from
+// (null: either way). mid: where the zig-zag aims.
+// guard: metres of the axis beyond a (away from b) that a leg must not
+// cross from the 'from' side (0: none).
+export function lineTarget(a, b, from = null, guard = 0) {
+  return { kind: 'line', a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y }, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, from: from ? { x: from.x, y: from.y } : null, guard };
+}
+
+export function isLineTarget(t) { return !!(t && t.kind === 'line' && t.a && t.b && t.mid); }
+
+// The point a target is aimed at (a line target's middle).
+export function targetPoint(t) { return isLineTarget(t) ? t.mid : t; }
+
+// Windward mark at m, wind from windFromDeg, rounded to sideSign (+1 port:
+// left to port, so she comes from the right looking upwind, +n): the line
+// lo..hi upwind of it, crossed from the rounding side.
+export function windwardLineTarget(m, windFromDeg, sideSign, { lo = LINE_TARGET_LO_M, hi = LINE_TARGET_HI_M } = {}) {
+  const f = pathWindFrame(windFromDeg);
+  const sg = sideSign > 0 ? 1 : sideSign < 0 ? -1 : 0;
+  return lineTarget(
+    { x: m.x + f.ux * lo, y: m.y + f.uy * lo },
+    { x: m.x + f.ux * hi, y: m.y + f.uy * hi },
+    sg ? { x: f.nx * sg, y: f.ny * sg } : null,
+    lo + LINE_BARRIER_BELOW_M,
+  );
+}
+
+// Side of the line target's 'from' normal p is on (> 0: the side she must
+// cross from; always 1 without one).
+export function lineSide(p, line) {
+  if (!line.from) return 1;
+  return (p.x - line.a.x) * line.from.x + (p.y - line.a.y) * line.from.y;
+}
+
+// Does segment p-q cross the line target (from its 'from' side)? The
+// fraction along p-q where it does, or null.
+export function lineCrossing(p, q, line) {
+  const ex = line.b.x - line.a.x, ey = line.b.y - line.a.y;
+  const e2 = ex * ex + ey * ey;
+  if (!(e2 > 1e-12)) return null;
+  // Normal used for the side test: 'from', or the line's own left normal.
+  const nx = line.from ? line.from.x : -ey, ny = line.from ? line.from.y : ex;
+  const sp = (p.x - line.a.x) * nx + (p.y - line.a.y) * ny;
+  const sq = (q.x - line.a.x) * nx + (q.y - line.a.y) * ny;
+  if (line.from) { if (!(sp > 0 && sq <= 0)) return null; }
+  else if (!((sp > 0 && sq <= 0) || (sp < 0 && sq >= 0))) return null;
+  const u = sp / (sp - sq);
+  const x = p.x + (q.x - p.x) * u, y = p.y + (q.y - p.y) * u;
+  const w = ((x - line.a.x) * ex + (y - line.a.y) * ey) / e2;
+  if (w < -1e-9 || w > 1 + 1e-9) return null;
+  return u;
+}
+
+// Where a leg from p along unit direction d meets the line target's axis
+// (from the 'from' side): { D (distance along the leg), h (metres along
+// the axis from a toward b: < 0 below the low end) }, or null.
+export function lineAxisCrossing(p, d, line) {
+  if (!line.from) return null;
+  const sp = (p.x - line.a.x) * line.from.x + (p.y - line.a.y) * line.from.y;
+  const dn = d.x * line.from.x + d.y * line.from.y;
+  if (!(sp > 0) || !(dn < -1e-9)) return null;
+  const D = sp / -dn;
+  const ex = line.b.x - line.a.x, ey = line.b.y - line.a.y, el = DMath.hypot(ex, ey);
+  if (!(el > 1e-9)) return null;
+  const h = ((p.x + d.x * D - line.a.x) * ex + (p.y + d.y * D - line.a.y) * ey) / el;
+  return { D, h };
+}
+
+// Does a leg from p along d cross the axis into the guard below the line
+// (the mark: she must not lay that)? { D, h } or null.
+export function lineGuardCrossing(p, d, line) {
+  if (!(line.guard > 0)) return null;
+  const c = lineAxisCrossing(p, d, line);
+  return c && c.h < 0 && c.h >= -line.guard ? c : null;
+}
+
+// Is point q on the line target's segment (within eps)?
+function onLine(q, line, eps = 1e-6) {
+  const ex = line.b.x - line.a.x, ey = line.b.y - line.a.y, e2 = ex * ex + ey * ey;
+  if (!(e2 > 1e-12)) return false;
+  const w = Math.min(1, Math.max(0, ((q.x - line.a.x) * ex + (q.y - line.a.y) * ey) / e2));
+  return DMath.hypot(q.x - (line.a.x + ex * w), q.y - (line.a.y + ey * w)) <= eps;
+}
+
+// Does a leg from p along unit direction d (up to maxL) cross the line target?
+export function legCrossesLine(p, d, line, maxL = 1000) {
+  return lineCrossing(p, { x: p.x + d.x * maxL, y: p.y + d.y * maxL }, line) !== null;
+}
+
+// Polyline pts cut where it first crosses the line target, or null.
+export function cutAtLine(pts, line) {
+  for (let i = 1; i < pts.length; i++) {
+    const u = lineCrossing(pts[i - 1], pts[i], line);
+    if (u === null) continue;
+    const a = pts[i - 1], b = pts[i];
+    const out = pts.slice(0, i);
+    if (u > 1e-9) out.push({ x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u });
+    if (out.length < 2) out.push({ x: a.x, y: a.y });
+    return out;
+  }
+  return null;
+}
 
 export function pathWindFrame(windFromDeg) {
   const th = windFromDeg / DEG;
@@ -92,7 +216,50 @@ function resolveBoundary(boundary, zones) {
 // Zig-zag / straight base path from p to aim, first leg on tack s.
 // opts: { vmgDeg, wallC (half width in n of the sailable band, or null),
 // bound ({ limitX, yMin, yMax } virtual room boundary, or null) }.
-export function basePath(p, aim, f, s, { vmgDeg, wallC = null, bound = null } = {}) {
+// target: a point or a line target (the path ends where it first crosses it).
+export function basePath(p, target, f, s, opts = {}) {
+  const line = isLineTarget(target) ? target : null;
+  if (line && Number.isFinite(opts.vmgDeg)) {
+    // The beat she is on already crosses the line: that leg, 0 tacks (also
+    // above its middle, where the zig-zag to the middle would bear away).
+    const d = closeHauledDir(f, s, opts.vmgDeg);
+    const u = lineCrossing(p, { x: p.x + d.x * 1000, y: p.y + d.y * 1000 }, line);
+    if (u !== null) return { pts: [{ x: p.x, y: p.y }, { x: p.x + d.x * 1000 * u, y: p.y + d.y * 1000 * u }], tacks: 0, upwind: true, lineHit: true };
+  }
+  const res = basePathTo(p, line ? line.mid : target, f, s, opts);
+  if (!line) return res;
+  let src = res.pts, hitch = false;
+  let cut = cutAtLine(src, line);
+  if (!cut && res.upwind) {
+    // A leg that would cross the axis just below the line (into the mark)
+    // does not lay it: tack LINE_HITCH_M before that (or now) and zig-zag
+    // to the line from there on the other tack.
+    for (let i = 1; i < src.length; i++) {
+      const a = src[i - 1], b = src[i];
+      const L = DMath.hypot(b.x - a.x, b.y - a.y);
+      if (!(L > 1e-6)) continue;
+      const d = { x: (b.x - a.x) / L, y: (b.y - a.y) / L };
+      const g = lineGuardCrossing(a, d, line);
+      if (!g || g.D > L + 1e-6) continue;
+      const t = offWindDeg(f, d.x, d.y) >= 0 ? 1 : -1;
+      const back = Math.max(0, g.D - LINE_HITCH_M);
+      const H = { x: a.x + d.x * back, y: a.y + d.y * back };
+      const rest = basePathTo(H, line.mid, f, -t, opts);
+      src = src.slice(0, i);
+      if (back > 1e-6) src.push(H);
+      for (let k = 1; k < rest.pts.length; k++) src.push(rest.pts[k]);
+      hitch = true;
+      break;
+    }
+    cut = cutAtLine(src, line);
+  }
+  if (!cut) return hitch ? { pts: src, tacks: countTacks(src, f, s), upwind: true } : res;
+  // Each turning point (interior point) is a tack; a tack right at p (on /
+  // past her layline) has no point of its own.
+  return { pts: cut, tacks: res.upwind ? countTacks(cut, f, s) : 0, upwind: res.upwind, lineHit: true };
+}
+
+function basePathTo(p, aim, f, s, { vmgDeg, wallC = null, bound = null } = {}) {
   const pts = [{ x: p.x, y: p.y }];
   const ang = offWindDeg(f, aim.x - p.x, aim.y - p.y);
   if (Math.abs(ang) >= vmgDeg) { pts.push({ x: aim.x, y: aim.y }); return { pts, tacks: 0, upwind: false }; }
@@ -428,7 +595,8 @@ function countTacks(pts, f, s) {
 }
 
 // Full plan: { pts, length, tacks, eff (length + tacks x cost), upwind,
-// detours, blocked, s }. p: her position, aim: strategic aim, s: first tack,
+// detours, blocked, s, line, lineHit }. p: her position, aim: strategic aim
+// (a point or a line target: the path ends where it crosses it), s: first tack,
 // zones: noGoZones() output, map: { width, height } (walls).
 export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wallMarginM = 9, boundary = null, depth = 0, dist0 = 0, speed = PATH_SPEED_MPS, sides = null, active = null, range = PATH_ACTIVE_M, minDanger = DEFAULT_MIN_DANGER } = {}) {
   const f = pathWindFrame(windFromDeg);
@@ -532,12 +700,15 @@ export function planPath(p, aim, windFromDeg, s, zones, map, { vmgDeg = 50, wall
   const tacks = base.upwind ? countTacks(pts, f, s) : 0;
   // Where she meets each boat with a zone (closest approach along this path,
   // same timing and radius as the planning check): the drawn meeting circle.
+  // A line target: wraps and detours re-plan to the mid, so cut there too.
+  if (isLineTarget(aim) && pts.length > 2) { const cut = cutAtLine(pts, aim); if (cut) pts = cut; }
+  const lineHit = isLineTarget(aim) && pts.length >= 2 && onLine(pts[pts.length - 1], aim);
   const meets = depth === 0 ? meetings(pts, zones, speed, dist0, usedActive, active, range, minDanger) : [];
   if (meets.some((m) => m.conflict)) blocked = true;
   const eff = length + tacks * PATH_TACK_COST_M;
   const pd = depth === 0 ? pathDanger(pts, zones, { speed, dist0, active: usedActive, range, minDanger }) : { maxDanger: 0, dangerCost: 0 };
   if (pd.maxDanger > 0) blocked = true;
-  return { pts, length, tacks, eff, maxDanger: pd.maxDanger, dangerEff: eff + pd.dangerCost, upwind: base.upwind, detours, blocked, s, sides: usedSides, active: usedActive, meets };
+  return { pts, length, tacks, eff, maxDanger: pd.maxDanger, dangerEff: eff + pd.dangerCost, upwind: base.upwind, detours, blocked, s, sides: usedSides, active: usedActive, meets, line: isLineTarget(aim), lineHit };
 }
 
 // Closest approach of the path (arrival time = distance / speed) to each
