@@ -26,6 +26,7 @@ import {
 } from './boat-trails.js';
 import {
   FlowTracers,
+  TRACER_DEFAULT_COUNT,
   TRACER_COUNT_LIMIT,
   TRACER_LIFETIME_S,
   TRACER_SEGMENTS,
@@ -816,22 +817,22 @@ let _ribbonCap = 0, _ribbonPts = 0;
 // Luminous cool-white / pale ice-blue palette over the dark navy-to-black field.
 const TRACER_SLOW_ON_FIELD = [0.70, 0.86, 1.0], TRACER_FAST_ON_FIELD = [0.97, 0.99, 1.0];
 const TRACER_SLOW_RGB = [0.35, 0.68, 1.0], TRACER_FAST_RGB = [0.98, 0.99, 1.0];
-// Ribbon widths in CSS pixels. The bright core is ~2.4 CSS px wide at the head
+// Ribbon widths in CSS pixels. The bright core is ~2 CSS px wide at the head
 // (tapering to ~60% at the tail end); the quad extends an AA feather (~1.1 px)
 // plus a soft halo (~0.6 px) beyond the core on each side, so the quad is
-// ~5.8 CSS px wide at the head and never thinner (the taper is in the core
+// ~5.4 CSS px wide at the head and never thinner (the taper is in the core
 // and alpha, not the quad). The fragment shader anti-aliases in screen pixels.
-const TRACER_CORE_HALF_PX = 1.2;
+const TRACER_CORE_HALF_PX = 1;
 const TRACER_AA_PX = 1.1;
 const TRACER_HALO_PX = 0.6;
 const TRACER_RIBBON_HALF_PX = TRACER_CORE_HALF_PX + TRACER_AA_PX + TRACER_HALO_PX;
 // Live settings from the Tracers / Life / Tail inputs (setTracerParams).
-// count null = auto (tracerCountFor the map size and device).
-const _tracerParams = { count: null, lifetime: TRACER_LIFETIME_S, tail: TRACER_TAIL_S };
+// count null = auto (tracerCountFor the map size and device); default is a fixed count.
+const _tracerParams = { count: TRACER_DEFAULT_COUNT, lifetime: TRACER_LIFETIME_S, tail: TRACER_TAIL_S };
 // Live ribbon styling (Dev TOML tracer_* keys, see dev-config.js TRACER_STYLE_FIELDS).
 const _tracerStyle = {
   widthPx: TRACER_CORE_HALF_PX * 2, aaPx: TRACER_AA_PX, haloPx: TRACER_HALO_PX, tailTaper: 0.6,
-  opacity: 1, minOpacity: 0.32, maxOpacity: 0.9, nofieldMinOpacity: 0.4, nofieldMaxOpacity: 0.95,
+  opacity: 0.5, minOpacity: 0.32, maxOpacity: 0.9, nofieldMinOpacity: 0.4, nofieldMaxOpacity: 0.95,
   haloOpacity: 0.35, haloColor: [0.03, 0.07, 0.18], tailFade: 0.85, speedFade: 0.75, lifeFade: TRACER_FADE,
   slowColor: TRACER_SLOW_ON_FIELD, fastColor: TRACER_FAST_ON_FIELD,
   nofieldSlowColor: TRACER_SLOW_RGB, nofieldFastColor: TRACER_FAST_RGB,
