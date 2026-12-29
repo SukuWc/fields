@@ -37,23 +37,25 @@ export { FIELD_TO_MPS };
 export const FLOW_GRID_MAX_X = 75;
 // Host sends the grid every Nth presented tick (30 Hz ticks → 10 Hz).
 export const FLOW_GRID_EVERY = 3;
-// Pool size on the 100 × 200 map; scaled with map area (clamped). On
+// Default pool is a fixed TRACER_DEFAULT_COUNT on every device and map.
+// Automatic pool (tracer_count = 0): size on the 100 × 200 map; scaled with map area (clamped). On
 // coarse-pointer (touch) devices the auto count is /5 (never below
 // TRACER_COUNT_TOUCH_MIN) and tails use the lite quality below — Firefox
 // mobile WebGL was dropping ~30→8 FPS at the old 125×20-segment defaults
 // from per-frame DynamicDraw uploads of transparent LineSegments (including
 // alpha-0 padding). UI / URL: Tracers (?tracers=N, empty = this auto count),
 // Life (?tracerLife=s), Tail (?tracerTail=s).
+export const TRACER_DEFAULT_COUNT = 250;
 export const TRACER_COUNT = 2200;
 export const TRACER_COUNT_MIN = 1000;
 export const TRACER_COUNT_MAX = 3600;
 export const TRACER_COUNT_TOUCH_MIN = 800;
 export const TRACER_COUNT_LIMIT = 20000;
-export const TRACER_LIFETIME_S = 6;
+export const TRACER_LIFETIME_S = 8;
 // Fraction of the lifetime spent fading in (and again fading out).
 export const TRACER_FADE = 0.25;
 // Tail length in seconds of the tracer's own past path.
-export const TRACER_TAIL_S = 1.5;
+export const TRACER_TAIL_S = 3;
 export const TRACER_TAIL_MAX_S = 10;
 // Stored past positions per tracer, and Catmull-Rom segments per interval.
 // "lite" (touch): fewer history points, polyline (subdiv 1) — ~4× less
@@ -148,7 +150,7 @@ export function mulberry32(seed) {
 }
 
 export class FlowTracers {
-  constructor({ count = TRACER_COUNT, lifetime = TRACER_LIFETIME_S, tail = TRACER_TAIL_S, fade = TRACER_FADE, quality = 'full', rng = Math.random } = {}) {
+  constructor({ count = TRACER_DEFAULT_COUNT, lifetime = TRACER_LIFETIME_S, tail = TRACER_TAIL_S, fade = TRACER_FADE, quality = 'full', rng = Math.random } = {}) {
     this.lifetime = lifetime;
     this.fade = fade;
     this.rng = rng;

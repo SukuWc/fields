@@ -111,9 +111,9 @@ export const SETTINGS = [
   // Drawn-layline half-angle corrections (degrees). Client draw only; Rule 13 untouched.
   { id: 'laylineUpwindCorr', scope: 'player', panel: 'dev', control: false, type: 'number', default: LAYLINE_UPWIND_CORR_DEG_DEFAULT, min: LAYLINE_CORR_DEG_LIMITS.min, max: LAYLINE_CORR_DEG_LIMITS.max },
   { id: 'laylineDownwindCorr', scope: 'player', panel: 'dev', control: false, type: 'number', default: LAYLINE_DOWNWIND_CORR_DEG_DEFAULT, min: LAYLINE_CORR_DEG_LIMITS.min, max: LAYLINE_CORR_DEG_LIMITS.max },
-  { id: 'tracers', scope: 'player', panel: 'dev', control: false, type: 'number', default: null, nullable: true, min: 10, max: 20000 },
-  { id: 'tracerLife', scope: 'player', panel: 'dev', control: false, type: 'number', default: 6, min: 0.5, max: 30 },
-  { id: 'tracerTail', scope: 'player', panel: 'dev', control: false, type: 'number', default: 1.5, min: 0, max: 10 },
+  { id: 'tracers', scope: 'player', panel: 'dev', control: false, type: 'number', default: 250, nullable: true, min: 10, max: 20000 },
+  { id: 'tracerLife', scope: 'player', panel: 'dev', control: false, type: 'number', default: 8, min: 0.5, max: 30 },
+  { id: 'tracerTail', scope: 'player', panel: 'dev', control: false, type: 'number', default: 3, min: 0, max: 10 },
   { id: 'show_forces', scope: 'player', panel: 'dev', control: false, type: 'bool', default: false },
   { id: 'show_refinement', scope: 'player', panel: 'dev', control: false, type: 'bool', default: false },
   { id: 'perf', scope: 'player', panel: 'dev', control: false, type: 'bool', default: false, subscription: 'perf' },

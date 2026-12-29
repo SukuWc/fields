@@ -99,9 +99,9 @@ test('Dev tab is a TOML editor and the old controls are not duplicated', () => {
   }
   assert.equal(settingDefault('show_field'), true);
   assert.equal(settingDefault('ladder'), true);
-  assert.equal(settingDefault('tracers'), null);
-  assert.equal(settingDefault('tracerLife'), 6);
-  assert.equal(settingDefault('tracerTail'), 1.5);
+  assert.equal(settingDefault('tracers'), 250);
+  assert.equal(settingDefault('tracerLife'), 8);
+  assert.equal(settingDefault('tracerTail'), 3);
   assert.equal(settingDefault('show_forces'), false);
   assert.equal(settingDefault('show_refinement'), false);
   assert.equal(settingDefault('perf'), false);
