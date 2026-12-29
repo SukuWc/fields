@@ -156,7 +156,8 @@ export function markGhostBodies(bodies, list, boats) {
 }
 
 // Computer-player aim point (course-bot.js; state.boats[i].aim = [x, y]):
-// a small crosshair (ring + four ticks) at the aim in the boat's colour and
+// a small crosshair (ring + four ticks) at the aim in the boat's colour (plus
+// a thin line for a line target, state.boats[i].aln) and
 // a thin dashed line from the boat to it. Client draw from state only, and
 // only when the Dev setting bot_aim_point is on (view.bot_aim_point; on by
 // default, also when there is no view).
@@ -212,6 +213,11 @@ export function botAimGuides(boats, view) {
     // Crosshair ticks outside the ring.
     for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       out.push({ type: 'guide', color, opacity: 0.95, x1: ax + ux * r, y1: ay + uy * r, x2: ax + ux * (r + BOT_AIM_TICK_M), y2: ay + uy * (r + BOT_AIM_TICK_M) });
+    }
+    // Line target (state aln = [ax, ay, bx, by]: the windward mark's 2..7 m
+    // line): a thin solid line in the same colour through the aim ring.
+    if (Array.isArray(b.aln) && b.aln.length >= 4 && b.aln.slice(0, 4).every(Number.isFinite)) {
+      out.push({ type: 'guide', color, opacity: 0.95, x1: b.aln[0], y1: b.aln[1], x2: b.aln[2], y2: b.aln[3] });
     }
     // No-go zone: one tapered capsule from the boat's position now (radius
     // rA) to where she is ZONE_LOOK_S ahead (radius rB): the two side lines

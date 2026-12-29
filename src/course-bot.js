@@ -46,10 +46,10 @@ import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
 import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M } from './rules.js';
 import { racingBoats } from './finish-ghost.js';
-import { snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, noGoZones, zoneHit, maxZoneDanger, threatDanger, DANGER_BOUNDARY, LUFF_TWA_DEG, ZONE_LOOK_S, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG } from './bot-rules.js';
+import { boatVelocity, snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, noGoZones, zoneHit, maxZoneDanger, threatDanger, DANGER_BOUNDARY, LUFF_TWA_DEG, ZONE_LOOK_S, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG } from './bot-rules.js';
 import { Boundary } from './boundary.js';
 import { BOAT_LENGTH_M } from './rules.js';
-import { planPath, PATH_TACK_HYST_M, PATH_TACK_HYST0_M, PATH_TACK_COST_M } from './bot-path.js';
+import { planPath, PATH_TACK_HYST_M, PATH_TACK_HYST0_M, PATH_TACK_COST_M, windwardLineTarget, lineCrossing, lineSide, legCrossesLine, lineGuardCrossing, LINE_HITCH_M, closeHauledDir, pathWindFrame, offWindDeg } from './bot-path.js';
 
 export const UPWIND_VMG_DEG = BEST_VMG_UPWIND_DEG;       // 50
 export const DOWNWIND_VMG_DEG = BEST_VMG_DOWNWIND_DEG;   // 160
@@ -64,6 +64,10 @@ export const ROUND_BEYOND_M = 7;
 // ROUND_EXIT_M past the waypoint beyond the mark (along the outgoing leg).
 export const ROUND_ENTER_M = 14;
 export const ROUND_EXIT_M = 2;
+// Windward mark line target (bot-path.js windwardLineTarget): a mark whose
+// incoming leg (and midpoint ray) is within this of dead upwind is approached as a line from
+// LINE_TARGET_LO_M to LINE_TARGET_HI_M above it instead of the side waypoint.
+export const WINDWARD_LEG_MAX_DEG = 60;
 // Leeward / turning-back gate rounding: lock the chosen gate mark within
 // GATE_COMMIT_M, approach GATE_APPROACH_M on the near side of the slot, and
 // aim GATE_THROUGH_M past the gate line when crossing through.
@@ -455,6 +459,9 @@ export class CourseBot {
     // start target); written through this.aim. She steers along her planned
     // path to it (bot-path.js; planPaths, pathLookahead), not at a waypoint.
     this.strategicAim = null;  // scene state: boats[i].aim
+    this.aimLine = null;       // line target round strategicAim (its mid), or null; scene state: boats[i].aln
+    this.lineFrom = null;      // { k, x, y }: her position at the last windward line check
+    this.lineCrossings = 0;    // windward line targets crossed (rounding started there)
     this.zones = [];           // no-go zones (bot-rules.js noGoZones), scene state: boats[i].zn
     this.path = null;          // planned path (bot-path.js planPath), scene state: boats[i].pth / pl
     this.pathTack = null;      // ... after tacking now (upwind), scene state: boats[i].ptk / ptl
@@ -491,7 +498,7 @@ export class CourseBot {
   }
 
   get aim() { return this.strategicAim; }
-  set aim(v) { this.strategicAim = v; }
+  set aim(v) { this.strategicAim = v; this.aimLine = null; }
 
   steerAim() { return this.strategicAim; }
 
@@ -558,15 +565,22 @@ export class CourseBot {
   // Steer toward an aim point with the leg logic (beat / reach / run).
   // rounding: inside the rounding phase, steer straight at the waypoint
   // (clamped to the sailable TWA range) and never tack / gybe on a layline.
-  sailTo(sim, b, aim, { rounding = false, sidePt = null, sideSign = 0 } = {}) {
+  // line: a line target (bot-path.js) whose mid is aim: the path ends where
+  // it crosses the line, and on a beat the leg she is on crossing it holds
+  // her tack (no layline tack).
+  sailTo(sim, b, aim, { rounding = false, sidePt = null, sideSign = 0, line = null } = {}) {
     this.aim = { x: aim.x, y: aim.y };
+    this.aimLine = line && !rounding ? line : null;
     const p = { x: b.x, y: b.y };
     const wind = this.windFrom(sim, b);
     const f = windFrame(wind);
     const beta = twaToward(p, aim, wind);
-    const kind = rounding ? 'round' : legKind(beta);
-    this.leg = kind;
     let s = this.tackSign(b);
+    // Line target laid on this tack: a beat on it whatever the bearing to
+    // its middle (no bearing away at the middle from above it either).
+    const lays = !!(this.aimLine && this.laysLine(b, p, s, wind, this.aimLine));
+    const kind = rounding ? 'round' : lays ? 'upwind' : legKind(beta);
+    this.leg = kind;
 
     if (kind === 'round') {
       // Straight at the waypoint if sailable, else close-hauled / deep on
@@ -612,7 +626,8 @@ export class CourseBot {
       let why = null;
       const curDanger = this.path && Number.isFinite(this.path.maxDanger) ? this.path.maxDanger : 0;
       const tackDanger = this.pathTack && Number.isFinite(this.pathTack.maxDanger) ? this.pathTack.maxDanger : 0;
-      if (shouldTackUpwind(s, beta)) why = 'layline';
+      if (!lays && shouldTackUpwind(s, beta)) why = 'layline';
+      else if (this.aimLine && !lays && this.lineHitch(b, p, s, wind, this.aimLine)) why = 'line hitch';
       else if (PATH_FOLLOW && this.path && this.pathTack && this.path.s === s && tackDanger < curDanger && (this.pathTackSafe || curDanger >= DANGER_BOUNDARY)) why = 'lower danger';
       else if (PATH_FOLLOW && this.path && this.pathTack && this.pathTackSafe && this.path.s === s && tackDanger <= curDanger && this.pathTack.eff < this.path.eff - this.pathHyst) why = 'shorter path';
       else if (this.sideWallAhead(sim, b, s, f)) why = 'side wall';
@@ -645,6 +660,59 @@ export class CourseBot {
       this.reason = why;
     }
     this.set(s * DOWNWIND_VMG_DEG);
+  }
+
+  // Does the beat she is on (tack s) cross the line target? Her close-hauled
+  // heading, and her track over the ground too once she moves on this tack
+  // (leeway sets her lower than she points), must both cross it.
+  laysLine(b, p, s, wind, line) {
+    for (const d of this.beatDirs(b, s, wind)) if (!legCrossesLine(p, d, line)) return false;
+    return true;
+  }
+
+  // Her beat on tack s: the close-hauled heading, plus her track over the
+  // ground once she moves on that tack.
+  beatDirs(b, s, wind) {
+    const f = pathWindFrame(wind);
+    const out = [closeHauledDir(f, s, UPWIND_VMG_DEG)];
+    const { vx, vy } = boatVelocity(b);
+    const v = Number.isFinite(vx) && Number.isFinite(vy) ? DMath.hypot(vx, vy) : 0;
+    if (v > 0.5) {
+      const a = offWindDeg(f, vx, vy);
+      if (Math.abs(a) < 90 && (a >= 0 ? 1 : -1) === s) out.push({ x: vx / v, y: vy / v });
+    }
+    return out;
+  }
+
+  // Not laying the line target: her beat would cross its axis just below
+  // it (into the mark) within LINE_HITCH_M: tack now (a hitch; she tacks
+  // back on the layline to its middle).
+  lineHitch(b, p, s, wind, line) {
+    for (const d of this.beatDirs(b, s, wind)) {
+      const g = lineGuardCrossing(p, d, line);
+      if (g && g.D <= LINE_HITCH_M) return true;
+    }
+    return false;
+  }
+
+  // Windward mark line target for course target tgt, or null: a mark with a
+  // rounding side whose incoming leg and midpoint ray both point within
+  // WINDWARD_LEG_MAX_DEG of dead upwind.
+  windwardLine(sim, b, tgt) {
+    if (!tgt || tgt.kind !== 'mark' || !tgt.side || !tgt.at) return null;
+    const wind = this.windFrom(sim, b);
+    const f = pathWindFrame(wind);
+    const prev = tgt.prev || null;
+    if (!prev) return null;
+    const lx = tgt.at.x - prev.x, ly = tgt.at.y - prev.y;
+    if (!(DMath.hypot(lx, ly) > 1) || Math.abs(offWindDeg(f, lx, ly)) > WINDWARD_LEG_MAX_DEG) return null;
+    // ... and whose midpoint ray (where course progress counts it rounded)
+    // points upwind too, so crossing the line is going round the top of it.
+    if (Number.isFinite(tgt.midDeg)) {
+      const a = tgt.midDeg / DEG;
+      if (Math.abs(offWindDeg(f, DMath.cos(a), DMath.sin(a))) > WINDWARD_LEG_MAX_DEG) return null;
+    }
+    return windwardLineTarget(tgt.at, wind, tgt.side === PORT ? 1 : -1);
   }
 
   // Signed TWA magnitude `mag` on the tack that sails toward +along of the
@@ -1169,6 +1237,8 @@ export class CourseBot {
 
   planPaths(sim, b, me, s, wind, snaps) {
     const aim = this.strategicAim;
+    // A line target (windward mark) round the aim: both paths end where they cross it.
+    const tgt = this.aimLine || aim;
     this.pathTackSafe = false;
     this.pathHyst = PATH_TACK_HYST_M;
     if (!aim || this.stopped || !Number.isFinite(aim.x)) { this.path = null; this.pathTack = null; return; }
@@ -1185,12 +1255,12 @@ export class CourseBot {
     const p = { x: me.x, y: me.y };
     const beating = Math.abs(b.twa) < 90;
     // Committed to a wrap (a duck on this tack): tack only for a clear gain.
-    this.path = planPath(p, aim, wind, s, this.zones, sim.map, opts);
+    this.path = planPath(p, tgt, wind, s, this.zones, sim.map, opts);
     this.pathHyst = this.path.detours > 0 ? PATH_TACK_HYST_M : PATH_TACK_HYST0_M;
     // After tacking from port she is on starboard: the Rule 10 zones of the
     // boats she keeps clear of now (starboard tackers) no longer apply to her.
     const tz = s > 0 ? this.zones.filter((z) => !(z.kind === 'row' && z.rule === 'Rule 10')) : this.zones;
-    this.pathTack = this.path.upwind && beating ? planPath(p, aim, wind, -s, tz, sim.map, { ...opts, sides: null, active: this.path && this.path.active ? this.path.active : null }) : null;
+    this.pathTack = this.path.upwind && beating ? planPath(p, tgt, wind, -s, tz, sim.map, { ...opts, sides: null, active: this.path && this.path.active ? this.path.active : null }) : null;
     if (this.pathTack) {
       // The tack now is on top of the post-tack path's own tacks, and only
       // counts when Rule 13 lets her tack here.
@@ -1493,7 +1563,7 @@ export class CourseBot {
     // the waypoint beyond the mark (past the midpoint ray) so the mark is
     // left on the required side and counted as rounded.
     if (tgt.kind === 'mark') {
-      if (this.roundK !== tgt.k) { this.roundK = tgt.k; this.rounding = false; this.roundFrom = null; this.roundLost = false; }
+      if (this.roundK !== tgt.k) { this.roundK = tgt.k; this.rounding = false; this.roundFrom = null; this.roundLost = false; this.lineFrom = null; this.roundLine = false; }
       // Rounding progress per mark: circling (rounding too long) or lost to
       // a penalty turn: rebuild the side waypoint from where she is now and
       // approach it close before rounding again.
@@ -1610,7 +1680,34 @@ export class CourseBot {
           return this.courseStep(sim, b);
         }
       }
+      // Windward mark (no mark-room widening): from the rounding side, the
+      // line target LINE_TARGET_LO_M..HI_M above the mark instead of the side
+      // waypoint; crossing it (from that side, so the mark is left on the
+      // required side) starts the rounding, which goes on as below.
+      if (!this.rounding && !extra) {
+        const line = this.windwardLine(sim, b, tgt);
+        const prevAt = this.lineFrom && this.lineFrom.k === tgt.k ? this.lineFrom : null;
+        this.lineFrom = { k: tgt.k, x: p.x, y: p.y };
+        if (line && prevAt && lineCrossing(prevAt, p, line) !== null) {
+          this.rounding = true; this.roundStart = this.steps;
+          this.roundLine = true;
+          this.lineCrossings++;
+        } else if (line && lineSide(p, line) > 0) {
+          return this.sailTo(sim, b, line.mid, { line });
+        }
+      }
       if (!this.rounding && DMath.hypot(side.x - p.x, side.y - p.y) <= enter) { this.rounding = true; this.roundStart = this.steps; }
+      if (!this.rounding) this.roundLine = false;
+      if (this.rounding && this.roundLine) {
+        // Rounding from the line target (already above the mark on the
+        // required side): bear away round the mark, ORBIT_LEAD_DEG ahead on
+        // a ROUND_OFFSET_M circle in the rounding direction (no beat on to
+        // the beyond waypoint, which from the line meant two more tacks).
+        const sg = tgt.side === PORT ? 1 : -1;
+        const brg = DMath.atan2(p.y - tgt.at.y, p.x - tgt.at.x) + sg * ORBIT_LEAD_DEG / DEG;
+        const R = Math.max(ROUND_OFFSET_M, DMath.hypot(p.x - tgt.at.x, p.y - tgt.at.y));
+        return this.sailTo(sim, b, { x: tgt.at.x + DMath.cos(brg) * R, y: tgt.at.y + DMath.sin(brg) * R }, { rounding: true });
+      }
       if (this.rounding) {
         return this.sailTo(sim, b, beyond, { rounding: true, sidePt: side, sideSign: tgt.side === PORT ? 1 : -1 });
       }
