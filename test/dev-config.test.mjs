@@ -44,15 +44,14 @@ test('defaults match the registry and the boat PD controller', () => {
   assert.equal(DEV_CONFIG_DEFAULTS.ladder_lines, true);
   assert.equal(DEV_CONFIG_DEFAULTS.layline_upwind_corr_deg, 5);
   assert.equal(DEV_CONFIG_DEFAULTS.layline_downwind_corr_deg, 0);
-  assert.equal(DEV_CONFIG_DEFAULTS.tracer_count, 0);
+  assert.equal(DEV_CONFIG_DEFAULTS.tracer_count, 250);
   assert.equal(DEV_CONFIG_DEFAULTS.boat_trails, true);
   assert.equal(DEV_CONFIG_DEFAULTS.ghost_boat, false);
   assert.equal(DEV_CONFIG_DEFAULTS.autopilot_holdoff_ms, 750);
   assert.equal('sticky_autopilot' in DEV_CONFIG_DEFAULTS, false);
   assert.equal(DEV_CONFIG_DEFAULTS.plot, 'speed');
   for (const field of DEV_TOML_FIELDS) {
-    if (field.zeroMeansAuto) assert.equal(DEV_CONFIG_DEFAULTS[field.key], 0);
-    else if (field.plot) assert.equal(DEV_CONFIG_DEFAULTS[field.key], 'speed');
+    if (field.plot) assert.equal(DEV_CONFIG_DEFAULTS[field.key], 'speed');
     else assert.equal(DEV_CONFIG_DEFAULTS[field.key], setting(field.id).default);
   }
 });
@@ -64,7 +63,7 @@ test('defaults round-trip through TOML', () => {
   for (const key of DEV_CONFIG_KEYS) assert.deepEqual(p.config[key], DEV_CONFIG_DEFAULTS[key], key);
   assert.equal(stringifyDevConfig(p.config), text);
   assert.match(text, /autopilot_ki = 0/);
-  assert.match(text, /tracer_count = 0/);
+  assert.match(text, /tracer_count = 250/);
 });
 
 test('invalid TOML, unknown keys, types and ranges are refused whole', () => {
@@ -76,7 +75,7 @@ test('invalid TOML, unknown keys, types and ranges are refused whole', () => {
     [base.replace('autopilot_kp = 2', 'autopilot_kp = "2"'), /autopilot_kp/],
     [base.replace('autopilot_ki = 0', 'autopilot_ki = -0.1'), /autopilot_ki/],
     [base.replace('autopilot_kd = ' + AUTOPILOT_KD, 'autopilot_kd = 500'), /autopilot_kd/],
-    [base.replace('tracer_count = 0', 'tracer_count = 3'), /tracer_count/],
+    [base.replace('tracer_count = 250', 'tracer_count = 3'), /tracer_count/],
     [base.replace('plot = "speed"', 'plot = "nope"'), /plot/],
     [base.replace('contrast = 0', 'contrast = 11'), /contrast/],
     [base.replace('ghost_ahead_s = 2', 'ghost_ahead_s = 40'), /ghost_ahead_s/],

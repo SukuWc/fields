@@ -180,11 +180,11 @@ export const WIND_OFFSET_RANGE = [-1, 1];
 //   tracer_nofield_slow_color / tracer_nofield_fast_color  the same, field hidden
 // Like the wind colours, a bad value falls back to that key's default with a warning.
 export const TRACER_STYLE_FIELDS = [
-  { key: 'tracer_width_px', def: 2.4, min: 0.5, max: 12, effect: 'tracerWidthPx' },
+  { key: 'tracer_width_px', def: 2, min: 0.5, max: 12, effect: 'tracerWidthPx' },
   { key: 'tracer_aa_px', def: 1.1, min: 0, max: 6, effect: 'tracerAaPx' },
   { key: 'tracer_halo_px', def: 0.6, min: 0, max: 6, effect: 'tracerHaloPx' },
   { key: 'tracer_tail_taper', def: 0.6, min: 0, max: 1, effect: 'tracerTailTaper' },
-  { key: 'tracer_opacity', def: 1, min: 0, max: 2, effect: 'tracerOpacity' },
+  { key: 'tracer_opacity', def: 0.5, min: 0, max: 2, effect: 'tracerOpacity' },
   { key: 'tracer_min_opacity', def: 0.32, min: 0, max: 1, effect: 'tracerMinOpacity' },
   { key: 'tracer_max_opacity', def: 0.9, min: 0, max: 1, effect: 'tracerMaxOpacity' },
   { key: 'tracer_nofield_min_opacity', def: 0.4, min: 0, max: 1, effect: 'tracerNofieldMinOpacity' },
@@ -214,7 +214,7 @@ export const PLOT_LABELS = ['Plot density', 'Plot x velocity', 'Plot y velocity'
 
 const HEADER = [
   '# This page only. Apply sends the autopilot gains to boats this page may control.',
-  '# A tracer count of 0 is automatic. Default gains are P 2, I 0, D 0 (P only); D was about 29.9 before #200.',
+  '# tracer_count (default 250, a fixed count on all devices): 0 is automatic. tracer_life_s (default 8) / tracer_tail_s (default 3): seconds. Default gains are P 2, I 0, D 0 (P only); D was about 29.9 before #200.',
   '# ladder_lines (default true): laylines at the next course mark (one from each mark of a gate; 50° off downwind at an upwind mark, 20° off upwind at a downwind one) and lines square to the wind every 10 m between them, back to the previous mark or the start line; none before the start.',
   '# mark_names (default false): draw course mark, gate, start and finish line name labels.',
   '# layline_upwind_corr_deg / layline_downwind_corr_deg (upwind default 5, downwind default 0, −30..30): degrees added to the drawn layline half-angle (50° upwind / 20° downwind) to offset the boat wake shifting local wind. Drawn guides only; Rule 13 close-hauled 40° is unchanged.',
@@ -230,8 +230,8 @@ const HEADER = [
   '# A bad wind colour value falls back to its default (a warning is shown). To compare with the old jet colormap, replace the wind_palette and wind_palette_blend lines with these two:',
   '# wind_palette = [{ at = 0.0, color = "#0000BC" }, { at = 0.125, color = "#0000FF" }, { at = 0.375, color = "#00FFFF" }, { at = 0.625, color = "#FFFF00" }, { at = 0.875, color = "#FF0000" }, { at = 1.0, color = "#BC0000" }]',
   '# wind_palette_blend = "linear"',
-  '# tracer_width_px / tracer_aa_px / tracer_halo_px (defaults 2.4 / 1.1 / 0.6, CSS px): flow tracer bright core width at the head (0.5..12), anti-aliasing feather per side (0..6), soft dark halo per side (0..6). tracer_tail_taper (0.6, 0..1): core width at the tail end as a fraction of the head.',
-  '# tracer_opacity (1, 0..2): overall tracer opacity. tracer_min_opacity / tracer_max_opacity (0.32 / 0.9, 0..1): head opacity in the slowest / fastest flow over the wind field; tracer_nofield_min_opacity / tracer_nofield_max_opacity (0.4 / 0.95) when the field is hidden. tracer_halo_opacity (0.35, 0..1) and tracer_halo_color ("#08122E"): the dark halo over the field.',
+  '# tracer_width_px / tracer_aa_px / tracer_halo_px (defaults 2 / 1.1 / 0.6, CSS px): flow tracer bright core width at the head (0.5..12), anti-aliasing feather per side (0..6), soft dark halo per side (0..6). tracer_tail_taper (0.6, 0..1): core width at the tail end as a fraction of the head.',
+  '# tracer_opacity (0.5, 0..2): overall tracer opacity. tracer_min_opacity / tracer_max_opacity (0.32 / 0.9, 0..1): head opacity in the slowest / fastest flow over the wind field; tracer_nofield_min_opacity / tracer_nofield_max_opacity (0.4 / 0.95) when the field is hidden. tracer_halo_opacity (0.35, 0..1) and tracer_halo_color ("#08122E"): the dark halo over the field.',
   '# tracer_tail_fade (0.85, 0..5) / tracer_speed_fade (0.75, 0..5): exponents of the head → tail alpha fade and the slow → fast opacity ramp. tracer_life_fade (0.25, 0..0.5): fraction of a tracer life spent fading in and out.',
   '# tracer_slow_color / tracer_fast_color ("#B3DBFF" / "#F7FCFF"): tracer colour in slow / fast flow over the field; tracer_nofield_slow_color / tracer_nofield_fast_color ("#59ADFF" / "#FAFCFF") when the field is hidden.',
   '# autopilot_holdoff_ms: after Left / Right is released, heading hold engages on the then-current heading after this many ms (default 750; 0 = at once, -1 = never). Up / Down never disengage the autopilot.',
@@ -239,7 +239,6 @@ const HEADER = [
 ].join('\n');
 
 function defaultValue(field) {
-  if (field.zeroMeansAuto) return 0;
   if (field.plot) return 'speed';
   return setting(field.id).default;
 }
@@ -334,7 +333,7 @@ export function coerceLegacy(id, raw) {
 
 const DISPLAY_HEADER = [
   '# This page only. Display settings for a replay: field, tracers, contrast, trails, ghost, ladder lines, instruments.',
-  '# A tracer count of 0 is automatic.',
+  '# tracer_count (default 250, a fixed count on all devices): 0 is automatic. tracer_life_s (default 8) / tracer_tail_s (default 3): seconds.',
   '# readout_tiles / chart_strips: the Readout tiles and Chart strips in order; leave an id out to hide it. Unknown ids are ignored.',
   '#   tiles: ' + READOUT_TILE_IDS.join(', '),
   '#   strips: ' + CHART_STRIP_IDS.join(', '),

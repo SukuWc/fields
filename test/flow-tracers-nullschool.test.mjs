@@ -155,16 +155,16 @@ test('writeRibbons packs one fixed ribbon slot per tracer with a head-to-tail fa
 test('Dev TOML flow tracer keys still map to the client tracer settings', () => {
   const d = DEV_CONFIG_DEFAULTS;
   assert.equal(d.flow_tracers, true);
-  assert.equal(d.tracer_count, 0);
+  assert.equal(d.tracer_count, 250);
   const fx = devClientEffects(d);
   assert.equal(fx.flowTracers, true);
-  assert.equal(fx.tracerCount, null); // 0 = auto dense count
+  assert.equal(fx.tracerCount, 250);
   assert.equal(fx.tracerLife, d.tracer_life_s);
   assert.equal(fx.tracerTail, d.tracer_tail_s);
 
   const text = stringifyDevConfig(d)
     .replace('flow_tracers = true', 'flow_tracers = false')
-    .replace('tracer_count = 0', 'tracer_count = 1500')
+    .replace('tracer_count = 250', 'tracer_count = 1500')
     .replace(/^tracer_life_s = .*$/m, 'tracer_life_s = 4')
     .replace(/^tracer_tail_s = .*$/m, 'tracer_tail_s = 2.5');
   const parsed = parseAndValidateDevConfig(text);
@@ -184,11 +184,11 @@ test('renderer draws the tracers as screen-space-width ribbon geometry, no trail
   assert.doesNotMatch(src, /_trailRT/);
   assert.doesNotMatch(src, /new THREE\.LineSegments\(geo, mat\)/);
 });
-test('ribbons are anti-aliased in screen pixels with a ~2.4 CSS px core and a quad that never thins out', async () => {
+test('ribbons are anti-aliased in screen pixels with a ~2 CSS px core and a quad that never thins out', async () => {
   const src = readFileSync(new URL('../src/renderer.js', import.meta.url), 'utf8');
   const num = (name) => Number(src.match(new RegExp('const ' + name + ' = ([0-9.]+);'))[1]);
   const core = num('TRACER_CORE_HALF_PX'), aa = num('TRACER_AA_PX'), halo = num('TRACER_HALO_PX');
-  assert.ok(core * 2 >= 2.2 && core * 2 <= 2.5, 'core width ' + core * 2);
+  assert.ok(core * 2 === 2, 'core width ' + core * 2);
   assert.ok(aa >= 1, 'AA feather ' + aa);
   assert.ok((core + aa + halo) * 2 >= 5, 'quad width at head');
   // CSS pixels: world units per CSS pixel from the canvas CSS height.
@@ -214,8 +214,8 @@ test('ribbons are anti-aliased in screen pixels with a ~2.4 CSS px core and a qu
 
 // Dev TOML ribbon styling keys (tracer_width_px …) and their live mapping.
 const STYLE_DEFAULTS = {
-  tracer_width_px: 2.4, tracer_aa_px: 1.1, tracer_halo_px: 0.6, tracer_tail_taper: 0.6,
-  tracer_opacity: 1, tracer_min_opacity: 0.32, tracer_max_opacity: 0.9,
+  tracer_width_px: 2, tracer_aa_px: 1.1, tracer_halo_px: 0.6, tracer_tail_taper: 0.6,
+  tracer_opacity: 0.5, tracer_min_opacity: 0.32, tracer_max_opacity: 0.9,
   tracer_nofield_min_opacity: 0.4, tracer_nofield_max_opacity: 0.95,
   tracer_halo_opacity: 0.35, tracer_halo_color: '#08122E',
   tracer_tail_fade: 0.85, tracer_speed_fade: 0.75, tracer_life_fade: 0.25,
@@ -278,10 +278,10 @@ test('ribbon styling keys accept their bounds and fall back to the default outsi
 
 test('devClientEffects maps the styling keys; defaults keep the original float colours', async () => {
   const e = devClientEffects(DEV_CONFIG_DEFAULTS);
-  assert.equal(e.tracerWidthPx, 2.4);
+  assert.equal(e.tracerWidthPx, 2);
   assert.equal(e.tracerAaPx, 1.1);
   assert.equal(e.tracerHaloPx, 0.6);
-  assert.equal(e.tracerOpacity, 1);
+  assert.equal(e.tracerOpacity, 0.5);
   assert.deepEqual(e.tracerSlowColor, [0.70, 0.86, 1.0]);
   assert.deepEqual(e.tracerFastColor, [0.97, 0.99, 1.0]);
   assert.deepEqual(e.tracerNofieldSlowColor, [0.35, 0.68, 1.0]);
