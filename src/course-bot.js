@@ -352,6 +352,8 @@ export const START_MISSED_DEPTH_M = 6;         // missed the line after the gun:
 export const START_RETURN_TWA_DEG = 150;      // OCS: bear away back below the line
 export const START_GYBE_TWA_DEG = 120;        // holding turn-back: bear away / gybe at this TWA on the new side
 export const START_APPROACH_MAX_TWA_DEG = 100;  // start the timed approach only from a settled reach (not mid holding gybe)
+export const START_TWO_TACK_MARGIN_M = 6;     // two-tack approach: planned crossing at least this far in from the usable span's end
+export const START_TACK_COST_S = 0.5;         // two-tack approach: time the extra tack costs (added to the time to the line; measured: a tack close-hauled loses little VMG)
 
 // Seconds until the starting signal (0 after it).
 export function timeToGun(seq) {
@@ -426,6 +428,53 @@ export function approachTack(alongFromMid, bowDistM, lineLen, currentTack = 1, {
     return Math.abs(inside[0].c) < Math.abs(inside[1].c) ? inside[0].s : inside[1].s;
   }
   return Math.abs(cands[0].c) < Math.abs(cands[1].c) ? cands[0].s : cands[1].s;
+}
+
+// Two-tack approach. Deep below a short line neither close-hauled tack
+// fetches the line inside its ends (inset START_LINE_INSET_M): the starboard
+// track passes the pin, the port track the committee boat. Then she stays on
+// her current tack and tacks once, when the other tack's track crosses the
+// line at the planned spot: twoTackOffset(lineLen) from the line middle, on
+// the side she heads for after the tack (half the usable half-span, and at
+// least START_TWO_TACK_MARGIN_M in from its end). Tacking there leaves room
+// both ways: a late tack (e.g. postponed under Rule 13) moves the crossing
+// toward the middle and on to the other end of the usable span.
+export function twoTackOffset(lineLen, { insetM = START_LINE_INSET_M, marginM = START_TWO_TACK_MARGIN_M } = {}) {
+  const limit = Math.max(0, lineLen / 2 - insetM);
+  return Math.max(0, Math.min(limit - marginM, limit / 2));
+}
+
+// Plan for the timed approach from the bow position (alongFromMid m from the
+// line middle, + = committee end; bowDistM below the line) on currentTack.
+// Either tack fetches the line inside the usable span: { tack, twoTack:
+// false } with approachTack's choice (unchanged one-tack approach). Neither
+// does and the two tracks miss on opposite ends (she is too deep): { tack:
+// currentTack, twoTack: true, crossing, tackAlong, tackBelow }: stay on the
+// current tack and tack once at (tackAlong, tackBelow) to cross the line at
+// crossing. Both miss past the same end (she is outside it): the one-tack
+// fallback (the tack that misses least).
+export function approachPlan(alongFromMid, bowDistM, lineLen, currentTack = 1, { insetM = START_LINE_INSET_M, marginM = START_TWO_TACK_MARGIN_M, lateralPerM = START_LATERAL_PER_M } = {}) {
+  const limit = Math.max(0, lineLen / 2 - insetM);
+  const s0 = currentTack || 1;
+  const c0 = approachCrossing(alongFromMid, bowDistM, s0, lateralPerM);
+  const c1 = approachCrossing(alongFromMid, bowDistM, -s0, lateralPerM);
+  if (Math.abs(c0) <= limit || Math.abs(c1) <= limit || !(s0 * c0 > limit && s0 * c1 < -limit)) {
+    const tack = approachTack(alongFromMid, bowDistM, lineLen, s0, { insetM });
+    return { tack, twoTack: false, crossing: approachCrossing(alongFromMid, bowDistM, tack, lateralPerM) };
+  }
+  const w = twoTackOffset(lineLen, { insetM, marginM });
+  const crossing = -s0 * w;
+  // Metres d sailed toward the line on s0 before the tack: crossing =
+  // along + s0·k·(2d − depth).
+  const d = Math.min(bowDistM, Math.max(0, (bowDistM - (s0 * alongFromMid + w) / lateralPerM) / 2));
+  return { tack: s0, twoTack: true, crossing, tackAlong: alongFromMid + s0 * lateralPerM * d, tackBelow: bowDistM - d };
+}
+
+// Two-tack approach on tack s: time to tack (the other tack's track now
+// crosses the line at or past the planned spot, -s · twoTackOffset).
+export function twoTackDue(alongFromMid, bowDistM, lineLen, s, opts = {}) {
+  const c = approachCrossing(alongFromMid, bowDistM, -s, opts.lateralPerM);
+  return s * c >= -twoTackOffset(lineLen, opts);
 }
 
 export class CourseBot {
@@ -723,6 +772,14 @@ export class CourseBot {
     return dir * sgn * mag;
   }
 
+  // Timed-approach plan (approachPlan): the tack to sail now and whether a
+  // single later tack is planned (two-tack approach).
+  setApproachPlan(plan) {
+    this.approachTack = plan.tack;
+    this.twoTack = !!plan.twoTack;
+    this.startPlan = plan;
+  }
+
   startStep(sim, b, seq) {
     const line = seq.line;
     const wind = this.windFrom(sim, b);
@@ -765,28 +822,42 @@ export class CourseBot {
     const ttg = timeToGun(seq);
     const windMps = (boatTrueWind(b) || {}).speed;
     const scale = Number.isFinite(windMps) && windMps > 0 ? windMps / START_REF_WIND_MPS : 1;
-    const ttl = timeToLine(bowDist, { vmg: START_APPROACH_MPS * scale });
+    // Too deep to fetch the line on one tack from here: the approach needs
+    // one extra tack (two-tack approach), which costs START_TACK_COST_S.
+    const holdPlan = this.approaching ? null : approachPlan(bowAlong, bowDist, line.len, this.tackSign(b));
+    const ttl = timeToLine(bowDist, { vmg: START_APPROACH_MPS * scale }) + (holdPlan && holdPlan.twoTack ? START_TACK_COST_S : 0);
     // Timed approach: once started before the gun it stays on (the boat is
     // turning up to close-hauled, so its bow distance grows for a moment).
     // Not while she is in a holding gybe (head pointing away from the line).
     const settledReach = !this.holdGybe && Math.abs(b.twa) <= START_APPROACH_MAX_TWA_DEG;
     if (!this.approaching && (settledReach || ttg <= 0) && shouldStartApproach(ttg, ttl, START_TARGET_AFTER_GUN_S + this.startDelayS)) {
       this.approaching = true;
-      this.approachTack = approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
+      this.setApproachPlan(approachPlan(bowAlong, bowDist, line.len, this.tackSign(b)));
     }
-    if (this.approaching && this.approachTack == null) this.approachTack = approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
+    if (this.approaching && this.approachTack == null) this.setApproachPlan(approachPlan(bowAlong, bowDist, line.len, this.tackSign(b)));
+    // Two-tack approach: tack once the other tack fetches the planned spot.
+    if (this.approaching && this.twoTack && twoTackDue(bowAlong, bowDist, line.len, this.approachTack)) {
+      this.approachTack = -this.approachTack;
+      this.twoTack = false;
+      this.reason = 'start two-tack';
+    }
     // After the gun: if her approach track now misses the line (she was
-    // pushed off it keeping clear), switch to the tack that fetches it.
-    if (this.approaching && ttg <= 0 && this.approachTack
+    // pushed off it keeping clear), switch to the tack that fetches it. If
+    // that one misses too (she is too deep for either), stay and plan a
+    // two-tack approach instead of flipping to another missing track.
+    if (this.approaching && ttg <= 0 && this.approachTack && !this.twoTack
       && Math.abs(approachCrossing(bowAlong, bowDist, this.approachTack)) > line.len / 2 - START_LINE_INSET_M) {
-      this.approachTack = approachTack(bowAlong, bowDist, line.len, this.approachTack);
+      this.setApproachPlan(approachPlan(bowAlong, bowDist, line.len, this.approachTack));
     }
     const s = this.approachTack || approachTack(bowAlong, bowDist, line.len, this.tackSign(b));
 
     if (this.approaching) {
       this.startPhase = 'approach';
       this.leg = 'start-approach';
-      const cross = approachCrossing(bowAlong, bowDist, s);
+      // Aim (debug overlay, planned path): where the track crosses the line;
+      // on a two-tack approach the planned crossing after the tack, so the
+      // planned path shows the leg to the tack and the leg to the line.
+      const cross = this.twoTack ? twoTackOffset(line.len) * -s : approachCrossing(bowAlong, bowDist, s);
       this.aim = this.linePoint(line, cross, 0);
       this.set(s * UPWIND_VMG_DEG);
       return;
@@ -1954,3 +2025,4 @@ export function setupBotBoundaryDanger(sim, L = BOT_BOUNDARY_DANGER_LAYOUT) {
   const bots = boats.map((boat) => new CourseBot(boat, { sim }));
   return { boats, marks: [windward, leeward], course, results, boundary, bots };
 }
+
