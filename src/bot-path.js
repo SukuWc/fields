@@ -19,7 +19,8 @@
 //     sailable (never inside the no-go angle, on a beat never on the other
 //     tack). Neither: path.blocked (the keep-clear layer handles it).
 // Target: a point { x, y }, or a line target { kind: 'line', a, b, mid, from }
-// (lineTarget; the windward mark for now, windwardLineTarget): the zig-zag
+// (lineTarget: the windward mark, windwardLineTarget; a leeward gate,
+// gateMarkLineTarget / segmentLineTarget; the finish, segmentLineTarget): the zig-zag
 // still aims at mid, but the path ends where a leg first crosses segment
 // a-b (from the 'from' side), so the leg she is on already crossing it is
 // a path with 0 tacks.
@@ -91,6 +92,49 @@ export function windwardLineTarget(m, windFromDeg, sideSign, { lo = LINE_TARGET_
     sg ? { x: f.nx * sg, y: f.ny * sg } : null,
     lo + LINE_BARRIER_BELOW_M,
   );
+}
+
+// Gate / finish line targets (course-bot.js gateLine, finishLine): the
+// course's own line between two marks, its ends LINE_END_INSET_M in from
+// each mark centre. A hull crossing d from a mark centre at angle th to the
+// line passes its centreline d sin th from it, so the gap to the 0.5 m mark
+// is d sin th - 0.75 m half-beam - 0.5 m: a beat across a line square to the
+// wind (th = 40 deg) leaves +0.68 m at 3 m (-0.29 m at 1.5 m), a run (th =
+// 70 deg) +1.57 m. Her bow (the finish counts the bow) is 2 m ahead of her
+// centre, at most 2 m along the line, still inside the 3 m inset.
+export const LINE_END_INSET_M = 3;
+// Turning-back gate (a leeward gate, the next leg back upwind): the half of
+// the gate line at the gate mark she rounds, GATE_LINE_LO_M..GATE_LINE_HI_M
+// in from it toward the other mark (middle 5 m: the old gate slot,
+// course-bot.js ROUND_OFFSET_M).
+export const GATE_LINE_LO_M = 3;
+export const GATE_LINE_HI_M = 7;
+
+// Line target on segment p1-p2 (gate marks, finish ends), each end inset
+// along it (capped so at least 1 m of line is left), crossed from the side
+// of unit normal from. mid: the inset segment's middle unless given.
+export function segmentLineTarget(p1, p2, from, { insetA = LINE_END_INSET_M, insetB = LINE_END_INSET_M, mid = null } = {}) {
+  const ex = p2.x - p1.x, ey = p2.y - p1.y, L = DMath.hypot(ex, ey);
+  if (!(L > 1e-6)) return null;
+  const tx = ex / L, ty = ey / L;
+  const room = Math.max(0, L - 1);
+  let ia = Math.max(0, insetA), ib = Math.max(0, insetB);
+  if (ia + ib > room) { const k = room / (ia + ib || 1); ia *= k; ib *= k; }
+  const t = lineTarget({ x: p1.x + tx * ia, y: p1.y + ty * ia }, { x: p2.x - tx * ib, y: p2.y - ty * ib }, from);
+  if (mid && Number.isFinite(mid.x) && Number.isFinite(mid.y)) t.mid = { x: mid.x, y: mid.y };
+  return t;
+}
+
+// Turning-back gate: from mark M toward the other gate mark O, the stretch
+// lo..hi in from M (hi capped at half the gate, lo below it), crossed from
+// the side of unit normal from.
+export function gateMarkLineTarget(M, O, from, { lo = GATE_LINE_LO_M, hi = GATE_LINE_HI_M } = {}) {
+  const L = DMath.hypot(O.x - M.x, O.y - M.y);
+  if (!(L > 1e-6)) return null;
+  const h = Math.min(hi, L / 2);
+  const l = Math.min(lo, Math.max(0, h - 1));
+  const tx = (O.x - M.x) / L, ty = (O.y - M.y) / L;
+  return lineTarget({ x: M.x + tx * l, y: M.y + ty * l }, { x: M.x + tx * h, y: M.y + ty * h }, from);
 }
 
 // Side of the line target's 'from' normal p is on (> 0: the side she must

@@ -235,7 +235,8 @@ test('post-tack path counts the tack now (+1 tack, +10 m); solo beat needs a 5 m
 
 test('overlay label: sailed length plus tacks x 10 m', () => {
   const base = { id: 'a', x: 0, y: 0, aim: [10, 0], pth: [[0, 0], [20, 20], [0, 40]], ptk: [[0, 0], [-20, 20], [0, 40]] };
-  const labels = (extra) => botAimGuides([{ ...base, ...extra }], { bot_aim_point: true }).filter((q) => q.type === 'label').map((q) => q.lines[0].text);
+  // (Leaving out the aim's point / line badge, id botak<i>.)
+  const labels = (extra) => botAimGuides([{ ...base, ...extra }], { bot_aim_point: true }).filter((q) => q.type === 'label' && !String(q.lines[0].id).startsWith('botak')).map((q) => q.lines[0].text);
   assert.deepEqual(labels({ pl: 200, plr: 200, pt: 0 }), ['200m']);
   assert.deepEqual(labels({ pl: 210, plr: 200, pt: 1 }), ['200m + 1*10m']);
   assert.deepEqual(labels({ pl: 220, plr: 200, pt: 2 }), ['200m + 2*10m']);

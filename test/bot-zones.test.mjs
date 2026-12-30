@@ -69,9 +69,11 @@ test('debug draw: one dashed capsule outline per zone', () => {
 });
 
 test('no aim lines: neither boat to aim nor a second line, no diamond', () => {
-  const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], sa: [10, 20], wpr: 'duck' }], { bot_aim_point: true });
-  assert.equal(g.filter((q) => q.type === 'label').length, 0);
-  const none = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0] }], { bot_aim_point: true });
+  const all = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], sa: [10, 20], wpr: 'duck' }], { bot_aim_point: true });
+  // The only label is the aim's "point" badge.
+  assert.deepEqual(all.filter((q) => q.type === 'label').map((q) => q.lines[0].text), ['point']);
+  const g = all.filter((q) => q.type === 'guide');
+  const none = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0] }], { bot_aim_point: true }).filter((q) => q.type === 'guide');
   // Only the ring and its ticks: nothing but around the aim (10, 0).
   assert.ok(none.every((q) => Math.hypot(q.x1 - 10, q.y1) <= 2.7 && Math.hypot(q.x2 - 10, q.y2) <= 2.7));
   assert.ok(g.every((q) => Math.hypot(q.x1 - 10, q.y1) <= 2.7 && Math.hypot(q.x2 - 10, q.y2) <= 2.7));
@@ -192,6 +194,6 @@ test('debug draw: a zero-length D2 capsule is a clean dashed circle with one D2 
   const quads = new Set(ring.map((q) => (q.x1 >= 5 ? 1 : 0) + (q.y1 >= 5 ? 2 : 0)));
   assert.equal(quads.size, 4, 'outline all round the circle');
   assert.equal(g.some((q) => [q.x1, q.y1, q.x2, q.y2, q.x, q.y].some((v) => v !== undefined && !Number.isFinite(v))), false, 'no NaN');
-  const labels = g.filter((q) => q.type === 'label').map((q) => q.lines[0].text);
+  const labels = g.filter((q) => q.type === 'label' && !String(q.lines[0].id).startsWith('botak')).map((q) => q.lines[0].text);
   assert.deepEqual(labels, ['danger zone · D2']);
 });
