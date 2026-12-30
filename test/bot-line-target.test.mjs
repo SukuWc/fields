@@ -127,14 +127,15 @@ test('cutAtLine: generic line (no side) cut either way', () => {
   assert.equal(cutAtLine([{ x: 9, y: -5 }, { x: 9, y: 5 }], L), null);
 });
 
-test('overlay: the line target is drawn as a line in the aim colour', () => {
+test('overlay: the line target is drawn as a line in the aim colour (instead of the point crosshair)', () => {
   const view = new View();
   view.input_bot_aim_point(true);
-  const g = botAimGuides([{ aim: [0, 59.5], aln: [0, 57, 0, 62] }], view);
-  const ring = g[0];
-  assert.ok(g.some((s) => s.x1 === 0 && s.y1 === 57 && s.x2 === 0 && s.y2 === 62 && s.color === ring.color), 'line guide');
-  const g0 = botAimGuides([{ aim: [0, 59.5] }], view);
-  assert.equal(g.length, g0.length + 1);
+  const g = botAimGuides([{ aim: [0, 59.5], ak: 'line', aln: [0, 57, 0, 62] }], view);
+  const g0 = botAimGuides([{ aim: [0, 59.5], ak: 'point' }], view);
+  const color = g0[0].color;
+  assert.ok(g.some((s) => s.x1 === 0 && s.y1 === 57 && s.x2 === 0 && s.y2 === 62 && s.color === color), 'line guide');
+  // One style at a time (test/bot-line-target-more.test.mjs has the details).
+  assert.ok(!g.some((s) => s.type === 'guide' && Math.abs(Math.hypot(s.x1, s.y1 - 59.5) - 1.6) < 1e-6), 'no point ring');
 });
 
 // Single boat, windward mark (0, 55) then a leeward gate, dev wind.

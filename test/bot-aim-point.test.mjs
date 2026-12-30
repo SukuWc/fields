@@ -79,13 +79,14 @@ check('Dev TOML text does not include bot_aim_point', !/(^|\n)bot_aim_point\s*=/
   check('overlay on: guides drawn', on.length > 0, String(on.length));
   check('overlay off: nothing drawn', off.length === 0);
   check('no view: nothing drawn (default off)', botAimGuides(boats).length === 0);
-  check('only the bot boat gets guides (all in boat 0 colour)', on.every((g) => g.color === boatColor(0)));
+  check('only the bot boat gets guides (all in boat 0 colour)', on.filter((g) => g.type === 'guide').every((g) => g.color === boatColor(0)));
+  check('point target: one "point" badge', on.filter((g) => g.type === 'label').map((g) => g.lines[0].text).join() === 'point');
   const ring = on.filter((g) => Math.hypot(g.x1 - 10, g.y1) < 1.61 && Math.hypot(g.x2 - 10, g.y2) < 1.61);
   check('crosshair ring around the aim', ring.length >= 16, String(ring.length));
   const line = on.filter((g) => Math.abs(g.y1) < 1e-9 && Math.abs(g.y2) < 1e-9 && g.x1 >= 0 && g.x1 <= 7 && g.x2 <= 7);
   check('no straight line from the boat to the aim (the path is the line)', line.length === 0, String(line.length));
   const second = botAimGuides([{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 0, y: 0, aim: [3, 3] }], { bot_aim_point: true });
-  check('bot in second slot uses its own colour', second.length > 0 && second.every((g) => g.color === boatColor(1)));
+  check('bot in second slot uses its own colour', second.length > 0 && second.filter((g) => g.type === 'guide').every((g) => g.color === boatColor(1)));
   const c = core(26);
   const st = FRAME(c);
   const g1 = buildGuides(st, STATICS(c), { bot_aim_point: true });
@@ -105,7 +106,7 @@ check('Dev TOML text does not include bot_aim_point', !/(^|\n)bot_aim_point\s*=/
   bot.aim = { x: 1, y: 2 };
   check('aim write', bot.aimPoint().x === 1 && bot.steerAim().y === 2);
   const g = botAimGuides([{ id: 'a', x: 0, y: 0, aim: [10, 0], sa: [0, 20], wpr: 'duck' }], { bot_aim_point: true });
-  check('old sa / wpr fields draw nothing (no diamond, no label)', g.every((q) => q.type === 'guide') && !g.some((q) => Math.hypot(q.x1, q.y1 - 20) < 1.61));
+  check('old sa / wpr fields draw nothing (no diamond, no label but the point badge)', g.every((q) => q.type === 'guide' || (q.type === 'label' && q.lines[0].text === 'point')) && !g.some((q) => q.type === 'guide' && Math.hypot(q.x1, q.y1 - 20) < 1.61));
 }
 
 process.exitCode = failed ? 1 : 0;
