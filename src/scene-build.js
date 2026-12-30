@@ -155,14 +155,23 @@ export function markGhostBodies(bodies, list, boats) {
   return bodies;
 }
 
-// Computer-player aim point (course-bot.js; state.boats[i].aim = [x, y]):
-// a small crosshair (ring + four ticks) at the aim in the boat's colour (plus
-// a thin line for a line target, state.boats[i].aln) and
-// a thin dashed line from the boat to it. Client draw from state only, and
-// only when the Dev setting bot_aim_point is on (view.bot_aim_point; on by
-// default, also when there is no view).
+// Computer-player aim (course-bot.js; state.boats[i].aim = [x, y], target
+// kind ak 'point' | 'line', line ends aln), in the boat's colour, one style
+// at a time:
+//   point: a small crosshair (ring + four ticks) at the aim and a "point"
+//          badge;
+//   line:  the line target as a thicker solid line (BOT_LINE_TARGET_PX)
+//          between its ends, a short perpendicular tick at each end, a small
+//          dot at its middle (the aim; no ring, no crosshair) and a "line"
+//          badge.
+// Client draw from state only, and only when the Dev setting bot_aim_point
+// is on (view.bot_aim_point; on by default, also when there is no view).
 export const BOT_AIM_RING_M = 1.6;
 export const BOT_AIM_TICK_M = 1.0;
+export const BOT_LINE_TARGET_PX = 4;      // line target stroke (guides are LINE_WIDTH_PX = 2 otherwise)
+export const BOT_LINE_END_TICK_M = 0.9;   // half length of the end ticks
+export const BOT_LINE_DOT_M = 0.35;       // middle dot radius
+const BOT_AIM_LABEL_GAP_M = 1.2;
 const BOT_AIM_SEGMENTS = 16;
 const BOT_MEET_COLOR = 0xffffff;          // meeting circle
 const BOT_MEET_CONFLICT_COLOR = 0xff8c1a; // meeting circle the path cuts (keep-clear acts)
@@ -205,19 +214,38 @@ export function botAimGuides(boats, view) {
     const color = boatColor(i);
     const ax = b.aim[0], ay = b.aim[1];
     const r = BOT_AIM_RING_M;
-    // Ring.
-    for (let k = 0; k < BOT_AIM_SEGMENTS; k++) {
-      const a0 = 2 * Math.PI * k / BOT_AIM_SEGMENTS, a1 = 2 * Math.PI * (k + 1) / BOT_AIM_SEGMENTS;
-      out.push({ type: 'guide', color, opacity: 0.95, x1: ax + r * Math.cos(a0), y1: ay + r * Math.sin(a0), x2: ax + r * Math.cos(a1), y2: ay + r * Math.sin(a1) });
-    }
-    // Crosshair ticks outside the ring.
-    for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      out.push({ type: 'guide', color, opacity: 0.95, x1: ax + ux * r, y1: ay + uy * r, x2: ax + ux * (r + BOT_AIM_TICK_M), y2: ay + uy * (r + BOT_AIM_TICK_M) });
-    }
-    // Line target (state aln = [ax, ay, bx, by]: the windward mark's 2..7 m
-    // line): a thin solid line in the same colour through the aim ring.
-    if (Array.isArray(b.aln) && b.aln.length >= 4 && b.aln.slice(0, 4).every(Number.isFinite)) {
-      out.push({ type: 'guide', color, opacity: 0.95, x1: b.aln[0], y1: b.aln[1], x2: b.aln[2], y2: b.aln[3] });
+    // Line target (ak 'line', or an older state with only aln): the line,
+    // end ticks, middle dot, "line" badge. Otherwise the point crosshair.
+    const ln = b.ak !== 'point' && Array.isArray(b.aln) && b.aln.length >= 4 && b.aln.slice(0, 4).every(Number.isFinite) ? b.aln : null;
+    const lineLen = ln ? Math.hypot(ln[2] - ln[0], ln[3] - ln[1]) : 0;
+    if (ln && lineLen > 1e-6) {
+      const px = BOT_LINE_TARGET_PX;
+      out.push({ type: 'guide', color, opacity: 0.95, px, x1: ln[0], y1: ln[1], x2: ln[2], y2: ln[3] });
+      // Unit normal, pointing up the screen (or right) for the badge.
+      let nx = -(ln[3] - ln[1]) / lineLen, ny = (ln[2] - ln[0]) / lineLen;
+      if (ny < -1e-9 || (Math.abs(ny) <= 1e-9 && nx < 0)) { nx = -nx; ny = -ny; }
+      const t = BOT_LINE_END_TICK_M;
+      for (const [ex, ey] of [[ln[0], ln[1]], [ln[2], ln[3]]]) {
+        out.push({ type: 'guide', color, opacity: 0.95, px, x1: ex - nx * t, y1: ey - ny * t, x2: ex + nx * t, y2: ey + ny * t });
+      }
+      const dr = BOT_LINE_DOT_M;
+      for (let k = 0; k < 8; k++) {
+        const a0 = 2 * Math.PI * k / 8, a1 = 2 * Math.PI * (k + 1) / 8;
+        out.push({ type: 'guide', color, opacity: 0.95, px, x1: ax + dr * Math.cos(a0), y1: ay + dr * Math.sin(a0), x2: ax + dr * Math.cos(a1), y2: ay + dr * Math.sin(a1) });
+      }
+      const g = t + BOT_AIM_LABEL_GAP_M;
+      out.push({ type: 'label', badge: true, x: ax + nx * g, y: ay + ny * g, lines: [{ text: 'line', role: 'markno', id: 'botak' + i }] });
+    } else {
+      // Ring.
+      for (let k = 0; k < BOT_AIM_SEGMENTS; k++) {
+        const a0 = 2 * Math.PI * k / BOT_AIM_SEGMENTS, a1 = 2 * Math.PI * (k + 1) / BOT_AIM_SEGMENTS;
+        out.push({ type: 'guide', color, opacity: 0.95, x1: ax + r * Math.cos(a0), y1: ay + r * Math.sin(a0), x2: ax + r * Math.cos(a1), y2: ay + r * Math.sin(a1) });
+      }
+      // Crosshair ticks outside the ring.
+      for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        out.push({ type: 'guide', color, opacity: 0.95, x1: ax + ux * r, y1: ay + uy * r, x2: ax + ux * (r + BOT_AIM_TICK_M), y2: ay + uy * (r + BOT_AIM_TICK_M) });
+      }
+      out.push({ type: 'label', badge: true, x: ax, y: ay + r + BOT_AIM_TICK_M + BOT_AIM_LABEL_GAP_M, lines: [{ text: 'point', role: 'markno', id: 'botak' + i }] });
     }
     // No-go zone: one tapered capsule from the boat's position now (radius
     // rA) to where she is ZONE_LOOK_S ahead (radius rB): the two side lines

@@ -17,6 +17,8 @@
 //          two or more unserved penalties, same ghost)
 //          aim: [x, y] computer-player aim point (course-bot.js), bl: its leg
 //          ('upwind' | 'reach' | 'downwind' | 'round'); bot boats only, absent otherwise
+//          ak: 'point' | 'line' the kind of that aim; aln: [ax, ay, bx, by] the
+//          line target's ends (ak 'line' only; bot-path.js lineTarget)
 //          gw: seconds into the penalty-ghost wind-up (0..2, 1e-2; not a
 //          ghost yet), absent otherwise; drawn flashing (finish-ghost.js
 //          ghostDrawn)
@@ -241,10 +243,14 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
       if (!bot) return;
       const a = bot.aimPoint();
       s.boats[i].aim = [Math.round(a.x * 10) / 10, Math.round(a.y * 10) / 10];
-      // Line target round the aim (bot-path.js lineTarget; the windward mark):
-      // aln: [ax, ay, bx, by] (0.1 m), drawn as a thin line in the aim colour.
+      // Target kind (ak: 'point' | 'line') and, for a line target round the
+      // aim (bot-path.js lineTarget: windward mark, gate, finish), its ends
+      // aln: [ax, ay, bx, by] (0.1 m). The overlay draws one style or the
+      // other (scene-build.js botAimGuides).
       const ln = bot.aimLine;
-      if (ln && ln.a && ln.b && [ln.a.x, ln.a.y, ln.b.x, ln.b.y].every(Number.isFinite)) s.boats[i].aln = [ln.a.x, ln.a.y, ln.b.x, ln.b.y].map((v) => Math.round(v * 10) / 10);
+      const isLine = !!(ln && ln.a && ln.b && [ln.a.x, ln.a.y, ln.b.x, ln.b.y].every(Number.isFinite));
+      s.boats[i].ak = isLine ? 'line' : 'point';
+      if (isLine) s.boats[i].aln = [ln.a.x, ln.a.y, ln.b.x, ln.b.y].map((v) => Math.round(v * 10) / 10);
       // No-go zones (bot-rules.js noGoZones, walls left out): zn: [[x, y,
       // r, x2, y2], ...]: one capsule from the boat now to where she is
       // ZONE_LOOK_S ahead (x2, y2); tapered, radius r at the boat and r2

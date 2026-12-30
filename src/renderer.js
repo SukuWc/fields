@@ -1373,6 +1373,8 @@ function animation(t) {
     line.renderOrder = guideOrder(r);
     line.material.color.setHex(r.color !== undefined ? r.color : 0xff0000);
     line.material.opacity = r.opacity !== undefined ? r.opacity : 1.0;
+    // Optional stroke in CSS px (bot line target); pooled lines reset to the default.
+    line.material.linewidth = (typeof r.px === 'number' && r.px > 0) ? r.px : LINE_WIDTH_PX;
     line.visible = true;
     poolIdx++;
   }
