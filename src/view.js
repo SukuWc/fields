@@ -22,6 +22,8 @@ export class View {
     // Preferences "Mark wind": per-mark measured wind overlay (scene-build.js markWindGuides).
     this.show_mark_wind = false;
     this.mark_names = false;
+    // Dev TOML gust_outlines: pale cyan 1σ ellipse around each live gust column (off by default).
+    this.gust_outlines = false;
     this.show_fields = false;
     this.show_ladder = true;
     this.bot_aim_point = false;
@@ -79,6 +81,7 @@ export class View {
   input_show_boat_names(e) { this.show_boat_names = !!e; }
   input_show_mark_wind(e) { this.show_mark_wind = !!e; }
   input_mark_names(e) { this.mark_names = !!e; }
+  input_gust_outlines(e) { this.gust_outlines = !!e; }
   input_camera_follow(e) { this.camera_follow = e; }
 
   input_camera_zoom_relative(e) {

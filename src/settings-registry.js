@@ -108,6 +108,8 @@ export const SETTINGS = [
   { id: 'ladder', scope: 'player', panel: 'dev', control: false, type: 'bool', default: true },
   // Course mark, gate, start and finish line name labels (scene-build.js).
   { id: 'mark_names', scope: 'player', panel: 'dev', control: false, type: 'bool', default: false },
+  // Pale cyan 1σ ellipse around each live gust column (gusts.js). Off by default.
+  { id: 'gust_outlines', scope: 'player', panel: 'dev', control: false, type: 'bool', default: false },
   // Drawn-layline half-angle corrections (degrees). Client draw only; Rule 13 untouched.
   { id: 'laylineUpwindCorr', scope: 'player', panel: 'dev', control: false, type: 'number', default: LAYLINE_UPWIND_CORR_DEG_DEFAULT, min: LAYLINE_CORR_DEG_LIMITS.min, max: LAYLINE_CORR_DEG_LIMITS.max },
   { id: 'laylineDownwindCorr', scope: 'player', panel: 'dev', control: false, type: 'number', default: LAYLINE_DOWNWIND_CORR_DEG_DEFAULT, min: LAYLINE_CORR_DEG_LIMITS.min, max: LAYLINE_CORR_DEG_LIMITS.max },
@@ -313,6 +315,7 @@ export const REPLAY_DISPLAY_SETTING_IDS = new Set([
   'show_mark_wind',
   'bot_aim_point',
   'mark_names',
+  'gust_outlines',
   'camera_follow',
   'field_plane',
   'show_field',
