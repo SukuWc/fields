@@ -28,7 +28,7 @@ import {
 } from './finish.js';
 import { setupTestRace, TEST_RACE_LAYOUT } from './race-bot.js';
 import { setupBotCourse, setupBotStart, setupBotRules, setupBotLeewardGate, setupBotBoundaryDanger } from './course-bot.js';
-import { SITUATIONS, setupBotSituation } from './bot-situations.js';
+import { SITUATIONS, THREAD_GAP_SITUATION, setupBotSituation } from './bot-situations.js';
 import { setupBoundaryTest } from './boundary-scenario.js';
 import { chargePendingPenalty, PENALTY_MANEUVER_WINDOW_S } from './rules.js';
 import {
@@ -917,6 +917,32 @@ export function buildScenarios(sim) {
     sim.emit({ type: 'view', follow: true });
     sim.emit({ type: 'view', zoom: 55 });
   };
+
+  // Three-boat situation (bot-situations.js THREAD_GAP_SITUATION, replay
+  // europe-1-myanz422-1; scripts/bot-thread-gap-check.mjs): a port-tack bot
+  // ducks the first of two starboard bots and should then thread the gap
+  // ahead of the second. Scenario 38, spectator only.
+  {
+    const S = THREAD_GAP_SITUATION;
+    scenarios[S.index] = makeScenario(
+      'Computer players: ' + S.title,
+      'Three boats sailed by computer players on the beat to the windward mark (wind from +Y, no start sequence, boats already racing): one on port tack and two on starboard on parallel tracks. ' + S.note + ' Each bot decides for itself, from its own state and what it sees of the other boats. If the sim penalises a bot it takes its penalty turn. No keys are bound (you watch). Best in dev mode (uniform wind): set dev_mode = true in the room settings.'
+    );
+    scenarios[S.index].frames[0] = () => {
+      const r = setupBotSituation(sim, S);
+      sim.players.push(...r.boats);
+      sim.marks.push(...r.marks);
+      sim.course = r.course;
+      sim.raceResults = r.results;
+      if (r.boundary) sim.boundary = r.boundary;
+      sim.raceBots = r.bots;
+      nameMarks(sim.course, null);
+    };
+    scenarios[S.index].frames[1] = () => {
+      sim.emit({ type: 'view', follow: true });
+      sim.emit({ type: 'view', zoom: 60 });
+    };
+  }
 
   return scenarios;
 }

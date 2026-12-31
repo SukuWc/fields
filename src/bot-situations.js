@@ -17,6 +17,7 @@ import { DMath } from './det-math.js';
 import { Boat } from './boat.js';
 import { Mark, markMassForBoat } from './mark.js';
 import { FinishLine, RaceResults } from './finish.js';
+import { Boundary } from './boundary.js';
 import { Course } from './course.js';
 import { headingForTwa, CourseBot, BOT_COURSE_LAYOUT, UPWIND_VMG_DEG } from './course-bot.js';
 
@@ -45,7 +46,21 @@ export const SITUATIONS = [
     note: 'As scenario 30, further to the right and with the two boats in the other slots.' },
 ];
 
+// Three-boat situation (scenario 38, replay europe-1-myanz422-1, first beat
+// +43 to +52 s): the port-tack boat meets two starboard boats on parallel
+// tracks, the second `second.leewardM` m to leeward of the first and
+// `second.behindM` m behind her. Level with the first (lead 0): she must
+// duck her; after that the gap to the second is wide enough to head back up
+// and thread between them (cross ahead of the second) instead of ducking
+// the second boat too. scripts/bot-thread-gap-check.mjs measures it.
+export const THREAD_GAP_SITUATION = {
+  index: 38, key: 'thread-gap', title: 'Port between two starboard boats: duck the first, thread the gap', expect: 'thread',
+  lead: 0, cross: { x: -24, y: -4 }, stbdSec: 5.5, second: { leewardM: 10.8, stbdSec: 9 }, boundary: true,
+  note: 'The port-tack boat reaches the first starboard boat\'s track level with her, so she must bear away and pass astern of her (Rule 10). A second starboard boat follows 10.8 m to leeward and 3.8 m behind: once past the first boat\'s stern there is room to head back up and cross ahead of the second (thread the gap) instead of ducking her as well. Both starboard boats hold their course.',
+};
+
 export function situationByIndex(i) {
+  if (i === THREAD_GAP_SITUATION.index) return THREAD_GAP_SITUATION;
   return SITUATIONS.find((s) => s.index === i) || null;
 }
 
@@ -68,11 +83,28 @@ export function situationBoats(map, S, speed = SITUATION_SPEED_MPS, windFromDeg 
   const back = (h, t) => ({ x: X.x - DMath.sin(h) * speed * t, y: X.y + DMath.cos(h) * speed * t });
   const sp = back(hs, S.stbdSec);
   const pp = back(hp, S.stbdSec - S.lead);
-  return {
+  const out = {
     X,
     port: { ...pp, twa: PORT_TWA, h: hp },
     stbd: { ...sp, twa: STBD_TWA, h: hs },
   };
+  if (S.second) {
+    // More starboard boats (S.second: one { leewardM, stbdSec } or a list):
+    // same heading, each on a track leewardM to leeward of the first one's.
+    // X2 is where the port track crosses it; she sails stbdSec seconds
+    // before reaching X2.
+    const fpx = DMath.sin(hp), fpy = -DMath.cos(hp);
+    const fsx = DMath.sin(hs), fsy = -DMath.cos(hs);
+    const sinA = Math.abs(fpx * fsy - fpy * fsx);
+    out.stbdMore = (Array.isArray(S.second) ? S.second : [S.second]).map((q) => {
+      const d = q.leewardM / sinA;
+      const X2 = { x: X.x - fpx * d, y: X.y - fpy * d };
+      return { x: X2.x - fsx * speed * q.stbdSec, y: X2.y - fsy * speed * q.stbdSec, twa: STBD_TWA, h: hs, X2 };
+    });
+    out.stbd2 = out.stbdMore[0];
+    out.X2 = out.stbd2.X2;
+  }
+  return out;
 }
 
 // Build one situation on a Sim: boats, windward mark, finish line, course
@@ -89,7 +121,10 @@ export function setupBotSituation(sim, S) {
     return b;
   };
   const port = mk(g.port), stbd = mk(g.stbd);
+  const more = (g.stbdMore || []).map(mk);
+  const stbd2 = more[0] || null;
   const boats = S.swap ? [stbd, port] : [port, stbd];
+  boats.push(...more);
   const mass = markMassForBoat(boats[0].physics_model);
   const windward = new Mark(map, L.windward.x, L.windward.y, { mass });
   const fp = new Mark(map, L.finishPin.x, L.finishPin.y, { mass });
@@ -98,5 +133,7 @@ export function setupBotSituation(sim, S) {
   const course = new Course([windward], { start: L.start, laps: 1, finish });
   const results = new RaceResults(course);
   const bots = boats.map((b) => new CourseBot(b, { sim }));
-  return { boats, marks: [windward, fp, fb], course, results, bots, port, stbd, X: g.X };
+  // Virtual room boundary (x = ±40 m on the 100 m map), as in a room.
+  const boundary = S.boundary ? new Boundary(map.width ?? 100, { yMin: -(map.height ?? 200) / 2 + 2, yMax: (map.height ?? 200) / 2 - 2 }) : null;
+  return { boats, marks: [windward, fp, fb], course, results, bots, port, stbd, stbd2, X: g.X, boundary };
 }
