@@ -296,6 +296,8 @@ export class GustColumn {
 
     const env = this.envelope();
     this.lastEnvelope = env;
+    // Sim.step does not step gusts in dev mode at all; the check here only
+    // guards direct callers (scenarios, tests) from writing a frozen lattice.
     if (!(env > 0) || !bm || (map && map.devMode)) {
       this.lastInjectCount = 0;
       return;

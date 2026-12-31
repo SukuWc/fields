@@ -65,7 +65,8 @@
 //          map edge: [[x0,y0,x1,y1], …]; same conditions as ladder (player Dev setting; falls back to
 //          sim.options.ladder when the view flag is absent)
 //   gust   moving-column 1σ ellipses (gusts.js): [[x,y,σ_along,σ_cross,ax,ay], …]
-//          for each alive column; (ax,ay) = along-wind unit, cross = (−ay,ax)
+//          for each alive column; (ax,ay) = along-wind unit, cross = (−ay,ax);
+//          absent in dev mode (gusts are paused there, sim.js)
 //   bt     transforms of the moving bodies, flat, in statics.bodies order
 // sceneStatics(sim) → statics:
 //   lat    { w, h, res } root lattice (for the refinement outlines)
@@ -358,7 +359,9 @@ export function sceneState(sim, rec, view, nowMs, ids, bodies = bodyScene(sim.ma
     }
   }
   // Moving-column gust 1σ outlines (gusts.js): centre + σ axes + along unit.
-  if (sim.gusts && sim.gusts.columns.length) {
+  // None in dev mode: the gust system is paused there (sim.js), so nothing
+  // is drawn on any client.
+  if (!map.devMode && sim.gusts && sim.gusts.columns.length) {
     const g = gustState(sim.gusts, map);
     if (g) s.gust = g;
   }
