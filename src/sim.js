@@ -623,10 +623,15 @@ export class Sim {
     // forces after each step).
     if (stepped) for (const mark of this.marks) mark.physics_model_step();
 
-    // Moving-column gusts: elliptical momentum into the lattice (skipped in
-    // dev mode inside GustColumn.step). Same tick as sail→lattice energy,
-    // before advance_frame.
-    if (stepped && this.gusts) this.gusts.step(simDt, bm, map);
+    // Moving-column gusts: elliptical momentum into the lattice. Same tick as
+    // sail→lattice energy, before advance_frame. Not stepped at all in dev
+    // mode (uniform wind, lattice frozen): no spawning, no random draws, no
+    // column ageing or advection, no injection, and the gust clock
+    // (GustField._tick, every column's ageS) does not count dev-mode time.
+    // Turning dev mode off resumes the columns and the spawner exactly where
+    // they stopped. Replays record the devMode command (apps/server/
+    // replays.js logs every top-level command), so they stay deterministic.
+    if (stepped && this.gusts && !map.devMode) this.gusts.step(simDt, bm, map);
 
     // Start sequence: the clock runs on sim time; each boat's OCS / start
     // state is evaluated once per world step, before course progress.
