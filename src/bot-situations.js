@@ -59,8 +59,22 @@ export const THREAD_GAP_SITUATION = {
   note: 'The port-tack boat reaches the first starboard boat\'s track level with her, so she must bear away and pass astern of her (Rule 10). A second starboard boat follows 10.8 m to leeward and 3.8 m behind: once past the first boat\'s stern there is room to head back up and cross ahead of the second (thread the gap) instead of ducking her as well. Both starboard boats hold their course.',
 };
 
+// Port crossing ahead of a starboard boat (scenario 39, replay
+// europe-1-myba50b2-1, first beat ~27 s): the port-tack boat reaches the
+// crossing point 3 s before the starboard boat, so holding her course she
+// crosses about 10 m ahead of the starboard bow with about 3 m of hull
+// clearance. She is the give-way boat (Rule 10), but she keeps clear by
+// holding her course; ducking or tacking would cost her height for nothing.
+// scripts/bot-cross-ahead-check.mjs measures it (and an unsafe crossing).
+export const CROSS_AHEAD_SITUATION = {
+  index: 39, key: 'cross-ahead', title: 'Port crosses ahead of starboard: hold course', expect: 'cross',
+  lead: 3, cross: { x: -4, y: -4 }, stbdSec: 14,
+  note: 'The port-tack boat reaches the crossing point 3 s before the starboard boat: holding her course she crosses about 10 m ahead of the starboard bow, with about 3 m between the hulls. She should hold her course and cross ahead instead of ducking astern or tacking.',
+};
+
 export function situationByIndex(i) {
   if (i === THREAD_GAP_SITUATION.index) return THREAD_GAP_SITUATION;
+  if (i === CROSS_AHEAD_SITUATION.index) return CROSS_AHEAD_SITUATION;
   return SITUATIONS.find((s) => s.index === i) || null;
 }
 
