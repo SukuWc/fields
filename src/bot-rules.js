@@ -204,7 +204,7 @@ export function keepClearThreat(me, others, windFromDeg, opts = {}) {
 // first) on her tack and takes the highest one that is clear of every boat.
 export const HEAD_UP_TWAS_DEG = [50, 60, 75, 90];
 export const HEAD_UP_OPEN_TOL_M = 0.05;  // "opening": no later sample closer than now (less this)
-export const HEAD_UP_MIN_OPEN_M = 1;     // ... and at least this clear now
+export const HEAD_UP_MIN_OPEN_M = 2;     // ... and at least this clear now
 export const HEAD_UP_ENTER_EXTRA_M = 0.5; // hysteresis: switching from a duck to a head-up wants this much more clearance
 
 // Is heading h clear for me against every other boat? Me is turned onto h

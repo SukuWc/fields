@@ -101,7 +101,7 @@ export const CROSS_CHOICE_HOLD_S = 3;
 // Keeping clear upwind of more than one boat (scenario 38, replay
 // europe-1-myanz422-1): a duck that started upwind stays an upwind duck
 // (DUCK_MAX_TWA_DEG applies) for UPWIND_DUCK_HOLD_S after the last Rule
-// 10 / 13 threat, even with a third boat near (no held crossChoice) and once
+// 10 / 13 threat from that boat, even with a third boat near (no held crossChoice) and once
 // she is past 90°; and she heads up to the highest HEAD_UP_TWAS_DEG that is
 // clear of every boat (bot-rules.js headUpClear) instead of ducking on. A
 // head-up she chose is kept with the plain safety margin for THREAD_HOLD_S
@@ -113,6 +113,7 @@ export const THREAD_HOLD_S = 1;
 // the boat she keeps clear of: then she bears away further as before (the
 // limit must not make her hit the boat: replay europe-1-myanz422-1 re-run).
 export const DUCK_DEEPER_BELOW_M = 1.5;
+export const KEEP_CLEAR_RESCUE_TWAS_DEG = [40, 50, 60, 75, 90, 110, 130, 150, 170];
 export const CROSS_SOLO_RADIUS_M = 30;     // the choice only when no third boat is this close to either boat      // ... and tacks when the predicted conflict is this close      // the choice holds this long after the threat was last seen
 // Path planner (bot-path.js): this.path / this.pathTack are planned and drawn
 // every step, and she steers along the one she picks: the current tack's
@@ -1212,7 +1213,7 @@ export class CourseBot {
     // (bot-rules.js keepClearThreat); before her start it still is.
     const seqKc = sim.startSequence;
     const racing = !(seqKc && seqKc.hasStarted && !seqKc.hasStarted(b));
-    let threat = keepClearThreat(me, snaps, wind, { ownTurn: !racing || !!globalThis.process?.env?.TG_NO1 });
+    let threat = keepClearThreat(me, snaps, wind, { ownTurn: !racing });
     // Running down from the mark she has just rounded: a wider, earlier
     // berth for boats she sees beating up to it / rounding it (within
     // RUN_BERTH_ZONE_M of it, not yet past it).
@@ -1235,11 +1236,15 @@ export class CourseBot {
     const choice = this.crossChoice(b, me, threat, s, wind, ctx, canTack, snaps);
     const r1013 = threat.rule === 'Rule 10' || threat.rule === 'Rule 13';
     const naturalUp = Math.abs(b.twa) < 90;
-    const duckHeld = !!(this.upwindDuck && this.steps <= this.upwindDuck.until);
-    if (r1013 && racing && (naturalUp || duckHeld)) this.upwindDuck = { until: this.steps + UPWIND_DUCK_HOLD_S * 30 };
+    // (Per boat: a duck that started upwind of this boat. A new threat met
+    // once she is already past 90° gets no limit: she may need to bear away
+    // further to get behind it.)
+    const oidKc = threat.other && threat.other.id != null ? String(threat.other.id) : null;
+    const duckHeld = !!(this.upwindDuck && this.upwindDuck.other === oidKc && this.steps <= this.upwindDuck.until);
+    if (r1013 && racing && (naturalUp || duckHeld)) this.upwindDuck = { other: oidKc, until: this.steps + UPWIND_DUCK_HOLD_S * 30 };
     // Past 90° in a duck that started upwind: still an upwind duck (at most
     // DUCK_MAX_TWA_DEG), but no keep-clear tack from there.
-    const forcedUp = !globalThis.process?.env?.TG_NO2 && !naturalUp && choice !== 'duck' && r1013 && racing && duckHeld;
+    const forcedUp = !naturalUp && choice !== 'duck' && r1013 && racing && duckHeld;
     // A duck she chose upwind stays an upwind duck while she bears away
     // past 90° (else the off-wind branch bore her away to 175° and gybed).
     // (A lee-bow tack that waited until the conflict was 3 s away, holding
@@ -1270,7 +1275,7 @@ export class CourseBot {
     // Head up instead of ducking (on): the highest HEAD_UP_TWAS_DEG below
     // the duck's TWA that is clear of every boat (or where every conflict is
     // opening) and leads into no higher-danger zone.
-    if (!globalThis.process?.env?.TG_NO3 && upwind && racing && r1013 && !act.tack && s * act.twa > HEAD_UP_TWAS_DEG[0]) {
+    if (upwind && racing && r1013 && !act.tack && s * act.twa > HEAD_UP_TWAS_DEG[0]) {
       const held = !!(this.threadUp && this.steps <= this.threadUp.until);
       for (const tw of HEAD_UP_TWAS_DEG) {
         if (tw >= s * act.twa) break;
@@ -1280,6 +1285,28 @@ export class CourseBot {
         this.threadUp = { until: this.steps + THREAD_HOLD_S * 30, twa: tw };
         this.threadUps = (this.threadUps || 0) + 1;
         break;
+      }
+    }
+    // Last check on a keep-clear course on this tack (racing, Rules 10 / 13):
+    // if it still runs her within DUCK_DEEPER_BELOW_M of the boat she keeps
+    // clear of (e.g. steering for the stern of a boat still far off on a
+    // converging course), take the heading on this tack (KEEP_CLEAR_RESCUE_TWAS_DEG)
+    // that keeps the most clearance from it; heading up there means letting
+    // her pass ahead, so she eases the sails.
+    if (racing && r1013 && !act.tack && s * act.twa > 0) {
+      const clr = (tw) => headUpClear(me, [threat.other], headingForTwa(tw, wind)).minClear;
+      const now = clr(act.twa);
+      if (now < DUCK_DEEPER_BELOW_M) {
+        let best = act.twa, bestC = now;
+        for (const tw of KEEP_CLEAR_RESCUE_TWAS_DEG) {
+          if (higherDanger(s * tw) > tDanger) continue;
+          const cc = clr(s * tw);
+          if (cc > bestC + 0.5) { best = s * tw; bestC = cc; }
+        }
+        if (best !== act.twa) {
+          act = { kind: act.kind, twa: best, aim: act.aim, depower: Math.abs(best) <= 60, tack: false };
+          this.keepClearRescues = (this.keepClearRescues || 0) + 1;
+        }
       }
     }
     if (higherDanger(act.twa) > tDanger) {
