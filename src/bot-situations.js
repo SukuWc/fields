@@ -89,16 +89,20 @@ export function situationBoats(map, S, speed = SITUATION_SPEED_MPS, windFromDeg 
     stbd: { ...sp, twa: STBD_TWA, h: hs },
   };
   if (S.second) {
-    // Second starboard boat: same heading, on a track second.leewardM to
-    // leeward of the first one's. X2 is where the port track crosses it;
-    // she sails second.stbdSec seconds before reaching X2.
+    // More starboard boats (S.second: one { leewardM, stbdSec } or a list):
+    // same heading, each on a track leewardM to leeward of the first one's.
+    // X2 is where the port track crosses it; she sails stbdSec seconds
+    // before reaching X2.
     const fpx = DMath.sin(hp), fpy = -DMath.cos(hp);
     const fsx = DMath.sin(hs), fsy = -DMath.cos(hs);
     const sinA = Math.abs(fpx * fsy - fpy * fsx);
-    const d = S.second.leewardM / sinA;
-    const X2 = { x: X.x - fpx * d, y: X.y - fpy * d };
-    out.X2 = X2;
-    out.stbd2 = { x: X2.x - fsx * speed * S.second.stbdSec, y: X2.y - fsy * speed * S.second.stbdSec, twa: STBD_TWA, h: hs };
+    out.stbdMore = (Array.isArray(S.second) ? S.second : [S.second]).map((q) => {
+      const d = q.leewardM / sinA;
+      const X2 = { x: X.x - fpx * d, y: X.y - fpy * d };
+      return { x: X2.x - fsx * speed * q.stbdSec, y: X2.y - fsy * speed * q.stbdSec, twa: STBD_TWA, h: hs, X2 };
+    });
+    out.stbd2 = out.stbdMore[0];
+    out.X2 = out.stbd2.X2;
   }
   return out;
 }
@@ -117,9 +121,10 @@ export function setupBotSituation(sim, S) {
     return b;
   };
   const port = mk(g.port), stbd = mk(g.stbd);
-  const stbd2 = g.stbd2 ? mk(g.stbd2) : null;
+  const more = (g.stbdMore || []).map(mk);
+  const stbd2 = more[0] || null;
   const boats = S.swap ? [stbd, port] : [port, stbd];
-  if (stbd2) boats.push(stbd2);
+  boats.push(...more);
   const mass = markMassForBoat(boats[0].physics_model);
   const windward = new Mark(map, L.windward.x, L.windward.y, { mass });
   const fp = new Mark(map, L.finishPin.x, L.finishPin.y, { mass });

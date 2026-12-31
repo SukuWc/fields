@@ -168,10 +168,19 @@ export function keepClearAt(meP, otherP, windFromDeg) {
 
 // The most urgent conflict in which `me` must keep clear: { other, t,
 // clearance, rule, at } or null. others: snapshots of the other racing boats.
-export function keepClearThreat(me, others, windFromDeg, opts) {
+// Her own turn is not predicted (she goes straight on her heading now): her
+// turn is her own keep-clear manoeuvre, and predicting it on (up to
+// TURN_PREDICT_MAX_DEG more) made a boat bearing away to duck one starboard
+// boat see her imagined turn run into the next one and duck that one too
+// (replay europe-1-myanz422-1, scenario 38). The other boats' observed turns
+// are still predicted. opts.ownTurn = true predicts her own turn too (the
+// pre-start holding and approach, tuned with it, keep it).
+export function keepClearThreat(me, others, windFromDeg, opts = {}) {
   let best = null;
+  const { ownTurn = false, ...copts } = opts || {};
+  const meS = ownTurn ? me : { ...me, w: 0 };
   for (const o of others) {
-    const c = predictConflict(me, o, opts);
+    const c = predictConflict(meS, o, copts);
     if (!c) continue;
     // Who keeps clear is judged on each boat's tack as it is now (straight
     // on, her current heading), not on the turning prediction: a boat
@@ -188,6 +197,44 @@ export function keepClearThreat(me, others, windFromDeg, opts) {
     if (!best || c.t < best.t) best = { other: o, t: c.t, clearance: c.clearance, rule: k.rule, both: k.giveWay === 'both' };
   }
   return best;
+}
+
+// Head-up search while keeping clear upwind (course-bot.js keepClearStep):
+// before and while ducking she tries heading up to these TWAs (highest
+// first) on her tack and takes the highest one that is clear of every boat.
+export const HEAD_UP_TWAS_DEG = [50, 60, 75, 90];
+export const HEAD_UP_OPEN_TOL_M = 0.05;  // "opening": no later sample closer than now (less this)
+export const HEAD_UP_MIN_OPEN_M = 1;     // ... and at least this clear now
+export const HEAD_UP_ENTER_EXTRA_M = 0.5; // hysteresis: switching from a duck to a head-up wants this much more clearance
+
+// Is heading h clear for me against every other boat? Me is turned onto h
+// (straight on, her own turn not predicted); the others are predicted as
+// usual (observed turns included). Clear against a boat when the predicted
+// hull clearance over AVOID_HORIZON_S stays at least safeMargin (+ extra),
+// or when it is opening: at least HEAD_UP_MIN_OPEN_M now and never smaller
+// later (the boats are already separating, e.g. just past her stern).
+// Returns { ok, minClear }.
+export function headUpClear(me, others, h, { extra = 0, horizon = AVOID_HORIZON_S, step = AVOID_STEP_S } = {}) {
+  const ch = turnedSnapshot(me, h);
+  ch.w = 0;
+  const n = Math.round(horizon / step);
+  let minAll = Infinity;
+  for (const o of others) {
+    const safe = safeMargin(ch, o) + extra;
+    let c0 = null, mn = Infinity, opening = true;
+    for (let i = 0; i <= n; i++) {
+      const t = i * step;
+      const c = polygonClearance(proxyAt(ch, t)._ruleHull, proxyAt(o, t)._ruleHull);
+      if (c0 === null) c0 = c;
+      if (c < mn) mn = c;
+      if (c < c0 - HEAD_UP_OPEN_TOL_M) opening = false;
+    }
+    if (mn < minAll) minAll = mn;
+    if (mn >= safe) continue;
+    if (opening && c0 >= HEAD_UP_MIN_OPEN_M + extra) continue;
+    return { ok: false, minClear: mn };
+  }
+  return { ok: true, minClear: minAll };
 }
 
 // Dynamic no-go zones (course-bot.js zoneStep, debug draw):

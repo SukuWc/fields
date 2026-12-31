@@ -20,7 +20,7 @@ import { planPath, chooseBestPath, meetings, pathDanger, PATH_SPEED_MPS } from '
 import { headingForTwa } from '../src/course-bot.js';
 import { SimCore } from '../src/host.js';
 import { botAimGuides } from '../src/scene-build.js';
-import { pendingPenaltyCount, getIncidents } from '../src/rules.js';
+import { pendingPenaltyCount, getIncidents, polygonClearance, hullVerticesWorld } from '../src/rules.js';
 import { Boundary } from '../src/boundary.js';
 
 const DT = 1 / 30;
@@ -151,7 +151,7 @@ test('Scenario 37: port bot avoids east room boundary instead of ducking across 
 
   let maxX0 = -Infinity;
   let minBoundDist0 = Infinity;
-  let sawKeepClear = false;
+  let minClear01 = Infinity;
   let sampleState = null;
 
   for (let i = 0; i < 600; i++) { // 20 s
@@ -160,11 +160,17 @@ test('Scenario 37: port bot avoids east room boundary instead of ducking across 
     const d0 = sim.boundary.distanceOf(b0).dist;
     if (b0.x > maxX0) maxX0 = b0.x;
     if (d0 < minBoundDist0) minBoundDist0 = d0;
-    if (sim.raceBots[0].layer === 'keep-clear') sawKeepClear = true;
+    minClear01 = Math.min(minClear01, polygonClearance(hullVerticesWorld(b0), hullVerticesWorld(sim.players[1])));
     if (i === 15) sampleState = out.state;
   }
 
-  assert.ok(sawKeepClear, 'Boat 0 actually encountered the Rule 10 keep-clear situation');
+  // The boats really meet (within 8 m) and boat 0 keeps clear. (Since the
+  // keep-clear threat no longer predicts her own turn, her turn off the
+  // boundary no longer raises a Rule 10 threat she then luffs for: she
+  // passes 4.3 m clear on her course, no keep-clear layer needed.)
+  assert.ok(minClear01 < 8, 'Boat 0 actually met boat 1: closest ' + minClear01);
+  assert.ok(minClear01 > 1.5, 'Boat 0 kept clear of boat 1: closest ' + minClear01);
+  assert.equal(getIncidents().length, 0, 'no incidents');
   assert.ok(maxX0 < sim.boundary.x, 'Boat 0 stayed inside east boundary: maxX0=' + maxX0);
   assert.ok(minBoundDist0 > 0, 'Boat 0 kept positive hull clearance from boundary: ' + minBoundDist0);
   assert.equal(sim.boundary.crossings.length, 0, '0 boundary crossings');
