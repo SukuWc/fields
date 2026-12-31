@@ -459,7 +459,8 @@ export function buildGuides(state, statics, view) {
   }
   if (state.ladder) guides.push(...ladderGuidesFromState(state.ladder));
   if (state.layline) guides.push(...laylineGuidesFromState(state.layline));
-  if (state.gust) guides.push(...gustGuidesFromState(state.gust));
+  // Dev TOML gust_outlines (off by default): the 1σ ellipse around each live gust column.
+  if (state.gust && view && view.gust_outlines) guides.push(...gustGuidesFromState(state.gust));
   // Preferences "Mark wind" (view.show_mark_wind, off by default): the wind
   // measured at each mark (state.mw, room-wind.js) as an arrow and a badge.
   if (view && view.show_mark_wind && state.mw) guides.push(...markWindGuides(state.mk, state.mw));
