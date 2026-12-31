@@ -259,9 +259,12 @@ export function crossAheadSafe(me, o, windFromDeg, { mark = null, markDist = Inf
   // Signed lateral distance of port's bow (straight along her heading) from
   // the starboard boat's centre line (through her predicted centre along her
   // predicted heading, her observed turn included).
+  // Past positions (t < 0) are straight back along her velocity: the arc
+  // prediction is only defined forward.
+  const os = { ...o, w: 0 };
   const side = (t) => {
     const bp = { x: b0.x + ux * speed * t, y: b0.y + uy * speed * t };
-    const op = proxyAt(o, t);
+    const op = proxyAt(os, t);
     const fx = DMath.sin(op.hull_angle), fy = -DMath.cos(op.hull_angle);
     return { lat: (bp.x - op.x) * fy - (bp.y - op.y) * fx, bp, op, fx, fy };
   };
@@ -292,7 +295,7 @@ export function crossAheadSafe(me, o, windFromDeg, { mark = null, markDist = Inf
   for (let i = 0; i <= n; i++) {
     const t = i * step;
     const hull = hull0.map((p) => ({ x: p.x + ux * speed * t, y: p.y + uy * speed * t }));
-    const c = polygonClearance(hull, proxyAt(o, t)._ruleHull);
+    const c = polygonClearance(hull, proxyAt(os, t)._ruleHull);
     if (c < minClear) minClear = c;
   }
   const holding = !!(held && o.id != null && held.has(String(o.id)));
