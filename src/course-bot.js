@@ -53,7 +53,7 @@ import { BotDriver } from './bot-driver.js';
 import { boatStartGeometry, StartLine, StartSequence, COMPRESSED_START_TIMINGS } from './start.js';
 import { pendingPenaltyCount, boatClearance, isMarkRoomEntitled, RULE18_ZONE_M } from './rules.js';
 import { racingBoats } from './finish-ghost.js';
-import { boatVelocity, snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, noGoZones, zoneHit, maxZoneDanger, threatDanger, DANGER_BOUNDARY, LUFF_TWA_DEG, ZONE_LOOK_S, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG, headUpClear, HEAD_UP_TWAS_DEG, HEAD_UP_ENTER_EXTRA_M } from './bot-rules.js';
+import { boatVelocity, snapshot, keepClearThreat, avoidAction, wouldTackInto, crossingLead, markRoomOffset, sternPoint, twaToward as twaTowardPt, noGoZones, zoneHit, maxZoneDanger, threatDanger, DANGER_BOUNDARY, LUFF_TWA_DEG, ZONE_LOOK_S, SLOW_WITHIN_S, AVOID_SAFE_M, AVOID_HORIZON_S, DUCK_MAX_TWA_DEG, headUpClear, crossAheadSafe, HEAD_UP_TWAS_DEG, HEAD_UP_ENTER_EXTRA_M } from './bot-rules.js';
 import { Boundary } from './boundary.js';
 import { BOAT_LENGTH_M } from './rules.js';
 import { planPath, PATH_TACK_HYST_M, PATH_TACK_HYST0_M, PATH_TACK_COST_M, windwardLineTarget, lineCrossing, lineSide, legCrossesLine, lineGuardCrossing, LINE_HITCH_M, closeHauledDir, pathWindFrame, offWindDeg, segmentLineTarget, gateMarkLineTarget } from './bot-path.js';
@@ -1066,7 +1066,20 @@ export class CourseBot {
     const recovering = !!(this.recovery && this.steps < this.recovery.until);
 
     // No-go zones (debug draw: boats[i].zn / bz; zoneStep; danger trade-offs).
-    this.zones = this.rules ? noGoZones(me, snaps, wind, { mark: ctx.mark, map: sim.map, boundary: sim.boundary }) : [];
+    const seqZ = sim.startSequence;
+    const racingZ = !(seqZ && seqZ.hasStarted && !seqZ.hasStarted(b));
+    // Pairs (other boat ids) that were cross-ahead safe and still are under
+    // the hold thresholds (bot-rules.js CROSS_AHEAD_HOLD_CLEAR_M).
+    if (!this.crossAheadHeld) this.crossAheadHeld = new Set();
+    const caOpts = racingZ ? { mark: ctx.mark, markDist: ctx.dMe, held: this.crossAheadHeld } : null;
+    if (caOpts) {
+      const next = new Set();
+      for (const o of snaps) if (crossAheadSafe(me, o, wind, caOpts).ok) next.add(String(o.id));
+      this.crossAheadHeld = next;
+      caOpts.held = next;
+    } else this.crossAheadHeld.clear();
+    this.crossAheadOpts = caOpts;
+    this.zones = this.rules ? noGoZones(me, snaps, wind, { mark: ctx.mark, map: sim.map, boundary: sim.boundary, crossAhead: caOpts }) : [];
     // Planned path to the strategic aim on her tack, and the one after tacking now.
     this.planPaths(sim, b, me, s, wind, snaps);
     // 3. Keep clear.
@@ -1213,7 +1226,7 @@ export class CourseBot {
     // (bot-rules.js keepClearThreat); before her start it still is.
     const seqKc = sim.startSequence;
     const racing = !(seqKc && seqKc.hasStarted && !seqKc.hasStarted(b));
-    let threat = keepClearThreat(me, snaps, wind, { ownTurn: !racing });
+    let threat = keepClearThreat(me, snaps, wind, { ownTurn: !racing, crossAhead: racing ? (this.crossAheadOpts || true) : null });
     // Running down from the mark she has just rounded: a wider, earlier
     // berth for boats she sees beating up to it / rounding it (within
     // RUN_BERTH_ZONE_M of it, not yet past it).
@@ -1234,6 +1247,7 @@ export class CourseBot {
     }
     const canTack = () => !wouldTackInto(me, headingForTwa(-s * UPWIND_VMG_DEG, wind), snaps);
     const choice = this.crossChoice(b, me, threat, s, wind, ctx, canTack, snaps);
+    if (choice === 'hold') { this.crossAheadHolds = (this.crossAheadHolds || 0) + 1; return null; }
     const r1013 = threat.rule === 'Rule 10' || threat.rule === 'Rule 13';
     const naturalUp = Math.abs(b.twa) < 90;
     // (Per boat: a duck that started upwind of this boat. A new threat met
@@ -1260,7 +1274,7 @@ export class CourseBot {
     if (pathAim) this.pathDucks = (this.pathDucks || 0) + 1;
     let act = avoidAction(me, threat, s, wind, { upwind, planTwa: plan, canTack: forcedUp ? () => false : canTack, choice, pathAim });
     if (forcedUp && !act.tack && s * act.twa >= DUCK_MAX_TWA_DEG - 1e-6) {
-      const hc = headUpClear(me, [threat.other], headingForTwa(act.twa, wind));
+      const hc = headUpClear(me, [threat.other], headingForTwa(act.twa, wind), { crossAhead: racing ? (this.crossAheadOpts || true) : null, windFromDeg: wind });
       if (!hc.ok && hc.minClear < DUCK_DEEPER_BELOW_M) {
         act = avoidAction(me, threat, s, wind, { upwind: false, planTwa: plan, canTack, choice, pathAim });
         this.deepDucks = (this.deepDucks || 0) + 1;
@@ -1280,7 +1294,7 @@ export class CourseBot {
       for (const tw of HEAD_UP_TWAS_DEG) {
         if (tw >= s * act.twa) break;
         if (higherDanger(s * tw) > tDanger) continue;
-        if (!headUpClear(me, snaps, headingForTwa(s * tw, wind), { extra: held ? 0 : HEAD_UP_ENTER_EXTRA_M }).ok) continue;
+        if (!headUpClear(me, snaps, headingForTwa(s * tw, wind), { extra: held ? 0 : HEAD_UP_ENTER_EXTRA_M, crossAhead: racing ? (this.crossAheadOpts || true) : null, windFromDeg: wind }).ok) continue;
         act = { kind: threat.rule === 'Rule 13' ? 'avoid-13-up' : 'avoid-10-up', twa: s * tw, aim: act.aim, depower: false, tack: false };
         this.threadUp = { until: this.steps + THREAD_HOLD_S * 30, twa: tw };
         this.threadUps = (this.threadUps || 0) + 1;
@@ -1294,7 +1308,7 @@ export class CourseBot {
     // that keeps the most clearance from it; heading up there means letting
     // her pass ahead, so she eases the sails.
     if (racing && r1013 && !act.tack && s * act.twa > 0) {
-      const clr = (tw) => headUpClear(me, [threat.other], headingForTwa(tw, wind)).minClear;
+      const clr = (tw) => headUpClear(me, [threat.other], headingForTwa(tw, wind), { crossAhead: racing ? (this.crossAheadOpts || true) : null, windFromDeg: wind }).minClear;
       const now = clr(act.twa);
       if (now < DUCK_DEEPER_BELOW_M) {
         let best = act.twa, bestC = now;
@@ -1389,6 +1403,17 @@ export class CourseBot {
     // Racing only: before her start the holding / approach logic keeps clear.
     const seq = this.driver.sim && this.driver.sim.startSequence;
     if (seq && !seq.hasStarted(b)) return null;
+    // Hold and cross ahead (replay europe-1-myba50b2-1, scenario 39): if
+    // holding her course she crosses well ahead of the starboard bow
+    // (bot-rules.js crossAheadSafe), hold, whatever a third boat nearby
+    // does. Normally keepClearThreat raises no threat at all then; this
+    // covers a threat raised some other way.
+    if (Math.abs(b.twa) < 90 && crossAheadSafe(me, o, wind, this.crossAheadOpts || {}).ok) {
+      this.kcChoice = null;
+      this.crossChoices = this.crossChoices || {};
+      this.crossChoices.hold = (this.crossChoices.hold || 0) + 1;
+      return 'hold';
+    }
     // One-on-one only: with a third boat within CROSS_SOLO_RADIUS_M of her
     // (or of the starboard boat) she keeps clear with the plain M4 logic,
     // re-judged every step against every boat, and drops any held choice.

@@ -177,7 +177,7 @@ export function keepClearAt(meP, otherP, windFromDeg) {
 // pre-start holding and approach, tuned with it, keep it).
 export function keepClearThreat(me, others, windFromDeg, opts = {}) {
   let best = null;
-  const { ownTurn = false, ...copts } = opts || {};
+  const { ownTurn = false, crossAhead = null, ...copts } = opts || {};
   const meS = ownTurn ? me : { ...me, w: 0 };
   for (const o of others) {
     const c = predictConflict(meS, o, copts);
@@ -194,10 +194,112 @@ export function keepClearThreat(me, others, windFromDeg, opts = {}) {
     // clear of her rounding path whatever Section A says.
     if (o.room && !me.room) k = { rule: 'Rule 18', giveWay: 'me' };
     if (!k || k.giveWay === 'other') continue;
+    // Rule 10: port holding her course crosses well ahead of the starboard
+    // bow (crossAheadSafe): no threat, she holds on (opts.crossAhead, racing).
+    if (crossAhead && k.rule === 'Rule 10' && k.giveWay === 'me' && crossAheadSafe(meS, o, windFromDeg, crossAhead === true ? {} : crossAhead).ok) continue;
     if (!best || c.t < best.t) best = { other: o, t: c.t, clearance: c.clearance, rule: k.rule, both: k.giveWay === 'both' };
   }
   return best;
 }
+
+// Rule 10 cross ahead (replay europe-1-myba50b2-1, scenario 39): a port boat
+// that would pass well ahead of a starboard boat's bow by holding her course
+// keeps clear under Rule 10 without changing course. The keep-clear threat
+// (predictConflict) is raised on the hull clearance, which is often smallest
+// only after the port boat has already crossed ahead, as the starboard boat
+// passes astern of her: the port boat then ducked (or tacked) for nothing.
+//   CROSS_AHEAD_BOW_M        port's bow must cross the starboard boat's track
+//                            at least this far ahead of her bow (along her
+//                            heading), measured when port's bow reaches it
+//   CROSS_AHEAD_MIN_CLEAR_M  predicted hull clearance must stay at least this
+//                            over CROSS_AHEAD_HORIZON_S
+//   CROSS_AHEAD_HORIZON_S    look-ahead of that clearance check
+//   CROSS_AHEAD_TURN_MARGIN_M extra bow margin when the starboard boat is
+//                            turning (her predicted arc is less certain)
+//   CROSS_AHEAD_MARK_M       no cross-ahead exemption while port is this close
+//                            to the mark she is heading for (rounding, Rule 18)
+export const CROSS_AHEAD_BOW_M = 3;
+export const CROSS_AHEAD_MIN_CLEAR_M = 1.5;
+export const CROSS_AHEAD_HORIZON_S = 15;
+export const CROSS_AHEAD_PAST_S = 6;     // a bow crossing up to this long ago still counts
+export const CROSS_AHEAD_TURN_MARGIN_M = 1;
+export const CROSS_AHEAD_MARK_M = 3 * BOAT_LENGTH_M;
+// Hysteresis: a pair that was cross-ahead safe keeps it while the bow margin
+// stays at least CROSS_AHEAD_BOW_M and the predicted clearance at least this,
+// so a clearance wobbling around CROSS_AHEAD_MIN_CLEAR_M does not start a
+// duck or tack in the middle of the crossing.
+export const CROSS_AHEAD_HOLD_CLEAR_M = 1.0;
+
+// Bow point of a proxy (BOAT_LENGTH_M / 2 ahead of her centre).
+function bowOf(p) {
+  const d = BOAT_LENGTH_M / 2;
+  return { x: p.x + DMath.sin(p.hull_angle) * d, y: p.y - DMath.cos(p.hull_angle) * d };
+}
+
+// Would port boat me, holding her course (straight on her heading), cross
+// ahead of starboard boat o with a safe margin? Both on their tacks as they
+// are now (twa: me > 0 port, o < 0 starboard), neither tacking, both sailing
+// upwind (|twa| < 90). opts.mark / opts.markDist: the mark port is heading
+// for and her distance to it (no exemption near it).
+// Returns { ok, why, bowAhead, minClear, tCross }; bowAhead is how far ahead
+// of the starboard bow port's bow crosses her track (m).
+export function crossAheadSafe(me, o, windFromDeg, { mark = null, markDist = Infinity, horizon = CROSS_AHEAD_HORIZON_S, step = AVOID_STEP_S, held = null } = {}) {
+  const no = (why) => ({ ok: false, why, bowAhead: null, minClear: null, tCross: null });
+  if (!me || !o) return no('none');
+  if (!(me.twa > 0 && me.twa < 90) || !(o.twa < 0 && o.twa > -90)) return no('tack');
+  if (me.tacking || o.tacking) return no('tacking');
+  if (o.room && !me.room) return no('room');
+  if (mark && markDist < CROSS_AHEAD_MARK_M) return no('mark');
+  const ms = { ...me, w: 0 };
+  const speed = DMath.hypot(me.vx, me.vy);
+  if (!(speed > 0.3)) return no('slow');
+  const ux = DMath.sin(me.hull_angle), uy = -DMath.cos(me.hull_angle);
+  const b0 = bowOf(proxyAt(ms, 0));
+  const n = Math.round(horizon / step);
+  // Signed lateral distance of port's bow (straight along her heading) from
+  // the starboard boat's centre line (through her predicted centre along her
+  // predicted heading, her observed turn included).
+  const side = (t) => {
+    const bp = { x: b0.x + ux * speed * t, y: b0.y + uy * speed * t };
+    const op = proxyAt(o, t);
+    const fx = DMath.sin(op.hull_angle), fy = -DMath.cos(op.hull_angle);
+    return { lat: (bp.x - op.x) * fy - (bp.y - op.y) * fx, bp, op, fx, fy };
+  };
+  // Also look back CROSS_AHEAD_PAST_S: once port's bow has crossed the
+  // starboard boat's track ahead of her bow, she keeps holding while the
+  // starboard boat passes astern of her (the clearance is often smallest
+  // then), instead of bearing away just after crossing.
+  let tCross = null, prev = null;
+  const nBack = Math.round(CROSS_AHEAD_PAST_S / step);
+  for (let i = -nBack; i <= n; i++) {
+    const t = i * step;
+    const q = side(t);
+    if (q.lat === 0) { tCross = t; break; }
+    if (prev && Math.sign(q.lat) !== Math.sign(prev.lat)) {
+      const f = Math.abs(prev.lat) / (Math.abs(prev.lat) + Math.abs(q.lat));
+      tCross = (i - 1) * step + f * step;
+      break;
+    }
+    prev = q;
+  }
+  if (tCross === null) return no('nocross');
+  const q = side(tCross);
+  const bowAhead = (q.bp.x - q.op.x) * q.fx + (q.bp.y - q.op.y) * q.fy - BOAT_LENGTH_M / 2;
+  const turning = Math.abs(o.w || 0) > TURN_PREDICT_MIN_RAD_S;
+  const need = CROSS_AHEAD_BOW_M + (turning ? CROSS_AHEAD_TURN_MARGIN_M : 0);
+  let minClear = Infinity;
+  const hull0 = proxyAt(ms, 0)._ruleHull;
+  for (let i = 0; i <= n; i++) {
+    const t = i * step;
+    const hull = hull0.map((p) => ({ x: p.x + ux * speed * t, y: p.y + uy * speed * t }));
+    const c = polygonClearance(hull, proxyAt(o, t)._ruleHull);
+    if (c < minClear) minClear = c;
+  }
+  const holding = !!(held && o.id != null && held.has(String(o.id)));
+  const ok = bowAhead >= need && minClear >= (holding ? CROSS_AHEAD_HOLD_CLEAR_M : CROSS_AHEAD_MIN_CLEAR_M);
+  return { ok, why: ok ? 'ok' : (bowAhead < need ? 'bow' : 'clear'), bowAhead, minClear, tCross };
+}
+
 
 // Head-up search while keeping clear upwind (course-bot.js keepClearStep):
 // before and while ducking she tries heading up to these TWAs (highest
@@ -214,7 +316,7 @@ export const HEAD_UP_ENTER_EXTRA_M = 0.5; // hysteresis: switching from a duck t
 // or when it is opening: at least HEAD_UP_MIN_OPEN_M now and never smaller
 // later (the boats are already separating, e.g. just past her stern).
 // Returns { ok, minClear }.
-export function headUpClear(me, others, h, { extra = 0, horizon = AVOID_HORIZON_S, step = AVOID_STEP_S } = {}) {
+export function headUpClear(me, others, h, { extra = 0, horizon = AVOID_HORIZON_S, step = AVOID_STEP_S, crossAhead = null, windFromDeg = 0 } = {}) {
   const ch = turnedSnapshot(me, h);
   ch.w = 0;
   const n = Math.round(horizon / step);
@@ -232,6 +334,9 @@ export function headUpClear(me, others, h, { extra = 0, horizon = AVOID_HORIZON_
     if (mn < minAll) minAll = mn;
     if (mn >= safe) continue;
     if (opening && c0 >= HEAD_UP_MIN_OPEN_M + extra) continue;
+    // Rule 10 cross ahead: holding this heading port crosses well ahead of
+    // the starboard bow (crossAheadSafe), so the boat does not block it.
+    if (crossAhead && crossAheadSafe(ch, o, windFromDeg, crossAhead === true ? {} : crossAhead).ok) continue;
     return { ok: false, minClear: mn };
   }
   return { ok: true, minClear: minAll };
@@ -294,7 +399,7 @@ export function threatDanger(rule) {
   return DANGER_ROW;
 }
 
-export function noGoZones(me, others, windFromDeg, { mark = null, map = null, boundary = null } = {}) {
+export function noGoZones(me, others, windFromDeg, { mark = null, map = null, boundary = null, crossAhead = null } = {}) {
   const zones = [];
   let room = false;
   const meP = proxyAt({ ...me, w: 0 }, 0);
@@ -305,6 +410,9 @@ export function noGoZones(me, others, windFromDeg, { mark = null, map = null, bo
     if (!k && me.twa > 0 && o.twa < 0) k = { rule: 'Rule 10', giveWay: 'me' };
     if (!k || k.giveWay === 'other') continue;
     if (roomFor) room = true;
+    // Rule 10 cross ahead (opts.crossAhead): port holding her course crosses
+    // well ahead of this starboard boat's bow, so she is no zone to sail round.
+    if (crossAhead && !roomFor && k.rule === 'Rule 10' && crossAheadSafe(me, o, windFromDeg, crossAhead === true ? {} : crossAhead).ok) continue;
     // Rules 11 (windward) / 12 (clear astern), not mark-room: a simple
     // stationary level-2 circle around her position now (no 8 s D1 oval, no
     // time-matched collision-prediction circle).
