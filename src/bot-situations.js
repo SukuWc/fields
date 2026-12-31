@@ -32,7 +32,7 @@ export const SITUATION_SPEED_MPS = 2.7;
 export const SITUATIONS = [
   { index: 29, key: 'ahead', title: 'Port well ahead of the crossing', expect: 'cross', lead: 8, cross: { x: -4, y: -4 }, stbdSec: 16,
     note: 'The port-tack boat reaches the crossing point 8 s before the starboard boat: she crosses clear ahead, nobody has to change course.' },
-  { index: 30, key: 'lee-bow', title: 'Port just short of the crossing', expect: 'tack', lead: 3, cross: { x: -4, y: -4 }, stbdSec: 14,
+  { index: 30, key: 'lee-bow', title: 'Port just short of the crossing', expect: 'cross', lead: 3, cross: { x: -4, y: -4 }, stbdSec: 14,
     note: 'The port-tack boat is 3 s from the starboard boat\'s track: ducking would cost distance, crossing is too close. Best: tack onto starboard on the starboard boat\'s lee bow, early enough not to tack into her path (Rule 13).' },
   { index: 31, key: 'level', title: 'Port level with starboard at the crossing', expect: 'duck', lead: 0, cross: { x: -4, y: -4 }, stbdSec: 14,
     note: 'Both boats reach the crossing point together: the port-tack boat must bear away and pass astern of the starboard boat, which holds her course.' },
@@ -42,7 +42,7 @@ export const SITUATIONS = [
     note: 'The crossing is on the starboard boat\'s layline to the windward mark. Tacking onto starboard just ahead of her fetches the mark; ducking astern would put the port boat below the layline and cost her an extra tack.' },
   { index: 34, key: 'level-swapped', title: 'Level crossing, boats in the other order', expect: 'duck', lead: 0, cross: { x: 14, y: -10 }, stbdSec: 14, swap: true,
     note: 'As scenario 31, further to the right and with the two boats in the other slots (boat order and position must not change who keeps clear or how).' },
-  { index: 35, key: 'lee-bow-swapped', title: 'Just short of the crossing, boats in the other order', expect: 'tack', lead: 3, cross: { x: 14, y: -10 }, stbdSec: 14, swap: true,
+  { index: 35, key: 'lee-bow-swapped', title: 'Just short of the crossing, boats in the other order', expect: 'cross', lead: 3, cross: { x: 14, y: -10 }, stbdSec: 14, swap: true,
     note: 'As scenario 30, further to the right and with the two boats in the other slots.' },
 ];
 

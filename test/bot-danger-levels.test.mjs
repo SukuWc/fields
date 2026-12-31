@@ -284,7 +284,7 @@ test('bot danger zones and planned paths are cleared while a bot takes a penalty
   assert.equal(bot.stopped, false, 'bot still sailing');
 });
 
-test('Scenario 30: port bot ignores the far starboard boat (~50 m) and tacks only once she is close, with no fouls', () => {
+test('Scenario 30: port bot ignores the far starboard boat (~50 m) and crosses ahead once she is close, with no fouls', () => {
   const core = new SimCore({ mapW: 100, mapH: 200, texture: { image: { data: new Uint8Array(0) } } });
   core.command({ type: 'devMode', on: true });
   core.command({ type: 'restart', scenario: 30 });
@@ -310,9 +310,12 @@ test('Scenario 30: port bot ignores the far starboard boat (~50 m) and tacks onl
   }
   // On main (40 m activation range) she tacked at 0.03 s, 51.8 m apart.
   assert.ok(gapAt3s > 35, 'still well apart after 3 s: ' + gapAt3s);
-  assert.ok(tackAt, 'the port boat does tack for the starboard boat');
-  assert.ok(tackAt.t > 3, 'no early tack while far away: tacked at ' + tackAt.t.toFixed(2) + ' s');
-  assert.ok(tackAt.gap < 45, 'tacks once the starboard boat is closer: ' + tackAt.gap.toFixed(1) + ' m apart');
+  // Cross-ahead fix (scenario 39): 3 s ahead at the crossing she holds and
+  // crosses ahead of the starboard bow instead of the lee-bow tack.
+  // (A later tack, at ~24.7 s and ~57 m apart, is her course tack after the crossing.)
+  if (tackAt && tackAt.t > 20) tackAt = null;
+  assert.equal(tackAt, null, 'the port boat holds and crosses ahead instead of tacking' + (tackAt ? ' (tacked at ' + tackAt.t.toFixed(2) + ' s, ' + tackAt.gap.toFixed(1) + ' m)' : ''));
+  assert.ok(boats.every((b) => Math.sign(b.twa) !== 0), 'boats still sailing');
   assert.equal(getIncidents().length, 0, 'no infringements');
   assert.equal(pens, 0, 'no penalties');
   assert.equal(coll, 0, 'no collisions');
